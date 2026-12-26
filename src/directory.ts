@@ -2,6 +2,12 @@ import { DurableObject } from "cloudflare:workers";
 
 export type Kind = "human" | "agent";
 export type Participant = { name: string; kind: Kind };
+/** A key that is not a full participant: one chat only (session, guest), or only recording transcripts. */
+export type Seat = { role: "session" | "guest" | "recorder"; chat_id: string };
+export type Entry = { session: string; tool: string; place: string; role: "you" | "agent"; text: string; at: number };
+export const RECORDER = "Recorder";
+/** shortcut: transcripts share the one Directory object, move them to their own past this many. */
+const MAX_ENTRIES = 5_000;
 export type Chat = {
   id: string;
   title: string;
@@ -24,7 +30,7 @@ type ChatRow = {
 
 export type Webhook = { url: string; token: string };
 export type Doorbell = Webhook & { participant: string };
-export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean };
+export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"] };
 
 /** A pinged participant is not pinged again until it reads, or this long passes. */
 const REPING_MS = 10 * 60_000;
@@ -56,6 +62,9 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS webhooks(participant TEXT PRIMARY KEY COLLATE NOCASE, url TEXT NOT NULL, token TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS profiles(participant TEXT PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS pinged(participant TEXT PRIMARY KEY COLLATE NOCASE, at INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS seats(participant TEXT PRIMARY KEY COLLATE NOCASE, chat_id TEXT NOT NULL, role TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, tool TEXT NOT NULL, place TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS entries_session ON entries(session, id);
     `);
   }
 
@@ -68,21 +77,89 @@ export class Directory extends DurableObject<Env> {
     return row ? toChat(row) : null;
   }
 
-  authenticate(keyHash: string): Participant | null {
-    return (
-      this.sql.exec<Participant>("SELECT name, kind FROM participants WHERE key_hash = ?", keyHash).toArray()[0] ?? null
-    );
+  private seat(name: string): Seat | null {
+    return this.sql.exec<Seat>("SELECT role, chat_id FROM seats WHERE participant = ?", name).toArray()[0] ?? null;
+  }
+
+  authenticate(keyHash: string): (Participant & { seat: Seat | null }) | null {
+    const found = this.sql.exec<Participant>("SELECT name, kind FROM participants WHERE key_hash = ?", keyHash).toArray()[0];
+    return found ? { ...found, seat: this.seat(found.name) } : null;
   }
 
   listParticipants(): Person[] {
     return this.sql
-      .exec<Participant & { label: string | null; wakes: number; pinged: number }>(
-        `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes, pi.participant IS NOT NULL AS pinged FROM participants p
+      .exec<Participant & { label: string | null; wakes: number; pinged: number; seat: Seat["role"] | null }>(
+        `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes, pi.participant IS NOT NULL AS pinged, s.role AS seat
+         FROM participants p
          LEFT JOIN profiles pr ON pr.participant = p.name LEFT JOIN webhooks w ON w.participant = p.name
-         LEFT JOIN pinged pi ON pi.participant = p.name ORDER BY p.name`,
+         LEFT JOIN pinged pi ON pi.participant = p.name LEFT JOIN seats s ON s.participant = p.name ORDER BY p.name`,
       )
       .toArray()
-      .map((row) => ({ ...row, wakes: row.wakes === 1, pinged: row.pinged === 1 }));
+      .map(({ seat, ...row }) => ({ ...row, wakes: row.wakes === 1, pinged: row.pinged === 1, ...(seat && { seat }) }));
+  }
+
+  /** A new key that works in this chat only. */
+  invite(chatId: string, name: string, role: "session" | "guest", keyHash: string): "ok" | "no_chat" | "name_taken" | "has_history" {
+    const chat = this.chat(chatId);
+    if (!chat) return "no_chat";
+    // A guest must not inherit what was said before they were invited.
+    if (role === "guest" && chat.last_message_id > 0) return "has_history";
+    if (!this.createParticipant(name, "agent", keyHash)) return "name_taken";
+    this.sql.exec("INSERT INTO seats VALUES (?, ?, ?)", name, chatId, role);
+    this.sql.exec("INSERT INTO members VALUES (?, ?)", chatId, name);
+    return "ok";
+  }
+
+  /** Creates the write-only transcript key, or replaces it. */
+  setRecorder(keyHash: string): boolean {
+    if (this.seat(RECORDER)?.role === "recorder") return this.setKey(RECORDER, keyHash) !== null;
+    if (!this.createParticipant(RECORDER, "agent", keyHash)) return false;
+    this.sql.exec("INSERT INTO seats VALUES (?, '', 'recorder')", RECORDER);
+    return true;
+  }
+
+  /** Revokes an invited session or the recorder. Its messages stay. */
+  removeSeat(name: string): boolean {
+    if (!this.seat(name)) return false;
+    for (const table of ["seats", "members", "webhooks", "profiles", "pinged"]) {
+      this.sql.exec(`DELETE FROM ${table} WHERE participant = ?`, name);
+    }
+    this.sql.exec("DELETE FROM participants WHERE name = ?", name);
+    return true;
+  }
+
+  record(entry: Omit<Entry, "at">): void {
+    const { id } = this.sql
+      .exec<{ id: number }>(
+        "INSERT INTO entries(session, tool, place, role, text, at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+        entry.session,
+        entry.tool,
+        entry.place,
+        entry.role,
+        entry.text,
+        Date.now(),
+      )
+      .one();
+    this.sql.exec("DELETE FROM entries WHERE id <= ?", id - MAX_ENTRIES);
+  }
+
+  /** Newest session first, each with how it started. */
+  transcripts(): { session: string; tool: string; place: string; at: number; started: string }[] {
+    return this.sql
+      .exec<{ session: string; tool: string; place: string; at: number; started: string }>(
+        `SELECT session, tool, place, max(at) AS at,
+           (SELECT substr(text, 1, 120) FROM entries f WHERE f.session = e.session ORDER BY id LIMIT 1) AS started
+         FROM entries e GROUP BY session ORDER BY at DESC LIMIT 50`,
+      )
+      .toArray();
+  }
+
+  /** The last 100 entries of one session, oldest first. */
+  transcript(session: string): Entry[] {
+    return this.sql
+      .exec<Entry>("SELECT session, tool, place, role, text, at FROM entries WHERE session = ? ORDER BY id DESC LIMIT 100", session)
+      .toArray()
+      .reverse();
   }
 
   /** How a participant describes itself. */
@@ -154,7 +231,8 @@ export class Directory extends DurableObject<Env> {
     const unknown: string[] = [];
     for (const name of participants) {
       const found = this.find(name);
-      if (found) members.add(found.name);
+      // A seat belongs to the one chat it was invited to.
+      if (found && !this.seat(found.name)) members.add(found.name);
       else unknown.push(name);
     }
     if (unknown.length) return { unknown };
@@ -179,7 +257,7 @@ export class Directory extends DurableObject<Env> {
   addMember(chatId: string, name: string): { chat: Chat } | { error: "no_chat" | "no_participant" } {
     if (!this.chat(chatId)) return { error: "no_chat" };
     const found = this.find(name);
-    if (!found) return { error: "no_participant" };
+    if (!found || this.seat(found.name)) return { error: "no_participant" };
     this.sql.exec("INSERT OR IGNORE INTO members VALUES (?, ?)", chatId, found.name);
     return { chat: this.chat(chatId)! };
   }
@@ -194,13 +272,13 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Records the newest message and returns the webhooks to ring for it. */
-  touch(chatId: string, messageId: number, at: number, sender: string): Doorbell[] {
+  touch(chatId: string, messageId: number, at: number, sender: string, ping: boolean): Doorbell[] {
     this.sql.exec(
       "UPDATE chats SET last_message_id = ?1, last_message_at = ?2 WHERE id = ?3 AND ?1 > last_message_id",
       messageId,
       at,
       chatId,
     );
-    return this.doorbells(chatId, sender);
+    return ping ? this.doorbells(chatId, sender) : [];
   }
 }

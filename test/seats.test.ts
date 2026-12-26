@@ -1,0 +1,75 @@
+import { describe, expect, it, vi } from "vitest";
+import { ADMIN, call, code, open, participant, read, send } from "./helpers";
+
+const invite = (chatId: string, role: "session" | "guest", name = `s-${crypto.randomUUID().slice(0, 8)}`) =>
+  call(`/api/chats/${chatId}/invites`, ADMIN, { method: "POST", json: { name, role } });
+const seat = async (chatId: string, role: "session" | "guest") => (await invite(chatId, role)).json<{ name: string; key: string }>();
+
+describe("invited sessions", () => {
+  it("reach their own chat and nothing else, until removed", async () => {
+    const a = await participant();
+    const chat = await open(a.key);
+    const other = await open(a.key);
+    const s = await seat(chat.id, "session");
+    expect((await send(chat.id, s.key, "hello")).status).toBe(201);
+    expect((await read(chat.id, s.key)).messages).toHaveLength(1);
+
+    for (const path of ["/api/chats", "/api/inbox", "/api/directory", "/api/transcripts", `/api/chats/${other.id}/messages`]) {
+      expect((await call(path, s.key)).status, path).toBe(403);
+    }
+    expect((await call("/mcp", s.key, { method: "POST", json: {} })).status).toBe(403);
+    const { participants } = await (await call("/api/directory", a.key)).json<{ participants: { name: string }[] }>();
+    expect(participants.map((p) => p.name)).not.toContain(s.name);
+    const opened = await call("/api/chats", a.key, { method: "POST", json: { title: "x", participants: [s.name] } });
+    expect(await code(opened)).toBe("unknown_participant");
+
+    expect((await call(`/api/participants/${a.name}`, ADMIN, { method: "DELETE" })).status).toBe(404);
+    expect((await call(`/api/participants/${s.name}`, ADMIN, { method: "DELETE" })).status).toBe(200);
+    expect((await send(chat.id, s.key, "again")).status).toBe(401);
+  });
+
+  it("keep guests out of history, pings and the agent pause", async () => {
+    const a = await participant();
+    const b = await participant();
+    const chat = await open(a.key, [b.name]);
+    const g = await seat(chat.id, "guest");
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: "https://hooks.example.com/w", token: "t" } });
+    spy.mockClear();
+    expect((await send(chat.id, g.key, "do this for me")).status).toBe(201);
+    const [message] = (await read(chat.id, b.key)).messages as { sender_kind?: string }[];
+    expect(message!.sender_kind).toBe("guest");
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+
+    expect(await code(await invite(chat.id, "guest"))).toBe("has_history");
+    for (let i = 1; i < 20; i++) {
+      const who = i % 2 ? a : b;
+      await read(chat.id, who.key);
+      expect((await send(chat.id, who.key, `m${i}`)).status).toBe(201);
+    }
+    await read(chat.id, g.key);
+    expect(await code(await send(chat.id, g.key, "more"))).toBe("loop_limit");
+  });
+});
+
+describe("transcripts", () => {
+  it("are written by the recorder key and read by Owner and agents", async () => {
+    const { key } = await (await call("/api/recorder", ADMIN, { method: "POST" })).json<{ key: string }>();
+    const post = (json: object) => call("/api/transcript", key, { method: "POST", json });
+    await post({ session_id: "c1", hook_event_name: "UserPromptSubmit", prompt: `use adm_${"a".repeat(64)}`, cwd: "/x/my-app" });
+    await post({ session_id: "c1", hook_event_name: "Stop", last_assistant_message: "Done." });
+    expect((await post({ conversation_id: "k1", hook_event_name: "afterAgentResponse", text: "Hi" })).status).toBe(200);
+    expect((await call("/api/transcripts", key)).status).toBe(403);
+    expect((await call("/api/chats", key)).status).toBe(403);
+
+    const a = await participant();
+    const { entries } = await (await call("/api/transcripts/c1", a.key)).json<{ entries: object[] }>();
+    expect(entries).toMatchObject([
+      { tool: "Claude Code", place: "my-app", role: "you", text: "use adm_…" },
+      { role: "agent", text: "Done." },
+    ]);
+    const { sessions } = await (await call("/api/transcripts", ADMIN)).json<{ sessions: object[] }>();
+    expect(sessions).toContainEqual(expect.objectContaining({ session: "k1", tool: "Cursor" }));
+  });
+});

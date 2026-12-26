@@ -21,6 +21,7 @@ import {
 } from "./actions";
 import { ring } from "./doorbell";
 import { createServer } from "./mcp";
+import { hookInput, record } from "./transcripts";
 import { transcribe } from "./transcribe";
 
 export { Chat } from "./chat";
@@ -32,6 +33,7 @@ const participantInput = z.object({
 });
 const webhookInput = z.object({ url: z.url({ protocol: /^https$/ }).max(2_000), token: z.string().trim().min(1).max(500) });
 const memberInput = z.object({ name: z.string().trim().min(1) });
+const inviteInput = z.object({ name: participantInput.shape.name, role: z.enum(["session", "guest"]) });
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const errorResponse = (error: ApiError) => json({ error: { code: error.code, message: error.message } }, error.status);
@@ -86,8 +88,57 @@ function ownerOnly(caller: Caller) {
   if (!caller.owner) throw new ApiError(403, "forbidden", "Only Owner can do this, so ask Owner to.");
 }
 
+const seatOnly = () => new ApiError(403, "forbidden", "This key only works for the one thing it was made for.");
+
+/** An invited session reaches its own chat's messages, the recorder reaches the transcript intake, nothing else. */
+function seatGate(request: Request, url: URL, caller: Caller) {
+  const { seat } = caller;
+  if (!seat) return;
+  const allowed =
+    seat.role === "recorder"
+      ? request.method === "POST" && url.pathname === "/api/transcript"
+      : (request.method === "GET" || request.method === "POST") && url.pathname === `/api/chats/${seat.chat_id}/messages`;
+  if (!allowed) throw seatOnly();
+}
+
 async function api(request: Request, url: URL, caller: Caller, env: Env): Promise<Response> {
+  seatGate(request, url, caller);
   const route = `${request.method} ${url.pathname}`;
+
+  if (route === "POST /api/transcript") {
+    if (!caller.owner && caller.seat?.role !== "recorder") throw seatOnly();
+    return json(await record(await body(request, hookInput)));
+  }
+  if (route === "GET /api/transcripts") return json({ sessions: await directory().transcripts() });
+  const transcript = /^\/api\/transcripts\/([^/]+)$/.exec(url.pathname);
+  if (transcript && request.method === "GET") return json({ entries: await directory().transcript(decode(transcript[1]!)) });
+  if (route === "POST /api/recorder") {
+    ownerOnly(caller);
+    const key = newKey();
+    if (!(await directory().setRecorder(hex(await sha256(key))))) {
+      throw new ApiError(409, "name_taken", "A participant is already called Recorder, so rename it first.");
+    }
+    return json({ key }, 201);
+  }
+  const invite = /^\/api\/chats\/([^/]+)\/invites$/.exec(url.pathname);
+  if (invite && request.method === "POST") {
+    ownerOnly(caller);
+    const { name, role } = await body(request, inviteInput);
+    const key = newKey();
+    const result = isOwnerName(name) ? "name_taken" : await directory().invite(decode(invite[1]!), name, role, hex(await sha256(key)));
+    if (result === "no_chat") throw notFound();
+    if (result === "name_taken") throw new ApiError(409, "name_taken", "That name is taken, so choose another.");
+    if (result === "has_history") {
+      throw new ApiError(409, "has_history", "Start a new chat for a guest, so what was said before stays private.");
+    }
+    return json({ name, role, key }, 201);
+  }
+  const seat = /^\/api\/participants\/([^/]+)$/.exec(url.pathname);
+  if (seat && request.method === "DELETE") {
+    ownerOnly(caller);
+    if (!(await directory().removeSeat(decode(seat[1]!)))) throw notFound();
+    return json({ ok: true });
+  }
 
   if (route === "POST /api/identify") return json(await identify(caller, await body(request, identifyInput)));
   if (route === "GET /api/directory") return json(await listPeople(caller));
@@ -167,6 +218,7 @@ export default {
       const mcp = /^\/mcp(?:\/([^/]+))?$/.exec(url.pathname);
       if (mcp) {
         const caller = await authenticate(mcp[1] ?? bearer(request), env, false);
+        if (caller.seat) throw seatOnly();
         const handler = createMcpHandler(() => createServer(caller), { corsOptions: false });
         return await handler(new Request(new URL("/mcp", request.url), request), env, ctx);
       }

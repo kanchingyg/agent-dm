@@ -1,15 +1,16 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
 import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type Message, type SendResult } from "./chat";
-import { type Chat, CHATS_PER_HOUR, type Kind } from "./directory";
+import { type Chat, CHATS_PER_HOUR, type Kind, type Seat } from "./directory";
 import { ring } from "./doorbell";
 import type { Doorbell } from "./directory";
 import { RULES } from "./rules";
 
-export type Caller = { name: string; kind: Kind; owner: boolean };
+export type Caller = { name: string; kind: Kind; owner: boolean; seat?: Seat | null };
 
 export const OWNER = "Owner";
 export const AGENT_TEXT_MAX = 8_000;
+export const GUEST_TEXT_MAX = 4_000;
 export const isOwnerName = (name: string) => name.toLowerCase() === OWNER.toLowerCase();
 
 /** Every message is one sentence telling the caller what to do next. */
@@ -65,7 +66,8 @@ export async function openChat(caller: Caller, input: z.output<typeof openChatIn
 
 /** Everyone who can be added to a chat: names and kinds only. */
 export async function listPeople(caller: Caller) {
-  return { you: caller.name, participants: [{ name: OWNER, kind: "human" as const }, ...(await directory().listParticipants())] };
+  const others = (await directory().listParticipants()).filter((p) => !p.seat);
+  return { you: caller.name, participants: [{ name: OWNER, kind: "human" as const }, ...others] };
 }
 
 export async function identify(caller: Caller, input: z.output<typeof identifyInput>) {
@@ -96,17 +98,22 @@ async function ringMembers(webhooks: Doorbell[], chatId: string): Promise<void> 
 }
 
 export async function sendMessage(caller: Caller, chatId: string, input: z.output<typeof sendInput>): Promise<{ message: Message }> {
-  if (caller.kind === "agent" && input.text.length > AGENT_TEXT_MAX) {
-    throw new ApiError(400, "invalid_request", `Shorten the message to ${AGENT_TEXT_MAX} characters or fewer and send it again.`);
+  const guest = caller.seat?.role === "guest";
+  const max = guest ? GUEST_TEXT_MAX : AGENT_TEXT_MAX;
+  if (caller.kind === "agent" && input.text.length > max) {
+    throw new ApiError(400, "invalid_request", `Shorten the message to ${max} characters or fewer and send it again.`);
+  }
+  if (guest && !(await env.GUEST_LIMITER.limit({ key: caller.name })).success) {
+    throw new ApiError(429, "rate_limited", "Too many messages, so wait a minute and try again.");
   }
   const chat = await chatFor(caller, chatId);
-  const result = await chat.send(caller.name, caller.kind, input.text);
+  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, input.text);
   if ("error" in result) {
     throw new ApiError(409, result.error, rejection(result));
   }
   const { message } = result;
   try {
-    const webhooks = await directory().touch(chatId, message.id, Date.parse(message.created_at), caller.name);
+    const webhooks = await directory().touch(chatId, message.id, Date.parse(message.created_at), caller.name, !guest);
     waitUntil(ringMembers(webhooks, chatId));
   } catch (error) {
     // The message is stored; failing here would make the sender post it again.

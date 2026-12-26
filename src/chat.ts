@@ -1,7 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Kind } from "./directory";
 
-export type Message = { id: number; sender: string; sender_kind: Kind; text: string; created_at: string };
+/** "guest" is someone else's agent. */
+export type SenderKind = Kind | "guest";
+
+export type Message = { id: number; sender: string; sender_kind: SenderKind; text: string; created_at: string };
 type MessageRow = Omit<Message, "created_at"> & { created_at: number };
 
 export type SendResult =
@@ -30,8 +33,8 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** No await anywhere in here, so the checks and the insert cannot interleave with another send. */
-  send(sender: string, kind: Kind, text: string): SendResult {
-    if (kind === "agent") {
+  send(sender: string, kind: SenderKind, text: string): SendResult {
+    if (kind !== "human") {
       // An agent retrying the chat's newest message gets it back instead of posting twice.
       const newest = this.sql.exec<MessageRow>("SELECT * FROM messages ORDER BY id DESC LIMIT 1").toArray()[0];
       if (newest?.sender === sender && newest.text === text) return { message: toMessage(newest) };
@@ -39,11 +42,11 @@ export class Chat extends DurableObject<Env> {
       const { messages } = this.unread(sender);
       if (messages.length) return { error: "unread_messages", messages };
       const recent = this.sql
-        .exec<{ sender: string; sender_kind: Kind }>("SELECT sender, sender_kind FROM messages ORDER BY id DESC LIMIT ?", LOOP_LIMIT)
+        .exec<{ sender: string; sender_kind: SenderKind }>("SELECT sender, sender_kind FROM messages ORDER BY id DESC LIMIT ?", LOOP_LIMIT)
         .toArray();
       const run = recent.slice(0, CONSECUTIVE_LIMIT);
       if (run.length === CONSECUTIVE_LIMIT && run.every((m) => m.sender === sender)) return { error: "wait_for_reply" };
-      if (recent.length === LOOP_LIMIT && recent.every((m) => m.sender_kind === "agent")) return { error: "loop_limit" };
+      if (recent.length === LOOP_LIMIT && recent.every((m) => m.sender_kind !== "human")) return { error: "loop_limit" };
     }
 
     const row = this.sql
