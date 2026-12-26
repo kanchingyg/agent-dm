@@ -1,0 +1,178 @@
+import { createMcpHandler } from "agents/mcp/server";
+import { z } from "zod";
+import {
+  ApiError,
+  type Caller,
+  checkInbox,
+  directory,
+  isOwnerName,
+  listChats,
+  listPeople,
+  OWNER,
+  openChat,
+  openChatInput,
+  readInput,
+  readMessages,
+  sendInput,
+  sendMessage,
+  unknownParticipants,
+} from "./actions";
+import { createServer } from "./mcp";
+import { transcribe } from "./transcribe";
+
+export { Chat } from "./chat";
+export { Directory } from "./directory";
+
+const participantInput = z.object({
+  name: z.string().trim().regex(/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,39}$/u, "use letters, numbers, spaces and . _ - only, up to 40"),
+  kind: z.enum(["human", "agent"]),
+});
+const webhookInput = z.object({ url: z.url({ protocol: /^https$/ }).max(2_000), token: z.string().trim().min(1).max(500) });
+const memberInput = z.object({ name: z.string().trim().min(1) });
+
+const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+const errorResponse = (error: ApiError) => json({ error: { code: error.code, message: error.message } }, error.status);
+const notFound = () => new ApiError(404, "not_found", "Nothing is here, so check the address and method.");
+
+const sha256 = (value: string) => crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+const hex = (bytes: ArrayBuffer | Uint8Array) => Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+const KEY_SHAPE = /^adm_[0-9a-f]{64}$/;
+const newKey = () => `adm_${hex(crypto.getRandomValues(new Uint8Array(32)))}`;
+
+/** `admin` is false on /mcp, so ADMIN_KEY never ends up in a URL. */
+async function authenticate(key: string | undefined, env: Env, admin: boolean): Promise<Caller> {
+  if (key) {
+    const hash = await sha256(key);
+    if (admin && env.ADMIN_KEY && crypto.subtle.timingSafeEqual(hash, await sha256(env.ADMIN_KEY))) {
+      return { name: OWNER, kind: "human", owner: true };
+    }
+    // Anything not shaped like a key we issued is rejected without touching storage.
+    if (KEY_SHAPE.test(key)) {
+      const participant = await directory().authenticate(hex(hash));
+      if (participant) return { ...participant, owner: false };
+    }
+  }
+  throw new ApiError(401, "unauthorized", "Your key is missing or wrong, so ask Owner for a valid one.");
+}
+
+const bearer = (request: Request) => /^Bearer\s+(\S+)$/i.exec(request.headers.get("Authorization") ?? "")?.[1];
+
+function parse<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
+  const result = schema.safeParse(value);
+  if (result.success) return result.data;
+  const problems = result.error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; ");
+  throw new ApiError(400, "invalid_request", `Fix this and try again (${problems}).`);
+}
+
+async function body<T extends z.ZodType>(request: Request, schema: T): Promise<z.output<T>> {
+  const value = await request.json().catch(() => {
+    throw new ApiError(400, "invalid_request", "Send the body as valid JSON and try again.");
+  });
+  return parse(schema, value);
+}
+
+function decode(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw new ApiError(400, "invalid_request", "Fix the URL encoding and try again.");
+  }
+}
+
+function ownerOnly(caller: Caller) {
+  if (!caller.owner) throw new ApiError(403, "forbidden", "Only Owner can do this, so ask Owner to.");
+}
+
+async function api(request: Request, url: URL, caller: Caller, env: Env): Promise<Response> {
+  const route = `${request.method} ${url.pathname}`;
+
+  if (route === "GET /api/directory") return json(await listPeople(caller));
+  if (route === "POST /api/transcribe") {
+    ownerOnly(caller);
+    return json(await transcribe(request, env.GROQ_API_KEY));
+  }
+  if (route === "GET /api/inbox") return json(await checkInbox(caller));
+  if (route === "GET /api/chats") return json(await listChats(caller));
+  if (route === "POST /api/chats") return json(await openChat(caller, await body(request, openChatInput)), 201);
+
+  const chat = /^\/api\/chats\/([^/]+)\/(messages|participants)$/.exec(url.pathname);
+  if (chat) {
+    const chatId = decode(chat[1]!);
+    if (chat[2] === "messages" && request.method === "GET") {
+      const query = parse(readInput, Object.fromEntries(url.searchParams));
+      return json(await readMessages(caller, chatId, query));
+    }
+    if (chat[2] === "messages" && request.method === "POST") {
+      return json(await sendMessage(caller, chatId, await body(request, sendInput)), 201);
+    }
+    if (chat[2] === "participants" && request.method === "POST") {
+      ownerOnly(caller);
+      const { name } = await body(request, memberInput);
+      const result = await directory().addMember(chatId, name);
+      if ("chat" in result) return json(result);
+      throw result.error === "no_chat" ? notFound() : unknownParticipants([name]);
+    }
+  }
+
+  if (url.pathname === "/api/participants") {
+    if (request.method === "GET") {
+      ownerOnly(caller);
+      return json({ participants: await directory().listParticipants() });
+    }
+    if (request.method === "POST") {
+      ownerOnly(caller);
+      const participant = await body(request, participantInput);
+      const key = newKey();
+      const created =
+        !isOwnerName(participant.name) &&
+        (await directory().createParticipant(participant.name, participant.kind, hex(await sha256(key))));
+      if (!created) throw new ApiError(409, "name_taken", "That name is taken, so choose another.");
+      return json({ participant, key }, 201);
+    }
+  }
+
+  const rekey = /^\/api\/participants\/([^/]+)\/key$/.exec(url.pathname);
+  if (rekey && request.method === "POST") {
+    ownerOnly(caller);
+    const key = newKey();
+    const participant = await directory().setKey(decode(rekey[1]!), hex(await sha256(key)));
+    if (!participant) throw notFound();
+    return json({ participant, key });
+  }
+
+  const webhook = /^\/api\/participants\/([^/]+)\/webhook$/.exec(url.pathname);
+  if (webhook && (request.method === "PUT" || request.method === "DELETE")) {
+    ownerOnly(caller);
+    const value = request.method === "PUT" ? await body(request, webhookInput) : null;
+    if (!(await directory().setWebhook(decode(webhook[1]!), value))) throw notFound();
+    return json({ ok: true });
+  }
+
+  throw notFound();
+}
+
+export default {
+  async fetch(request, env, ctx): Promise<Response> {
+    const url = new URL(request.url);
+    try {
+      // Caps what a stranger can spend by hammering the Worker.
+      const { success } = await env.LIMITER.limit({ key: request.headers.get("CF-Connecting-IP") ?? "local" });
+      if (!success) throw new ApiError(429, "rate_limited", "Too many requests, so wait a minute and try again.");
+      // /mcp/<key> is for clients that cannot set headers. Never log request URLs.
+      const mcp = /^\/mcp(?:\/([^/]+))?$/.exec(url.pathname);
+      if (mcp) {
+        const caller = await authenticate(mcp[1] ?? bearer(request), env, false);
+        const handler = createMcpHandler(() => createServer(caller), { corsOptions: false });
+        return await handler(new Request(new URL("/mcp", request.url), request), env, ctx);
+      }
+      if (url.pathname.startsWith("/api/")) {
+        return await api(request, url, await authenticate(bearer(request), env, true), env);
+      }
+      return errorResponse(notFound());
+    } catch (error) {
+      if (error instanceof ApiError) return errorResponse(error);
+      console.error(error);
+      return errorResponse(new ApiError(500, "internal", "Something failed, so try once more later."));
+    }
+  },
+} satisfies ExportedHandler<Env>;

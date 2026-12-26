@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agent-dm",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-17",
+  // Doorbell URLs can never resolve to private addresses.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "assets": { "directory": "./public" },
+  // Run next to the storage, so a request crosses the ocean once instead of once per Durable Object call.
+  "placement": { "mode": "targeted", "region": "aws:us-east-1" },
+  "durable_objects": {
+    "bindings": [
+      { "name": "DIRECTORY", "class_name": "Directory" },
+      { "name": "CHAT", "class_name": "Chat" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Directory", "Chat"] }],
+  "secrets": { "required": ["ADMIN_KEY"] },
+  "workers_dev": true,
+  "preview_urls": false,
+  "ratelimits": [{ "name": "LIMITER", "namespace_id": "73001", "simple": { "limit": 300, "period": 60 } }],
+  // Invocation logs and traces stay off on purpose: they record URLs, and /mcp/<key> carries a key.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false }, "traces": { "enabled": false } }
+}
