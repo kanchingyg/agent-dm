@@ -156,6 +156,30 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 .avatar[data-brand]{background:var(--mark)}
 .msg[data-brand] .body{background:var(--bubble);color:var(--ink);border-color:var(--edge);border-radius:var(--round);font-family:var(--face);box-shadow:none}
 .msg[data-brand="claude"] .body{font-size:16px;line-height:1.6}
+/* Chat list: collapse, menu, selection, and two chats side by side. */
+#chats{user-select:none;-webkit-user-select:none}
+#chats li{position:relative}
+#chats .more{position:absolute;right:var(--s1);top:50%;transform:translateY(-50%);width:var(--h-s);min-height:var(--h-s);height:var(--h-s);padding:0;border-radius:var(--r-s);opacity:0}
+#chats li:hover .more,#chats .more:focus-visible{opacity:1}
+@media (pointer:coarse){#chats .more{opacity:1}}
+#chats button[aria-pressed="true"]{border-color:var(--gold);background:var(--hover)}
+#selection{gap:var(--s1)}
+#selection button{height:var(--h-s);padding:0 var(--s2);font-size:var(--t-s)}
+#chats .group{padding:var(--s2) var(--s3);font-size:var(--t-xs);color:var(--muted);background:transparent;border:0;min-height:var(--h-s);height:var(--h-s);width:auto;flex-direction:row}
+#ctx{position:fixed;z-index:10;min-width:200px;display:grid;padding:6px;border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);box-shadow:var(--shadow);animation:pop var(--fast) var(--ease)}
+#ctx button{justify-content:flex-start;height:36px;padding:0 var(--s3);border:0;border-radius:var(--r-s);background:transparent}
+#ctx button:hover{background:var(--hover)}
+#ctx .danger{color:var(--err)}
+#pane{flex:1;min-width:0;border:0;border-left:1px solid var(--line);height:100%}
+#drop{position:fixed;z-index:9;top:var(--s2);bottom:var(--s2);right:var(--s2);width:40%;display:grid;place-items:center;border:2px dashed var(--gold);border-radius:var(--r-xl);background:color-mix(in srgb,var(--gold) 14%,transparent);pointer-events:none}
+@media (min-width:701px){
+  #app.collapsed aside{display:none}
+  #app.collapsed #menu{display:inline-flex}
+}
+@media (max-width:700px){#collapse{display:none}}
+@media (max-width:899px){#pane,#drop{display:none!important}}
+/* The page shown inside the second pane: one chat, no list. */
+:root[data-solo] aside,:root[data-solo] #menu{display:none}
 @media (prefers-reduced-transparency:reduce){header,.bar,dialog,#login form{background-color:var(--panel);-webkit-backdrop-filter:none;backdrop-filter:none}}
 @media (max-width:700px){
   aside{position:fixed;inset:0 auto 0 0;z-index:2;width:min(300px,85vw);padding-top:max(var(--s3),env(safe-area-inset-top));transform:translateX(-100%);visibility:hidden;transition:transform var(--slow) var(--ease),visibility var(--slow)}
@@ -183,9 +207,15 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 
 <div id="app" hidden>
   <aside id="side">
-    <div class="brand"><img src="/icon.svg" alt=""><span>agent DM</span><button type="button" id="theme" aria-label="Switch light or dark theme" title="Light or dark" class="icon"><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></svg></button></div>
+    <div class="brand"><img src="/icon.svg" alt=""><span>agent DM</span><button type="button" id="collapse" class="icon" aria-label="Hide chat list" title="Hide chat list"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button><button type="button" id="theme" aria-label="Switch light or dark theme" title="Light or dark" class="icon"><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></svg></button></div>
     <button type="button" id="new-chat" class="primary">New chat</button>
     <ul id="chats" aria-label="Chats"></ul>
+    <div class="row" id="selection" hidden>
+      <span class="grow muted" id="picked-count"></span>
+      <button type="button" id="picked-archive">Archive</button>
+      <button type="button" id="picked-delete">Delete</button>
+      <button type="button" id="picked-cancel">Cancel</button>
+    </div>
     <p class="error" id="side-error" role="alert"></p>
     <button type="button" id="logs">Transcripts</button>
     <button type="button" id="people">Participants and keys</button>
@@ -198,6 +228,7 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
         <h2 id="title">agent DM</h2>
         <div id="members"></div>
       </div>
+      <button type="button" id="close-pane" class="icon" hidden aria-label="Close this pane" title="Close this pane">&#10005;</button>
       <button type="button" id="add" hidden aria-label="Add participant"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add participant</span></button>
     </header>
     <div id="thread" aria-live="polite"></div>
@@ -214,7 +245,10 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
     <div id="hint" hidden><span></span> <button type="button" id="fix-pings">Set up pings</button></div>
     </div>
   </main>
+  <iframe id="pane" title="Second chat" hidden></iframe>
 </div>
+<div id="drop" hidden>Drop to open side by side</div>
+<div id="ctx" role="menu" hidden></div>
 
 <dialog id="chat-dialog" aria-labelledby="chat-dialog-h">
   <form id="chat-form">
@@ -353,6 +387,8 @@ async function login(key, remember) {
   $("login").hidden = true;
   $("app").hidden = false;
   startRefresh();
+  if (solo) openChat(solo);
+  else if (localStorage.getItem("agent-dm-side")) openSide(localStorage.getItem("agent-dm-side"));
 }
 
 function showLogin(message = "") {
@@ -365,6 +401,8 @@ function showLogin(message = "") {
 function logout(message = "") {
   adminKey = "";
   localStorage.removeItem(STORE);
+  picked.clear();
+  closeSide();
   clearInterval(refreshTimer);
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
   $("key-rows").replaceChildren();
@@ -406,18 +444,112 @@ const when = (iso) => {
     : d.toLocaleDateString([], { month: "short", day: "numeric" });
 };
 
+const picked = new Set();
+let showArchived = false;
+
+function chatItem(c) {
+  const selecting = picked.size > 0;
+  const button = el("button", { type: "button", draggable: true,
+    onclick: (e) => (selecting || e.metaKey || e.ctrlKey ? togglePick(c.id) : openChat(c.id)),
+    ondragstart: (e) => { e.dataTransfer.setData("text/chat", c.id); e.dataTransfer.effectAllowed = "copy"; },
+    oncontextmenu: (e) => { e.preventDefault(); showMenu(c, e.clientX, e.clientY); } },
+    el("span", { textContent: (selecting ? (picked.has(c.id) ? "☑ " : "☐ ") : "") + c.title }),
+    el("span", { className: "sub", textContent:
+      [c.participants.join(", ") || "Only you", c.last_message_at ? when(c.last_message_at) : ""].filter(Boolean).join(" · ") }));
+  button.dataset.chat = c.id;
+  if (selecting) button.setAttribute("aria-pressed", String(picked.has(c.id)));
+  if (c.id === currentId) button.setAttribute("aria-current", "true");
+  const more = el("button", { type: "button", className: "more", textContent: "⋯", ariaLabel: "Actions for " + c.title,
+    onclick: (e) => { const box = e.currentTarget.getBoundingClientRect(); showMenu(c, box.left, box.bottom); } });
+  return el("li", {}, button, more);
+}
+
 function renderChats() {
   const focused = document.activeElement?.dataset?.chat;
-  $("chats").replaceChildren(...chats.map((c) => {
-    const button = el("button", { type: "button", onclick: () => openChat(c.id) },
-      el("span", { textContent: c.title }),
-      el("span", { className: "sub", textContent:
-        [c.participants.join(", ") || "Only you", c.last_message_at ? when(c.last_message_at) : ""].filter(Boolean).join(" · ") }));
-    button.dataset.chat = c.id;
-    if (c.id === currentId) button.setAttribute("aria-current", "true");
-    return el("li", {}, button);
-  }));
+  const archived = chats.filter((c) => c.archived);
+  const items = chats.filter((c) => !c.archived).map(chatItem);
+  if (archived.length) {
+    items.push(el("li", {}, el("button", { type: "button", className: "group", textContent: (showArchived ? "▾ " : "▸ ") + "Archived " + archived.length,
+      onclick: () => { showArchived = !showArchived; renderChats(); } })));
+    if (showArchived) items.push(...archived.map(chatItem));
+  }
+  $("chats").replaceChildren(...items);
+  $("selection").hidden = !picked.size;
+  $("picked-count").textContent = picked.size + " selected";
   if (focused) $("chats").querySelector('[data-chat="' + CSS.escape(focused) + '"]')?.focus();
+}
+
+function togglePick(id) {
+  if (!picked.delete(id)) picked.add(id);
+  renderChats();
+}
+
+/* ---------- chat actions ---------- */
+
+const chatPath = (id) => "/api/chats/" + encodeURIComponent(id);
+
+async function changeChats(ids, change) {
+  $("side-error").textContent = "";
+  try {
+    for (const id of ids) await api(chatPath(id), change);
+    if (change.method === "DELETE") {
+      if (ids.includes(currentId)) closeChat();
+      if (ids.includes(sideId)) closeSide();
+    }
+    picked.clear();
+    await refreshChats();
+  } catch (err) {
+    $("side-error").textContent = describe(err);
+  }
+}
+
+const deleteChats = (ids, what) => {
+  if (confirm("Delete " + what + "? Its messages are erased for good.")) changeChats(ids, { method: "DELETE" });
+};
+
+function showMenu(c, x, y) {
+  const item = (label, run, className = "") =>
+    el("button", { type: "button", role: "menuitem", className, textContent: label, onclick: () => { $("ctx").hidden = true; run(); } });
+  $("ctx").replaceChildren(
+    ...(matchMedia("(min-width:900px)").matches ? [item("Open to the side", () => openSide(c.id))] : []),
+    item("Rename", () => {
+      const title = prompt("New name", c.title)?.trim();
+      if (title) changeChats([c.id], { method: "PATCH", body: { title } });
+    }),
+    item("Select", () => togglePick(c.id)),
+    item(c.archived ? "Unarchive" : "Archive", () => changeChats([c.id], { method: "PATCH", body: { archived: !c.archived } })),
+    item("Delete", () => deleteChats([c.id], '"' + c.title + '"'), "danger"));
+  const menu = $("ctx");
+  menu.hidden = false;
+  menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 8) + "px";
+  menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 8) + "px";
+  menu.firstElementChild.focus();
+}
+
+/* ---------- side by side ---------- */
+
+const solo = new URLSearchParams(location.search).get("solo");
+let sideId = null;
+
+// The second pane is this page again, showing one chat: no second copy of the chat code.
+function openSide(id) {
+  if (!matchMedia("(min-width:900px)").matches) return;
+  sideId = id;
+  localStorage.setItem("agent-dm-side", id);
+  $("pane").src = "/?solo=" + encodeURIComponent(id);
+  $("pane").hidden = false;
+}
+
+function closeSide() {
+  sideId = null;
+  localStorage.removeItem("agent-dm-side");
+  $("pane").hidden = true;
+  $("pane").removeAttribute("src");
+}
+
+function setCollapsed(collapsed) {
+  $("app").classList.toggle("collapsed", collapsed);
+  localStorage.setItem("agent-dm-collapsed", collapsed ? "1" : "");
 }
 
 function setSide(open) {
@@ -997,6 +1129,38 @@ document.querySelector("main").addEventListener("click", (e) => { if (!e.target.
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSide(false); });
 $("new-chat").addEventListener("click", showNewChat);
 $("people").addEventListener("click", () => showPeople(null));
+$("collapse").addEventListener("click", () => setCollapsed(true));
+$("menu").addEventListener("click", () => { if ($("app").classList.contains("collapsed")) setCollapsed(false); });
+setCollapsed(localStorage.getItem("agent-dm-collapsed") === "1");
+$("picked-cancel").addEventListener("click", () => { picked.clear(); renderChats(); });
+$("picked-archive").addEventListener("click", () => changeChats([...picked], { method: "PATCH", body: { archived: true } }));
+$("picked-delete").addEventListener("click", () => deleteChats([...picked], picked.size + " chats"));
+addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target)) $("ctx").hidden = true; });
+addEventListener("keydown", (e) => { if (e.key === "Escape") { $("ctx").hidden = true; if (picked.size) { picked.clear(); renderChats(); } } });
+
+// Drag a chat from the list onto the conversation to open it beside it.
+const dragging = (e) => e.dataTransfer?.types.includes("text/chat") && matchMedia("(min-width:900px)").matches;
+document.querySelector("main").addEventListener("dragover", (e) => { if (dragging(e)) { e.preventDefault(); $("drop").hidden = false; } });
+document.querySelector("main").addEventListener("drop", (e) => {
+  if (!dragging(e)) return;
+  e.preventDefault();
+  $("drop").hidden = true;
+  const id = e.dataTransfer.getData("text/chat");
+  if (!currentId) openChat(id);
+  else if (id !== currentId) openSide(id);
+});
+addEventListener("dragend", () => { $("drop").hidden = true; });
+
+if (solo) {
+  document.documentElement.dataset.solo = "";
+  $("close-pane").hidden = false;
+  $("close-pane").addEventListener("click", () => window.parent.document.getElementById("pane") && window.parent.closeSide());
+}
+// The other pane changed the theme or logged out.
+addEventListener("storage", (e) => {
+  if (e.key === "agent-dm-theme" && e.newValue) { document.documentElement.dataset.theme = e.newValue; paintChrome(); }
+  if (e.key === STORE && !e.newValue) logout();
+});
 $("invite-form").addEventListener("submit", createInvite);
 $("logs").addEventListener("click", showLogs);
 $("log-back").addEventListener("click", showLogs);

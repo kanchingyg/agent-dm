@@ -16,6 +16,7 @@ export type Chat = {
   last_message_id: number;
   last_message_at: string | null;
   participants: string[];
+  archived: boolean;
 };
 
 type ChatRow = {
@@ -26,6 +27,7 @@ type ChatRow = {
   last_message_id: number;
   last_message_at: number | null;
   participants: string;
+  archived: number;
 };
 
 export type Webhook = { url: string; token: string };
@@ -38,7 +40,8 @@ const REPING_MS = 10 * 60_000;
 export const CHATS_PER_HOUR = 5;
 
 const SELECT_CHAT = `SELECT c.*,
-  (SELECT json_group_array(participant) FROM members WHERE chat_id = c.id) AS participants
+  (SELECT json_group_array(participant) FROM members WHERE chat_id = c.id) AS participants,
+  EXISTS(SELECT 1 FROM archived WHERE chat_id = c.id) AS archived
   FROM chats c`;
 
 const toChat = (row: ChatRow): Chat => ({
@@ -46,6 +49,7 @@ const toChat = (row: ChatRow): Chat => ({
   created_at: new Date(row.created_at).toISOString(),
   last_message_at: row.last_message_at === null ? null : new Date(row.last_message_at).toISOString(),
   participants: JSON.parse(row.participants),
+  archived: row.archived === 1,
 });
 
 /** Single instance: participants, key hashes, chats and membership. */
@@ -65,6 +69,7 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS seats(participant TEXT PRIMARY KEY COLLATE NOCASE, chat_id TEXT NOT NULL, role TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, tool TEXT NOT NULL, place TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS entries_session ON entries(session, id);
+      CREATE TABLE IF NOT EXISTS archived(chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
     `);
   }
 
@@ -207,6 +212,26 @@ export class Directory extends DurableObject<Env> {
       .toArray();
     for (const { participant } of due) this.sql.exec("INSERT OR REPLACE INTO pinged VALUES (?, ?)", participant, Date.now());
     return due;
+  }
+
+  updateChat(chatId: string, title: string | undefined, archived: boolean | undefined): Chat | null {
+    if (!this.chat(chatId)) return null;
+    if (title !== undefined) this.sql.exec("UPDATE chats SET title = ? WHERE id = ?", title, chatId);
+    if (archived === true) this.sql.exec("INSERT OR IGNORE INTO archived VALUES (?)", chatId);
+    if (archived === false) this.sql.exec("DELETE FROM archived WHERE chat_id = ?", chatId);
+    return this.chat(chatId);
+  }
+
+  /** Forgets the chat and revokes the keys invited to it. The caller erases the messages. */
+  deleteChat(chatId: string): boolean {
+    if (!this.chat(chatId)) return false;
+    for (const { participant } of this.sql.exec<{ participant: string }>("SELECT participant FROM seats WHERE chat_id = ?", chatId).toArray()) {
+      this.removeSeat(participant);
+    }
+    this.sql.exec("DELETE FROM members WHERE chat_id = ?", chatId);
+    this.sql.exec("DELETE FROM archived WHERE chat_id = ?", chatId);
+    this.sql.exec("DELETE FROM chats WHERE id = ?", chatId);
+    return true;
   }
 
   /** `name` null means the owner: every chat. */

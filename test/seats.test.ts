@@ -53,6 +53,22 @@ describe("invited sessions", () => {
   });
 });
 
+describe("managing chats", () => {
+  it("lets only Owner rename, archive and delete, and deleting revokes invited keys", async () => {
+    const a = await participant();
+    const chat = await open(a.key);
+    const s = await seat(chat.id, "session");
+    await send(chat.id, s.key, "hi");
+    expect((await call(`/api/chats/${chat.id}`, a.key, { method: "DELETE" })).status).toBe(403);
+    const patched = await call(`/api/chats/${chat.id}`, ADMIN, { method: "PATCH", json: { title: "new", archived: true } });
+    expect(await patched.json()).toMatchObject({ chat: { title: "new", archived: true } });
+    expect((await call(`/api/chats/${chat.id}`, ADMIN, { method: "DELETE" })).status).toBe(200);
+    expect((await call(`/api/chats/${chat.id}/messages`, ADMIN)).status).toBe(404);
+    expect((await send(chat.id, s.key, "again")).status).toBe(401);
+    expect((await call(`/api/chats/${chat.id}`, ADMIN, { method: "DELETE" })).status).toBe(404);
+  });
+});
+
 describe("transcripts", () => {
   it("are written by the recorder key and read by Owner and agents", async () => {
     const { key } = await (await call("/api/recorder", ADMIN, { method: "POST" })).json<{ key: string }>();

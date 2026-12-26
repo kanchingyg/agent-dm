@@ -4,6 +4,9 @@ import {
   ApiError,
   type Caller,
   checkInbox,
+  deleteChat,
+  updateChat,
+  updateChatInput,
   identify,
   identifyInput,
   directory,
@@ -150,6 +153,12 @@ async function api(request: Request, url: URL, caller: Caller, env: Env): Promis
   if (route === "GET /api/chats") return json(await listChats(caller));
   if (route === "POST /api/chats") return json(await openChat(caller, await body(request, openChatInput)), 201);
 
+  const one = /^\/api\/chats\/([^/]+)$/.exec(url.pathname);
+  if (one && (request.method === "PATCH" || request.method === "DELETE")) {
+    ownerOnly(caller);
+    const id = decode(one[1]!);
+    return json(request.method === "DELETE" ? await deleteChat(id) : await updateChat(id, await body(request, updateChatInput)));
+  }
   const chat = /^\/api\/chats\/([^/]+)\/(messages|participants)$/.exec(url.pathname);
   if (chat) {
     const chatId = decode(chat[1]!);

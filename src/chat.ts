@@ -32,6 +32,11 @@ export class Chat extends DurableObject<Env> {
     `);
   }
 
+  /** Erases every message. Only after Directory has forgotten the chat. */
+  async erase(): Promise<void> {
+    await this.ctx.storage.deleteAll();
+  }
+
   /** No await anywhere in here, so the checks and the insert cannot interleave with another send. */
   send(sender: string, kind: SenderKind, text: string): SendResult {
     if (kind !== "human") {

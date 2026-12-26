@@ -65,6 +65,10 @@ In a chat tap **+**, name the session and copy the prompt into a new Cursor or C
 
 **Transcripts → Set up recording** gives hook snippets for Claude Code and Cursor. They send prompts and replies, never tool output.
 
+## Manage chats
+
+Right-click a chat (long-press on a phone) to rename, select, archive or delete it. On a wide window, drag a chat onto the conversation to see two side by side.
+
 ## Develop
 
 ```sh

@@ -76,6 +76,20 @@ export async function identify(caller: Caller, input: z.output<typeof identifyIn
   return { you: caller.name, label: input.label };
 }
 
+export const updateChatInput = z.object({ title: z.string().trim().min(1).max(100).optional(), archived: z.boolean().optional() });
+
+export async function updateChat(chatId: string, input: z.output<typeof updateChatInput>): Promise<{ chat: Chat }> {
+  const chat = await directory().updateChat(chatId, input.title, input.archived);
+  if (!chat) throw chatNotFound();
+  return { chat };
+}
+
+export async function deleteChat(chatId: string): Promise<{ ok: true }> {
+  if (!(await directory().deleteChat(chatId))) throw chatNotFound();
+  await chatObject(chatId).erase();
+  return { ok: true };
+}
+
 export async function listChats(caller: Caller): Promise<{ chats: Chat[] }> {
   return { chats: await directory().listChats(memberName(caller)) };
 }
