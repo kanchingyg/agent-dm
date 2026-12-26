@@ -3,6 +3,7 @@ import { z } from "zod";
 import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type Message, type SendResult } from "./chat";
 import { type Chat, CHATS_PER_HOUR, type Kind } from "./directory";
 import { ring } from "./doorbell";
+import type { Doorbell } from "./directory";
 import { RULES } from "./rules";
 
 export type Caller = { name: string; kind: Kind; owner: boolean };
@@ -88,6 +89,12 @@ function rejection(result: Exclude<SendResult, { message: Message }>): string {
   }
 }
 
+/** A refused ping is forgotten, so the next message tries again. */
+async function ringMembers(webhooks: Doorbell[], chatId: string): Promise<void> {
+  const accepted = await ring(webhooks, chatId);
+  await Promise.all(webhooks.filter((_, i) => !accepted[i]).map(({ participant }) => directory().seen(participant)));
+}
+
 export async function sendMessage(caller: Caller, chatId: string, input: z.output<typeof sendInput>): Promise<{ message: Message }> {
   if (caller.kind === "agent" && input.text.length > AGENT_TEXT_MAX) {
     throw new ApiError(400, "invalid_request", `Shorten the message to ${AGENT_TEXT_MAX} characters or fewer and send it again.`);
@@ -100,7 +107,7 @@ export async function sendMessage(caller: Caller, chatId: string, input: z.outpu
   const { message } = result;
   try {
     const webhooks = await directory().touch(chatId, message.id, Date.parse(message.created_at), caller.name);
-    waitUntil(ring(webhooks, chatId));
+    waitUntil(ringMembers(webhooks, chatId));
   } catch (error) {
     // The message is stored; failing here would make the sender post it again.
     console.error(error);

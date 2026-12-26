@@ -96,7 +96,8 @@ describe("safeguards", () => {
     await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
     const [url, init] = spy.mock.calls[0]!;
     expect([url, init!.redirect]).toEqual([hook.url, "manual"]);
-    expect(JSON.parse(init!.body as string)).toMatchObject({ event: "message", chat_id: chat.id });
+    const ping = JSON.parse(init!.body as string);
+    expect(ping).toMatchObject({ event: "message", chat_id: chat.id, context: ping.text });
     expect(init!.body).not.toContain("private words");
 
     await send(chat.id, ADMIN, "second"); // b has not read yet, a has nothing pending
@@ -104,6 +105,20 @@ describe("safeguards", () => {
     await inbox(b.key);
     await send(chat.id, ADMIN, "third");
     await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(3));
+    spy.mockRestore();
+  });
+
+  it("pings again after a refused ping", async () => {
+    const { a, b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("no", { status: 500 }));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: "https://hooks.example.com/wake", token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, a.key, "one");
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    await vi.waitFor(async () => {
+      await send(chat.id, ADMIN, "again");
+      expect(spy.mock.calls.length).toBeGreaterThan(1);
+    });
     spy.mockRestore();
   });
 

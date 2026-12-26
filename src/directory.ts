@@ -23,6 +23,7 @@ type ChatRow = {
 };
 
 export type Webhook = { url: string; token: string };
+export type Doorbell = Webhook & { participant: string };
 export type Person = Participant & { label: string | null; wakes: boolean };
 
 /** A pinged participant is not pinged again until it reads, or this long passes. */
@@ -115,9 +116,9 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Members to ping about a new message: with a webhook, not the sender, and not already pinged. */
-  private doorbells(chatId: string, sender: string): Webhook[] {
+  private doorbells(chatId: string, sender: string): Doorbell[] {
     const due = this.sql
-      .exec<Webhook & { participant: string }>(
+      .exec<Doorbell>(
         `SELECT w.participant, w.url, w.token FROM members m JOIN webhooks w ON w.participant = m.participant
          LEFT JOIN pinged p ON p.participant = w.participant
          WHERE m.chat_id = ? AND m.participant != ? AND COALESCE(p.at, 0) < ?`,
@@ -127,7 +128,7 @@ export class Directory extends DurableObject<Env> {
       )
       .toArray();
     for (const { participant } of due) this.sql.exec("INSERT OR REPLACE INTO pinged VALUES (?, ?)", participant, Date.now());
-    return due.map(({ url, token }) => ({ url, token }));
+    return due;
   }
 
   /** `name` null means the owner: every chat. */
@@ -192,7 +193,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Records the newest message and returns the webhooks to ring for it. */
-  touch(chatId: string, messageId: number, at: number, sender: string): Webhook[] {
+  touch(chatId: string, messageId: number, at: number, sender: string): Doorbell[] {
     this.sql.exec(
       "UPDATE chats SET last_message_id = ?1, last_message_at = ?2 WHERE id = ?3 AND ?1 > last_message_id",
       messageId,
