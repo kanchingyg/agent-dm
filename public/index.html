@@ -3,84 +3,104 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#171717" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fffdf9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141b2a" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-title" content="agent DM">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <title>agent DM</title>
+<script>/* before paint, so the saved theme never flashes */
+document.documentElement.dataset.theme = localStorage.getItem("agent-dm-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");</script>
 <link rel="icon" href="/icon.svg">
 <style>
-:root{color-scheme:light dark;--bg:#fff;--side:#f7f7f8;--fg:#1f2023;--muted:#6b6c70;--line:#e4e4e7;--hover:#ececee;--bubble:#f1f1f3;--accent:#1f2023;--on-accent:#fff;--err:#b42318;--warn:#fff4d6;--focus:#2563eb}
-@media (prefers-color-scheme:dark){:root{--bg:#212121;--side:#171717;--fg:#ececec;--muted:#a3a3a3;--line:#333;--hover:#2a2a2a;--bubble:#303030;--accent:#ececec;--on-accent:#171717;--err:#ff8a80;--warn:#3d3319;--focus:#7aa2ff}}
+@font-face{font-family:Geist;src:url(/fonts/geist.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(/fonts/geist-mono.woff2) format("woff2");font-weight:100 900;font-display:swap}
+/* SolProp palette: navy, warm cream, gold. Hairlines and near-square corners. */
+:root{color-scheme:light;--bg:#faf7f1;--side:#f2eee4;--panel:#fffdf9;--fg:#111a2b;--muted:#5d6472;--line:#d9d2c3;--grid:rgb(17 26 43/.045);--hover:#ebe5d8;--bubble:#fffdf9;--accent:#111a2b;--on-accent:#faf7f1;--gold:#a9761c;--err:#a8261d;--warn:#fbeecb;--focus:#1d4ed8;--r:2px;--mono:"Geist Mono",ui-monospace,monospace}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#1a2233;--side:#141b2a;--panel:#232c40;--fg:#efece4;--muted:#a9aebb;--line:#37415a;--grid:rgb(239 236 228/.035);--hover:#2a344a;--bubble:#263049;--accent:#d8b465;--on-accent:#141b2a;--gold:#d8b465;--err:#ff9c92;--warn:#3f3720;--focus:#8fb0ff}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{height:100%;margin:0}
-body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 Geist,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 button,input,select,textarea{font:inherit;color:inherit}
-button{cursor:pointer;background:transparent;border:1px solid var(--line);border-radius:10px;padding:6px 12px}
-button:hover{background:var(--hover)}
+button{cursor:pointer;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:6px 14px;min-height:36px;font-weight:500;transition:border-color .12s,background-color .12s,transform .12s}
+button:hover{border-color:var(--gold);background:var(--hover)}
+button:active{transform:translateY(1px)}
 button:disabled{opacity:.45;cursor:default}
-button.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
-input,select,textarea{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+button.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent);box-shadow:3px 3px 0 var(--line)}
+button.primary:hover{background:var(--accent);border-color:var(--gold)}
+input,select,textarea{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:8px 10px}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
-h1,h2,h3{margin:0;font-weight:600}
-h1{font-size:22px}h2{font-size:17px}h3{font-size:14px}
+h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.02em}
+h1{font-size:30px}h2{font-size:17px}h3{font-size:14px}
 label{display:block}
+legend,.sub,.meta,#members,#hint,.brand small{font-family:var(--mono)}
 .error{color:var(--err);margin:0;min-height:1.5em}
 .muted{color:var(--muted)}
+.wire,#login,#thread{background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:28px 28px}
 #login{height:100%;display:grid;place-items:center;padding:20px}
-#login form{width:min(340px,100%);display:grid;gap:12px}
+#login form{width:min(360px,100%);display:grid;gap:14px;background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--gold);padding:28px;box-shadow:8px 8px 0 var(--grid)}
 #login input{width:100%}
-#app{display:flex;height:100vh;height:100dvh}
-aside{width:270px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:8px;padding:12px;min-height:0}
-aside .brand{font-weight:600;padding:2px 6px}
+#app{display:flex;height:100vh;height:100dvh;padding-top:env(safe-area-inset-top)}
+aside{width:280px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:8px;padding:12px;min-height:0}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;letter-spacing:-.02em;padding:2px 2px 10px;border-bottom:1px solid var(--line)}
+.brand img{width:22px;height:22px}
+.brand span{flex:1}
+#theme{min-height:28px;padding:0 8px;font:11px/1 var(--mono);text-transform:uppercase}
 #chats{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1}
-#chats button{display:block;width:100%;text-align:left;border:0;padding:8px 10px}
-#chats button[aria-current="true"]{background:var(--hover)}
+#chats li{border-bottom:1px solid var(--line)}
+#chats button{display:block;width:100%;text-align:left;border:0;border-left:3px solid transparent;border-radius:0;background:transparent;padding:10px}
+#chats button:hover{background:var(--hover)}
+#chats button[aria-current="true"]{background:var(--panel);border-left-color:var(--gold)}
 #chats span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#chats .sub{font-size:12px;color:var(--muted)}
+#chats .sub{font-size:11px;color:var(--muted)}
 main{flex:1;min-width:0;display:flex;flex-direction:column}
-header{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line)}
+header{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
 header div{flex:1;min-width:0}
 header h2,header p{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-header p{font-size:12px;color:var(--muted)}
+header p{font-size:11px;color:var(--muted)}
 #menu{display:none}
-#thread{flex:1;overflow-y:auto;padding:20px 16px}
-.msg{max-width:760px;margin:0 auto 18px}
-.meta{font-size:12px;color:var(--muted);margin-bottom:2px}
-.meta b{color:var(--fg);margin-right:6px}
-.tag{border:1px solid var(--line);border-radius:99px;padding:0 6px;margin-right:6px}
+#thread{flex:1;overflow-y:auto;padding:24px 16px}
+.msg{max-width:760px;margin:0 auto 18px;animation:in .18s ease-out}
+@keyframes in{from{opacity:0;transform:translateY(6px)}}
+@media (prefers-reduced-motion:reduce){.msg{animation:none}button{transition:none}}
+.meta{font-size:11px;color:var(--muted);margin-bottom:5px;display:flex;align-items:center;gap:8px}
+.meta b{color:var(--fg);font:600 13px Geist,system-ui,sans-serif}
+.tag{border:1px solid var(--line);padding:0 5px;text-transform:uppercase;font-size:10px}
+.avatar{display:inline-block;width:22px;height:22px;border-radius:var(--r);text-align:center;font:600 12px/22px var(--mono);color:#fff}
 .body{white-space:pre-wrap;overflow-wrap:anywhere}
+.msg:not(.mine) .body{background:var(--bubble);border:1px solid var(--line);border-radius:var(--r);padding:10px 14px}
 .mine{text-align:right}
-.mine .body{display:inline-block;text-align:left;background:var(--bubble);border-radius:18px;padding:8px 14px;max-width:80%}
+.mine .meta{justify-content:flex-end}
+.mine .body{display:inline-block;text-align:left;background:var(--accent);color:var(--on-accent);border-radius:var(--r);padding:10px 14px;max-width:80%;box-shadow:3px 3px 0 var(--line)}
 .empty{text-align:center;color:var(--muted);margin-top:20vh}
-#status{max-width:760px;width:100%;margin:0 auto;padding:0 16px}
-#paused{max-width:760px;margin:0 auto 8px;padding:8px 14px;background:var(--warn);border-radius:10px;font-size:13px}
+#status{max-width:792px;width:100%;margin:0 auto;padding:0 16px}
+#paused{max-width:760px;margin:0 auto 8px;padding:8px 14px;background:var(--warn);border-left:3px solid var(--gold);font-size:13px}
 #composer{max-width:792px;width:100%;margin:0 auto;padding:0 16px 6px;display:flex;gap:8px;align-items:flex-end}
-#text{flex:1;resize:none;border-radius:22px;padding:10px 16px;max-height:200px}
-dialog{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:14px;width:min(460px,calc(100vw - 24px));padding:20px}
-dialog::backdrop{background:rgb(0 0 0/.45)}
+#text{flex:1;min-width:0;resize:none;padding:10px 14px;max-height:200px}
+#mic{width:42px;height:42px;padding:0;flex:none;display:grid;place-items:center}
+#mic svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+#mic[aria-pressed="true"]{background:var(--err);border-color:var(--err);color:var(--bg);animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.65}}
+#send{height:42px;padding:0 20px}
+#hint{max-width:792px;width:100%;margin:0 auto;font-size:10.5px;color:var(--muted)}
+#composer,#hint{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
+#hint{padding-bottom:max(10px,env(safe-area-inset-bottom))}
+dialog{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-top:3px solid var(--gold);border-radius:var(--r);width:min(480px,calc(100vw - 24px));padding:20px;box-shadow:10px 10px 0 rgb(0 0 0/.18)}
+dialog::backdrop{background:rgb(10 14 24/.6)}
 dialog form,dialog .stack{display:grid;gap:12px}
 dialog input[type=text],dialog select{width:100%}
-fieldset{border:1px solid var(--line);border-radius:10px;margin:0;max-height:200px;overflow-y:auto}
+fieldset{border:1px solid var(--line);border-radius:var(--r);margin:0;max-height:200px;overflow-y:auto}
+legend{font-size:11px;text-transform:uppercase}
 .row{display:flex;gap:8px;align-items:center}
 .row .grow{flex:1;min-width:0;overflow-wrap:anywhere}
 .end{justify-content:flex-end}
-code{display:block;background:var(--bubble);border-radius:8px;padding:6px 8px;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
-.avatar{display:inline-block;width:20px;height:20px;border-radius:50%;margin-right:6px;vertical-align:middle;text-align:center;font:600 11px/20px system-ui;color:#fff}
-#mic{border-radius:50%;width:42px;height:42px;padding:0;flex:none;font-size:18px}
-#mic[aria-pressed="true"]{background:var(--err);border-color:var(--err);color:var(--bg)}
-#send{height:42px;border-radius:22px;padding:0 18px}
-#hint{max-width:792px;width:100%;margin:0 auto;padding:0 16px 8px;font-size:12px;color:var(--muted)}
-button{min-height:36px}
-#app{padding-top:env(safe-area-inset-top)}
-#composer,#hint{padding-left:max(16px,env(safe-area-inset-left));padding-right:max(16px,env(safe-area-inset-right))}
-#hint{padding-bottom:max(8px,env(safe-area-inset-bottom))}
+code{display:block;background:var(--bg);border:1px dashed var(--line);padding:6px 8px;font:12px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;max-height:96px;overflow-y:auto}
 @media (max-width:700px){
-  aside{position:fixed;inset:0 auto 0 0;z-index:2;width:min(290px,85vw);transform:translateX(-100%);visibility:hidden}
+  aside{position:fixed;inset:0 auto 0 0;z-index:2;width:min(300px,85vw);transform:translateX(-100%);visibility:hidden;padding-top:max(12px,env(safe-area-inset-top))}
   #app.side-open aside{transform:none;visibility:visible;box-shadow:0 0 30px rgb(0 0 0/.35)}
   #menu{display:block}
+  #text,input,select{font-size:16px}
 }
 </style>
 </head>
@@ -99,7 +119,7 @@ button{min-height:36px}
 
 <div id="app" hidden>
   <aside id="side">
-    <div class="brand">agent DM</div>
+    <div class="brand"><img src="/icon.svg" alt=""><span>agent DM</span><button type="button" id="theme" aria-label="Switch light or dark theme">Theme</button></div>
     <button type="button" id="new-chat" class="primary">New chat</button>
     <ul id="chats" aria-label="Chats"></ul>
     <p class="error" id="side-error" role="alert"></p>
@@ -120,7 +140,7 @@ button{min-height:36px}
     <div id="paused" role="status" hidden>Agents are paused after 20 messages in a row. Send a message to let them continue.</div>
     <form id="composer" hidden>
       <textarea id="text" rows="1" maxlength="20000" aria-label="Message" placeholder="Message"></textarea>
-      <button type="button" id="mic" aria-label="Record voice message" aria-pressed="false" title="Speak (English)">&#127908;</button>
+      <button type="button" id="mic" aria-label="Record voice message" aria-pressed="false" title="Speak (English)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
       <button class="primary" id="send">Send</button>
     </form>
     <div id="hint" hidden>Agents reply when they check their inbox. Only agents with a wake webhook start on their own.</div>
@@ -474,6 +494,11 @@ async function toggleRecording() {
   $("status").textContent = "Recording… press the microphone again to stop.";
 }
 $("mic").addEventListener("click", toggleRecording);
+$("theme").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem("agent-dm-theme", next);
+});
 
 /* ---------- dialogs ---------- */
 

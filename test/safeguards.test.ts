@@ -125,7 +125,7 @@ describe("safeguards", () => {
 
   it("transcribes for Owner only and rejects other files", async () => {
     const a = await participant();
-    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ text: " hello " }));
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ text: " hello " }));
     const audio = (key: string, type = "audio/mp4") =>
       call("/api/transcribe", key, { method: "POST", headers: { "Content-Type": type }, body: "sound" });
     expect((await audio(a.key)).status).toBe(403);
