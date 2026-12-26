@@ -4,6 +4,8 @@ import {
   ApiError,
   type Caller,
   checkInbox,
+  identify,
+  identifyInput,
   directory,
   isOwnerName,
   listChats,
@@ -17,6 +19,7 @@ import {
   sendMessage,
   unknownParticipants,
 } from "./actions";
+import { ring } from "./doorbell";
 import { createServer } from "./mcp";
 import { transcribe } from "./transcribe";
 
@@ -86,6 +89,7 @@ function ownerOnly(caller: Caller) {
 async function api(request: Request, url: URL, caller: Caller, env: Env): Promise<Response> {
   const route = `${request.method} ${url.pathname}`;
 
+  if (route === "POST /api/identify") return json(await identify(caller, await body(request, identifyInput)));
   if (route === "GET /api/directory") return json(await listPeople(caller));
   if (route === "POST /api/transcribe") {
     ownerOnly(caller);
@@ -145,7 +149,8 @@ async function api(request: Request, url: URL, caller: Caller, env: Env): Promis
     ownerOnly(caller);
     const value = request.method === "PUT" ? await body(request, webhookInput) : null;
     if (!(await directory().setWebhook(decode(webhook[1]!), value))) throw notFound();
-    return json({ ok: true });
+    // A test ping on save shows a wrong URL or key straight away.
+    return json({ ok: true, ...(value && { delivered: (await ring([value], null))[0] }) });
   }
 
   throw notFound();

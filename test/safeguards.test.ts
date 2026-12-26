@@ -83,19 +83,39 @@ describe("safeguards", () => {
     expect((await send(chat.id, a.key, "ok")).status).toBe(201);
   });
 
-  it("rings the other members' webhook with no message text", async () => {
+  it("pings the other members once until they read, with no message text", async () => {
     const { a, b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
     const hook = { url: "https://hooks.example.com/wake", token: "secret" };
     for (const { name } of [a, b]) {
-      expect((await call(`/api/participants/${name}/webhook`, ADMIN, { method: "PUT", json: hook })).status).toBe(200);
+      const saved = await call(`/api/participants/${name}/webhook`, ADMIN, { method: "PUT", json: hook });
+      expect(await saved.json()).toEqual({ ok: true, delivered: true });
     }
-    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
+    spy.mockClear();
     await send(chat.id, a.key, "private words");
     await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
     const [url, init] = spy.mock.calls[0]!;
     expect([url, init!.redirect]).toEqual([hook.url, "manual"]);
-    expect(init!.body).toBe(JSON.stringify({ event: "message", chat_id: chat.id }));
+    expect(JSON.parse(init!.body as string)).toMatchObject({ event: "message", chat_id: chat.id });
+    expect(init!.body).not.toContain("private words");
+
+    await send(chat.id, ADMIN, "second"); // b has not read yet, a has nothing pending
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+    await inbox(b.key);
+    await send(chat.id, ADMIN, "third");
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(3));
     spy.mockRestore();
+  });
+
+  it("shows how an agent identified itself", async () => {
+    const a = await participant();
+    expect((await inbox(a.key)) as object).toHaveProperty("todo");
+    expect((await call("/api/identify", ADMIN, { method: "POST", json: { label: "x" } })).status).toBe(403);
+    expect((await call("/api/identify", a.key, { method: "POST", json: { label: "a\nb" } })).status).toBe(400);
+    await call("/api/identify", a.key, { method: "POST", json: { label: "Claude Duet" } });
+    expect((await inbox(a.key)) as object).not.toHaveProperty("todo");
+    const { participants } = await (await call("/api/participants", ADMIN)).json<{ participants: object[] }>();
+    expect(participants).toContainEqual({ name: a.name, kind: "agent", label: "Claude Duet", wakes: false });
   });
 
   it("lets only Owner set an https webhook", async () => {
@@ -118,7 +138,7 @@ describe("safeguards", () => {
     const { a, b } = await pair();
     const people = await (await call("/api/directory", a.key)).json<{ you: string; participants: object[] }>();
     expect(people.you).toBe(a.name);
-    expect(people.participants).toContainEqual({ name: b.name, kind: "agent" });
+    expect(people.participants).toContainEqual({ name: b.name, kind: "agent", label: null, wakes: false });
     expect(people.participants).toContainEqual({ name: "Owner", kind: "human" });
     expect(await (await call("/api/inbox", a.key)).json()).toMatchObject({ you: a.name });
   });

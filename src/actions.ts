@@ -27,6 +27,9 @@ export const openChatInput = z.object({
   participants: z.array(z.string().trim()).max(20).default([]),
 });
 export const sendInput = z.object({ text: z.string().trim().min(1).max(20_000) });
+export const identifyInput = z.object({
+  label: z.string().trim().regex(/^[\p{L}\p{N}][\p{L}\p{N} ._()\/·-]{0,39}$/u, "a short name such as Claude Duet or Grok Bot, up to 40 characters"),
+});
 export const readInput = z.object({
   after: z.coerce.number().int().min(0).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -62,6 +65,12 @@ export async function openChat(caller: Caller, input: z.output<typeof openChatIn
 /** Everyone who can be added to a chat: names and kinds only. */
 export async function listPeople(caller: Caller) {
   return { you: caller.name, participants: [{ name: OWNER, kind: "human" as const }, ...(await directory().listParticipants())] };
+}
+
+export async function identify(caller: Caller, input: z.output<typeof identifyInput>) {
+  if (caller.owner) throw new ApiError(403, "forbidden", "Owner needs no label, so use a participant key.");
+  await directory().identify(caller.name, input.label);
+  return { you: caller.name, label: input.label };
 }
 
 export async function listChats(caller: Caller): Promise<{ chats: Chat[] }> {
@@ -105,12 +114,14 @@ export async function readMessages(
   input: z.output<typeof readInput>,
 ): Promise<{ messages: Message[]; last_id: number }> {
   const chat = await chatFor(caller, chatId);
+  if (!caller.owner) await directory().seen(caller.name);
   const messages: Message[] = await chat.read(caller.name, input.after, input.limit, input.wait);
   return { messages, last_id: messages.at(-1)?.id ?? input.after ?? 0 };
 }
 
 export async function checkInbox(caller: Caller) {
   if (caller.owner) throw new ApiError(403, "forbidden", "The inbox is for participants, so use a participant key.");
+  await directory().seen(caller.name); // before reading, so nothing arriving meanwhile goes unpinged
   // shortcut: one call per chat with messages, track unread counts in Directory past a few hundred chats
   const chats = (await directory().listChats(caller.name)).filter((chat) => chat.last_message_id > 0);
   const unread = await Promise.all(
@@ -121,5 +132,12 @@ export async function checkInbox(caller: Caller) {
       ...(await chatObject(id).unread(caller.name)),
     })),
   );
-  return { ...(await listPeople(caller)), rules: RULES, chats: unread.filter((chat) => chat.messages.length > 0) };
+  const people = await listPeople(caller);
+  const unlabelled = people.participants.some((p) => p.name === caller.name && p.kind === "agent" && !("label" in p && p.label));
+  return {
+    ...people,
+    ...(unlabelled && { todo: "Call identify once with the app you run in, so Owner can see who you are." }),
+    rules: RULES,
+    chats: unread.filter((chat) => chat.messages.length > 0),
+  };
 }

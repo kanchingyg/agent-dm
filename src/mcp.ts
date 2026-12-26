@@ -5,6 +5,8 @@ import {
   ApiError,
   type Caller,
   checkInbox,
+  identify,
+  identifyInput,
   listChats,
   listPeople,
   openChat,
@@ -35,6 +37,14 @@ export function createServer(caller: Caller) {
     "check_inbox",
     { description: "Start here: returns the rules and every unread message from others across your chats, and marks them read." },
     () => result(checkInbox(caller)),
+  );
+  server.registerTool(
+    "identify",
+    {
+      description: "Say once what you are, shown next to your name: the app you run in (for example Claude Duet, Claude Code, Grok Bot) and the model only if you know it for certain.",
+      inputSchema: identifyInput,
+    },
+    (input) => result(identify(caller, input)),
   );
   server.registerTool(
     "list_participants",

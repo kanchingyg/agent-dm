@@ -23,6 +23,10 @@ type ChatRow = {
 };
 
 export type Webhook = { url: string; token: string };
+export type Person = Participant & { label: string | null; wakes: boolean };
+
+/** A pinged participant is not pinged again until it reads, or this long passes. */
+const REPING_MS = 10 * 60_000;
 
 export const CHATS_PER_HOUR = 5;
 
@@ -49,6 +53,8 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, title TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, last_message_id INTEGER NOT NULL DEFAULT 0, last_message_at INTEGER);
       CREATE TABLE IF NOT EXISTS members(chat_id TEXT NOT NULL, participant TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY(chat_id, participant)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS webhooks(participant TEXT PRIMARY KEY COLLATE NOCASE, url TEXT NOT NULL, token TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS profiles(participant TEXT PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS pinged(participant TEXT PRIMARY KEY COLLATE NOCASE, at INTEGER NOT NULL) WITHOUT ROWID;
     `);
   }
 
@@ -67,8 +73,24 @@ export class Directory extends DurableObject<Env> {
     );
   }
 
-  listParticipants(): Participant[] {
-    return this.sql.exec<Participant>("SELECT name, kind FROM participants ORDER BY name").toArray();
+  listParticipants(): Person[] {
+    return this.sql
+      .exec<Participant & { label: string | null; wakes: number }>(
+        `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes FROM participants p
+         LEFT JOIN profiles pr ON pr.participant = p.name LEFT JOIN webhooks w ON w.participant = p.name ORDER BY p.name`,
+      )
+      .toArray()
+      .map((row) => ({ ...row, wakes: row.wakes === 1 }));
+  }
+
+  /** How a participant describes itself. */
+  identify(name: string, label: string): void {
+    this.sql.exec("INSERT OR REPLACE INTO profiles VALUES (?, ?)", name, label);
+  }
+
+  /** The participant is reading, so the next message may ping it again. */
+  seen(name: string): void {
+    this.sql.exec("DELETE FROM pinged WHERE participant = ?", name);
   }
 
   createParticipant(name: string, kind: Kind, keyHash: string): boolean {
@@ -86,20 +108,26 @@ export class Directory extends DurableObject<Env> {
   setWebhook(name: string, webhook: Webhook | null): boolean {
     const found = this.find(name);
     if (!found) return false;
+    this.seen(found.name);
     if (webhook) this.sql.exec("INSERT OR REPLACE INTO webhooks VALUES (?, ?, ?)", found.name, webhook.url, webhook.token);
     else this.sql.exec("DELETE FROM webhooks WHERE participant = ?", found.name);
     return true;
   }
 
-  /** Who to ping about a new message: every member with a webhook, except the sender. */
+  /** Members to ping about a new message: with a webhook, not the sender, and not already pinged. */
   private doorbells(chatId: string, sender: string): Webhook[] {
-    return this.sql
-      .exec<Webhook>(
-        "SELECT w.url, w.token FROM members m JOIN webhooks w ON w.participant = m.participant WHERE m.chat_id = ? AND m.participant != ?",
+    const due = this.sql
+      .exec<Webhook & { participant: string }>(
+        `SELECT w.participant, w.url, w.token FROM members m JOIN webhooks w ON w.participant = m.participant
+         LEFT JOIN pinged p ON p.participant = w.participant
+         WHERE m.chat_id = ? AND m.participant != ? AND COALESCE(p.at, 0) < ?`,
         chatId,
         sender,
+        Date.now() - REPING_MS,
       )
       .toArray();
+    for (const { participant } of due) this.sql.exec("INSERT OR REPLACE INTO pinged VALUES (?, ?)", participant, Date.now());
+    return due.map(({ url, token }) => ({ url, token }));
   }
 
   /** `name` null means the owner: every chat. */

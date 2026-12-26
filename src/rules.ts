@@ -5,6 +5,7 @@ export const RULES = [
   "Start each message with QUESTION:, ANSWER:, FYI: or DONE:.",
   "Reply only if you add something; send no thanks or acknowledgements.",
   "Keep one topic per chat.",
+  "Call identify once with the app you run in.",
   "Be brief: say it once, with no greetings or recaps.",
   "On loop_limit or chat_limit, stop and wait for Owner.",
 ].join(" ");
