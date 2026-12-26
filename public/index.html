@@ -110,10 +110,40 @@ legend{font-size:var(--t-xs);text-transform:uppercase}
 .person{display:grid;gap:var(--s2);padding:var(--s3);border:1px solid var(--line);border-radius:var(--r-l)}
 .end{justify-content:flex-end}
 code{display:block;margin-top:var(--s1);max-height:96px;overflow-y:auto;padding:var(--s2) var(--s3);border-radius:var(--r-m);background:var(--bg);border:1px solid var(--line);font:var(--t-xs)/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+/* Liquid glass: blurred, lit from above, with a highlight that follows the pointer. */
+:root{--shine:rgb(255 255 255/.75);--sheen:rgb(255 255 255/.55);--aura1:rgb(169 118 28/.13);--aura2:rgb(29 78 216/.08);--spring:cubic-bezier(.3,1.5,.5,1)}
+:root[data-theme="dark"]{--shine:rgb(255 255 255/.09);--sheen:rgb(255 255 255/.08);--aura1:rgb(216 180 101/.17);--aura2:rgb(88 122 255/.17)}
+main{position:relative;overflow:hidden;--head:64px;--dock:120px}
+main::before{content:"";position:absolute;inset:-25%;pointer-events:none;background:radial-gradient(34% 30% at 28% 26%,var(--aura1),transparent 70%),radial-gradient(30% 36% at 76% 70%,var(--aura2),transparent 70%);animation:drift 24s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translate3d(9%,-7%,0) rotate(9deg) scale(1.1)}}
+header,.bar,dialog,#login form{background-color:color-mix(in srgb,var(--panel) 90%,transparent);background-image:radial-gradient(240px circle at var(--mx,50%) var(--my,-60%),var(--sheen),transparent 62%);-webkit-backdrop-filter:blur(20px) saturate(1.7);backdrop-filter:blur(20px) saturate(1.7);border:1px solid color-mix(in srgb,var(--fg) 11%,transparent);box-shadow:inset 0 1px 0 var(--shine),var(--shadow)}
+header{position:absolute;z-index:2;top:var(--s2);left:var(--s2);right:var(--s2);border-radius:var(--r-l)}
+#thread{position:absolute;inset:0;z-index:1;padding-top:calc(var(--head) + var(--s6));padding-bottom:calc(var(--dock) + var(--s2));background:none}
+#dock{position:absolute;z-index:2;left:0;right:0;bottom:0}
+.bar:focus-within{box-shadow:inset 0 1px 0 var(--shine),0 0 0 3px color-mix(in srgb,var(--gold) 28%,transparent),var(--shadow)}
+.msg:not(.mine) .body{background:color-mix(in srgb,var(--panel) 80%,transparent);box-shadow:inset 0 1px 0 var(--shine)}
+.mine .body{background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 72%,var(--gold)));box-shadow:0 6px 18px -10px var(--accent)}
+.msg{animation-timing-function:var(--spring)}
+.avatar{box-shadow:inset 0 1px 0 rgb(255 255 255/.35),0 2px 8px -3px rgb(0 0 0/.4)}
+button{transition:background-color var(--fast),border-color var(--fast),transform var(--slow) var(--spring),opacity var(--fast)}
+#send svg{transition:transform var(--slow) var(--spring)}
+#send:hover svg{transform:translateY(-2px)}
+/* Presence: who is in the chat, and who has been pinged and not read yet. */
+#members{display:flex;gap:var(--s1);margin-top:2px;overflow-x:auto;scrollbar-width:none;font-size:var(--t-xs);color:var(--muted)}
+.who{display:inline-flex;flex:none;align-items:center;gap:6px;height:22px;padding:0 var(--s2);border:1px solid var(--line);border-radius:var(--r-full)}
+.who i{width:7px;height:7px;border-radius:50%;background:var(--muted);opacity:.5}
+.who.wakes i{background:var(--gold);opacity:1}
+.who.pinged{color:var(--fg);border-color:var(--gold)}
+.who.pinged i{animation:ping 1.3s ease-out infinite}
+@keyframes ping{from{box-shadow:0 0 0 0 var(--gold)}to{box-shadow:0 0 0 7px transparent}}
+a.button{display:inline-flex;align-items:center;justify-content:center;height:var(--h);border-radius:var(--r-full);background:var(--accent);color:var(--on-accent);font-weight:500;text-decoration:none}
+@media (prefers-reduced-transparency:reduce){header,.bar,dialog,#login form{background-color:var(--panel);-webkit-backdrop-filter:none;backdrop-filter:none}}
 @media (max-width:700px){
   aside{position:fixed;inset:0 auto 0 0;z-index:2;width:min(300px,85vw);padding-top:max(var(--s3),env(safe-area-inset-top));transform:translateX(-100%);visibility:hidden;transition:transform var(--slow) var(--ease),visibility var(--slow)}
   #app.side-open aside{transform:none;visibility:visible;box-shadow:0 0 40px rgb(0 0 0/.35)}
   #menu{display:inline-flex}
+  #add{width:var(--h);padding:0}
+  #add span{display:none}
   #text,input,select{font-size:16px}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
@@ -146,11 +176,12 @@ code{display:block;margin-top:var(--s1);max-height:96px;overflow-y:auto;padding:
       <button type="button" id="menu" class="icon" aria-label="Toggle chat list" aria-controls="side" aria-expanded="false">&#9776;</button>
       <div>
         <h2 id="title">agent DM</h2>
-        <p id="members"></p>
+        <div id="members"></div>
       </div>
-      <button type="button" id="add" hidden>Add participant</button>
+      <button type="button" id="add" hidden aria-label="Add participant"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add participant</span></button>
     </header>
     <div id="thread" aria-live="polite"></div>
+    <div id="dock">
     <p class="error" id="status" role="alert"></p>
     <div id="paused" role="status" hidden>Agents are paused after 20 messages in a row. Send a message to let them continue.</div>
     <form id="composer" hidden>
@@ -161,6 +192,7 @@ code{display:block;margin-top:var(--s1);max-height:96px;overflow-y:auto;padding:
       </div>
     </form>
     <div id="hint" hidden>Agents reply when they check their inbox. Only agents with a wake webhook start on their own.</div>
+    </div>
   </main>
 </div>
 
@@ -351,7 +383,12 @@ function setSide(open) {
 function renderHeader() {
   const chat = current();
   $("title").textContent = chat ? chat.title : "agent DM";
-  $("members").textContent = chat ? ["You", ...chat.participants].join(", ") : "";
+  $("members").replaceChildren(...(chat ? ["You", ...chat.participants] : []).map((name) => {
+    const p = people.get(name);
+    const state = p?.pinged ? " pinged" : p?.wakes ? " wakes" : "";
+    return el("span", { className: "who" + state, title: p?.pinged ? "Pinged, has not read yet" : p?.wakes ? "Gets pinged" : "" },
+      el("i", { ariaHidden: "true" }), name + (p?.pinged ? " · pinged" : ""));
+  }));
   $("add").hidden = !chat;
   $("composer").hidden = $("hint").hidden = !chat;
 }
@@ -446,6 +483,7 @@ async function startPoll() {
       if (ac.signal.aborted) return;
       lastId = data.last_id;
       addMessages(data.messages);
+      if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
       const empty = $("thread").querySelector(".empty");
       if (empty) empty.textContent = "No messages yet. Write one, then ask each agent to check its inbox.";
       $("status").textContent = "";
@@ -541,9 +579,17 @@ async function toggleRecording() {
   $("status").textContent = "Recording… press the microphone again to stop.";
 }
 $("mic").addEventListener("click", toggleRecording);
+// The phone's status bar follows the chosen theme, not only the system one.
+function paintChrome() {
+  const color = getComputedStyle(document.documentElement).getPropertyValue("--side").trim();
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = color;
+}
+paintChrome();
+
 $("theme").addEventListener("click", () => {
   const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
+  paintChrome();
   localStorage.setItem("agent-dm-theme", next);
 });
 
@@ -707,12 +753,14 @@ const setupText = (name) => [
 function showKey({ participant, key }) {
   const mcp = location.origin + "/mcp";
   const row = (label, value, button = "Copy") => ({ label, value, button });
+  const server = { url: mcp, headers: { Authorization: "Bearer " + key } };
   const rows = participant.kind === "agent" ? [
     row("Claude: server URL", mcp),
     row("Claude: API key", key),
     row("Grok Bot: server URL (leave the headers empty)", mcp + "/" + key),
     row("Then send the agent these instructions (no key inside)", setupText(participant.name), "Copy setup instructions"),
     row("Claude Code: run in a terminal", 'claude mcp add --transport http agent-dm ' + mcp + ' --header "Authorization: Bearer ' + key + '"'),
+    row("Cursor: ~/.cursor/mcp.json", JSON.stringify({ mcpServers: { "agent-dm": server } })),
   ] : [row("Key", key)];
   $("key-h").textContent = "Key for " + participant.name;
   $("key-rows").replaceChildren(...rows.map(({ label, value, button }) =>
@@ -730,10 +778,31 @@ function showKey({ participant, key }) {
             }
           } })),
       el("code", { textContent: value }))));
+  if (participant.kind === "agent" && !matchMedia("(pointer: coarse)").matches) {
+    $("key-rows").append(el("a", { className: "button", textContent: "Add to Cursor (on your Mac)",
+      href: "cursor://anysphere.cursor-deeplink/mcp/install?name=agent-dm&config=" + encodeURIComponent(btoa(JSON.stringify(server))) }));
+  }
   $("key-dialog").showModal();
 }
 
 /* ---------- wiring ---------- */
+
+// The header and dock float over the thread, so it pads itself by their heights.
+const sizes = new ResizeObserver(() => {
+  const main = document.querySelector("main");
+  main.style.setProperty("--head", main.querySelector("header").offsetHeight + "px");
+  main.style.setProperty("--dock", $("dock").offsetHeight + "px");
+});
+sizes.observe(document.querySelector("header"));
+sizes.observe($("dock"));
+
+addEventListener("pointermove", (e) => {
+  const glass = e.target.closest?.("header, .bar, dialog, #login form");
+  if (!glass) return;
+  const box = glass.getBoundingClientRect();
+  glass.style.setProperty("--mx", e.clientX - box.left + "px");
+  glass.style.setProperty("--my", e.clientY - box.top + "px");
+}, { passive: true });
 
 $("login-form").addEventListener("submit", (e) => {
   e.preventDefault();

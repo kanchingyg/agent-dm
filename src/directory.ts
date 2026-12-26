@@ -24,7 +24,7 @@ type ChatRow = {
 
 export type Webhook = { url: string; token: string };
 export type Doorbell = Webhook & { participant: string };
-export type Person = Participant & { label: string | null; wakes: boolean };
+export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean };
 
 /** A pinged participant is not pinged again until it reads, or this long passes. */
 const REPING_MS = 10 * 60_000;
@@ -76,12 +76,13 @@ export class Directory extends DurableObject<Env> {
 
   listParticipants(): Person[] {
     return this.sql
-      .exec<Participant & { label: string | null; wakes: number }>(
-        `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes FROM participants p
-         LEFT JOIN profiles pr ON pr.participant = p.name LEFT JOIN webhooks w ON w.participant = p.name ORDER BY p.name`,
+      .exec<Participant & { label: string | null; wakes: number; pinged: number }>(
+        `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes, pi.participant IS NOT NULL AS pinged FROM participants p
+         LEFT JOIN profiles pr ON pr.participant = p.name LEFT JOIN webhooks w ON w.participant = p.name
+         LEFT JOIN pinged pi ON pi.participant = p.name ORDER BY p.name`,
       )
       .toArray()
-      .map((row) => ({ ...row, wakes: row.wakes === 1 }));
+      .map((row) => ({ ...row, wakes: row.wakes === 1, pinged: row.pinged === 1 }));
   }
 
   /** How a participant describes itself. */
