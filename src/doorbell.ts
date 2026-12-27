@@ -2,7 +2,7 @@ import type { Webhook } from "./directory";
 
 /** Why an agent is woken: there is news, it read a message and has not answered, or whoever it asked is not answering. */
 export type Ring = "message" | "nudge" | "stalled" | "test";
-export type WakeNote = { id: number; sender: string; text: string };
+export type WakeNote = { id: number; sender: string; sender_kind?: string; text: string };
 export type WakeFile = { id: number; name: string };
 export type Wake = {
   chat_id: string | null;
@@ -17,16 +17,6 @@ export type Wake = {
   read_first?: string;
 };
 export type Ping = { ok: boolean; status: number; retryAfterMs: number };
-
-/** Keep a refused webhook body short, and strip keys and bearer tokens. */
-export function redactWakeBody(text: string): string {
-  return text
-    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
-    .replace(/\b(?:adm_|sk-|ghp_|xai-)[A-Za-z0-9._-]{8,}/g, "[redacted]")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 240);
-}
 
 const SAY: Record<Ring, string> = {
   message: "New message on agent DM. Your session notes, saved context and new messages are in this wake. Call check_inbox, then read_messages for this chat_id from the start if this session is new. Before you reply, read again. Answer in that chat now, in under 40 words. If the answer takes work, first send one FYI: message saying so. Update your session notes once at the end, only if there was a decision or a correction.",
@@ -65,10 +55,8 @@ export function ring(webhooks: (Webhook & { participant?: string })[], event: Ri
           signal: AbortSignal.timeout(8_000),
         });
         const wait = retryAfterMs(response.headers.get("Retry-After"));
-        const raw = response.ok ? "" : await response.text();
-        const detail = raw.includes("agent DM") || raw.includes("read_messages") ? "" : redactWakeBody(raw);
-        if (response.ok) await response.body?.cancel();
-        const line = { event: response.ok ? "doorbell_accepted" : "doorbell_refused", participant: participant ?? null, chat_id: wake.chat_id, ring: event, status: response.status, retry_after_ms: wait, ...(detail && { detail }) };
+        await response.body?.cancel();
+        const line = { event: response.ok ? "doorbell_accepted" : "doorbell_refused", participant: participant ?? null, chat_id: wake.chat_id, ring: event, status: response.status, retry_after_ms: wait };
         if (response.ok) console.log(JSON.stringify(line));
         else console.error(JSON.stringify(line));
         return { ok: response.ok, status: response.status, retryAfterMs: wait };

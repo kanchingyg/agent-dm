@@ -170,8 +170,8 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** Last lines and Markdown file names, without marking anything read. */
-  brief(limit = 8, guest: string | null = null): { recent: { id: number; sender: string; text: string }[]; files: { id: number; name: string }[] } {
-    const recent = this.page(undefined, limit, guest).map(({ id, sender, text }) => ({ id, sender, text: text.slice(0, 400) }));
+  brief(limit = 8, guest: string | null = null): { recent: { id: number; sender: string; sender_kind: SenderKind; text: string }[]; files: { id: number; name: string }[] } {
+    const recent = this.page(undefined, limit, guest).map(({ id, sender, sender_kind, text }) => ({ id, sender, sender_kind, text: text.slice(0, 400) }));
     const files = guest
       ? this.sql
           .exec<{ id: number; name: string }>(

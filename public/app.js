@@ -37,8 +37,8 @@ function keepDraft() {
   const title = currentId ? "" : $("chat-title").value;
   const all = draftStore();
   const savedNotes = notes.map(({ name, text }) => ({ name, text }));
-  if (!text && !title && !savedNotes.length && !shots.length) delete all[key];
-  else all[key] = currentId ? { text, notes: savedNotes } : { text, title, notes: savedNotes };
+  if (!text && !title && !savedNotes.length && !shots.length && !replyTo) delete all[key];
+  else all[key] = currentId ? { text, notes: savedNotes, ...(replyTo && { reply: { id: replyTo.id, sender: replyTo.sender, text: replyTo.text } }) } : { text, title, notes: savedNotes };
   localStorage.setItem(DRAFTS, JSON.stringify(all));
   shotDrafts.set(key, shots);
   noteDrafts.set(key, notes);
@@ -51,6 +51,7 @@ function restoreDraft() {
   if (!currentId) $("chat-title").value = saved.title || "";
   setShots(shotDrafts.get(draftKey()) || []);
   setNotes(noteDrafts.get(draftKey()) || saved.notes || []);
+  setReply(saved.reply || null);
   resizeText();
   restoreShots();
 }
@@ -538,10 +539,10 @@ function closeChat() {
   currentId = null;
   lastId = 0;
   pinned = true;
+  setReply(null);
   $("text").value = "";
   if ($("chat-title")) $("chat-title").value = "";
   resizeText();
-  setReply(null);
   marks = { seen: {}, reactions: {}, asks: [] };
   setShots([]);
   setNotes([]);
@@ -565,6 +566,7 @@ function openChat(id) {
   setSide(false);
   renderChats();
   renderHeader();
+  setReply(null);
   restoreDraft();
   startPoll();
 }
@@ -969,7 +971,7 @@ function actions(m) {
       const box = e.currentTarget.getBoundingClientRect();
       popup(box.left, box.top - 52, REACTIONS.map((emoji) => el("button", { type: "button", role: "menuitem", textContent: emoji, onclick: () => { $("ctx").hidden = true; setReaction(m.id, emoji); } })), "emoji");
     }),
-    button("Reply", "M9 7 4 12l5 5M4 12h9a7 7 0 0 1 7 7", () => { setReply(m); $("text").focus(); }),
+    button("Reply", "M9 7 4 12l5 5M4 12h9a7 7 0 0 1 7 7", () => { setReply(m); keepDraft(); $("text").focus(); }),
     ...(m.text ? [button("Copy", "M9 9h11v11H9zM5 15H4V4h11v1", async (e) => {
       const target = e.currentTarget;
       try { await navigator.clipboard.writeText(m.text); target.title = "Copied"; target.classList.add("done"); setTimeout(() => { target.title = "Copy"; target.classList.remove("done"); }, 1200); }
@@ -993,7 +995,7 @@ function setReply(m) {
   $("replying").hidden = !m;
   if (m) $("replying").firstElementChild.textContent = "Replying to " + (m.sender === "Owner" ? "yourself" : m.sender) + ": " + snippet(m.text);
 }
-$("reply-cancel").addEventListener("click", () => { setReply(null); $("text").focus(); });
+$("reply-cancel").addEventListener("click", () => { setReply(null); keepDraft(); $("text").focus(); });
 
 function quote(id) {
   const node = $("thread").querySelector('[data-id="' + Number(id) + '"]');
@@ -1155,6 +1157,7 @@ async function send(event) {
       setNotes([]);
       setReply(null);
       $("text").value = "";
+      keepDraft();
       resizeText();
       pinned = true;
       addMessages([message]);

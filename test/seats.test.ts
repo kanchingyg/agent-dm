@@ -35,6 +35,7 @@ describe("invited sessions", () => {
     expect(page.saved_context).toBeUndefined();
     expect((await call("/api/chats", g.key)).status).toBe(403);
     expect((await call("/api/inbox", g.key)).status).toBe(403);
+    expect((await call(`/api/participants/${g.name}/webhook`, ADMIN, { method: "PUT", json: { url: "https://hooks.example.com/guest", token: "t" } })).status).toBe(404);
   });
 
   it("show a guest only Owner's messages, its own, and ones that name it", async () => {

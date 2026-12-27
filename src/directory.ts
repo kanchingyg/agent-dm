@@ -406,7 +406,14 @@ export class Directory extends DurableObject<Env> {
         now,
       )
       .toArray();
-    for (const { participant } of due) await this.sendBatch(participant, false);
+    for (const { participant } of due) {
+      try {
+        await this.sendBatch(participant, false);
+      } catch (error) {
+        console.error(JSON.stringify({ event: "doorbell_failed", participant, error: String(error) }));
+        this.refused(participant);
+      }
+    }
   }
 
   private async sendBatch(participant: string, unreadRetry: boolean): Promise<void> {
@@ -425,11 +432,13 @@ export class Directory extends DurableObject<Env> {
     const batchId = this.sql.exec<{ batch_id: string }>("SELECT batch_id FROM wake_batch WHERE participant = ?", participant).toArray()[0]?.batch_id || crypto.randomUUID();
     // Hold the package before any await, so a second alarm cannot send it twice.
     this.sql.exec("UPDATE wake_batch SET batch_id = ?, due_at = ? WHERE participant = ?", batchId, Date.now() + 60_000, participant);
+    const guest = this.seat(participant)?.role === "guest";
     const wake = await this.briefWake(chatId, participant);
     const [ping] = await ring([hook], "message", {
       ...wake,
       batch_id: batchId,
-      messages: rows.map((row) => ({ id: row.message_id, chat_id: row.chat_id, sender: row.sender, text: row.text })),
+      // A guest must not receive lines its own read would hide.
+      ...(guest ? {} : { messages: rows.map((row) => ({ id: row.message_id, chat_id: row.chat_id, sender: row.sender, text: row.text })) }),
     });
     if (!ping?.ok) {
       this.refused(participant, ping?.retryAfterMs ?? 0, ping?.status ?? 0);
@@ -461,8 +470,13 @@ export class Directory extends DurableObject<Env> {
       )
       .toArray();
     for (const { participant } of due) {
-      // The agent has not read, so resend every queued message, including one whose last retry was refused.
-      await this.sendBatch(participant, true);
+      try {
+        // The agent has not read, so resend every queued message, including one whose last retry was refused.
+        await this.sendBatch(participant, true);
+      } catch (error) {
+        console.error(JSON.stringify({ event: "doorbell_failed", participant, error: String(error) }));
+        this.refused(participant);
+      }
     }
   }
 
@@ -660,8 +674,9 @@ export class Directory extends DurableObject<Env> {
   /** Null removes it. False means no such participant. */
   setWebhook(name: string, webhook: Webhook | null): boolean {
     const found = this.find(name);
-    if (!found) return false;
-    this.seen(found.name);
+    if (!found || this.seat(found.name)?.role === "guest") return false;
+    // Replacing a webhook keeps the pending package. Removing it drops the package, since nothing can be rung.
+    if (!webhook) this.seen(found.name);
     if (webhook) this.sql.exec("INSERT OR REPLACE INTO webhooks VALUES (?, ?, ?)", found.name, webhook.url, webhook.token);
     else this.sql.exec("DELETE FROM webhooks WHERE participant = ?", found.name);
     return true;
@@ -684,6 +699,7 @@ export class Directory extends DurableObject<Env> {
     if (!everyone) due = due.filter((d) => wanted.includes(d.participant));
     const now = Date.now();
     for (const { participant } of due) {
+      if (this.seat(participant)?.role === "guest") continue;
       this.sql.exec(
         "INSERT OR IGNORE INTO wake_queue(participant, chat_id, message_id, sender, text, at, delivered) VALUES (?, ?, ?, ?, ?, ?, 0)",
         participant,
@@ -717,6 +733,9 @@ export class Directory extends DurableObject<Env> {
         `INSERT INTO wake_batch(participant, due_at, retry_at, tries, failed, sent_at, batch_id) VALUES (?, ?, ?, 0, 0, 0, ?)
          ON CONFLICT(participant) DO UPDATE SET due_at = excluded.due_at,
            retry_at = excluded.retry_at,
+           tries = CASE WHEN excluded.batch_id = '' THEN wake_batch.tries ELSE 0 END,
+           sent_at = CASE WHEN excluded.batch_id = '' THEN wake_batch.sent_at ELSE 0 END,
+           failed = CASE WHEN excluded.batch_id = '' THEN wake_batch.failed ELSE 0 END,
            batch_id = CASE WHEN excluded.batch_id = '' THEN wake_batch.batch_id ELSE excluded.batch_id END`,
         participant,
         dueAt,

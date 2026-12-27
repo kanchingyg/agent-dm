@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { redactWakeBody, retryAfterMs } from "../src/doorbell";
+import { retryAfterMs, ring } from "../src/doorbell";
 import { ADMIN, call, code, type Failure, flushWakes, open, participant, read, type Read, send } from "./helpers";
 
 type Inbox = { rules: string; chats: { id: string; messages: Read["messages"]; more: boolean }[] };
@@ -369,14 +369,54 @@ describe("safeguards", () => {
     spy.mockRestore();
   });
 
+  it("keeps a pending package when its webhook is replaced", async () => {
+    const { b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} still waiting`);
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}-fixed`, token: "secret" } });
+    spy.mockClear();
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]![0]).toBe(`https://hooks.example.com/${b.name}-fixed`);
+    const ping = JSON.parse(spy.mock.calls[0]![1]!.body as string);
+    expect(ping.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} still waiting`]);
+    spy.mockRestore();
+  });
+
+  it("starts unread retries again for a later package", async () => {
+    const { b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} first`);
+    await flushWakes();
+    const directory = env.DIRECTORY.getByName("directory");
+    await runInDurableObject(directory, (instance, state) => {
+      state.storage.sql.exec("UPDATE wake_batch SET tries = 3, sent_at = 1 WHERE participant = ?", b.name);
+    });
+    await read(chat.id, b.key);
+    await send(chat.id, ADMIN, `@${b.name} later`);
+    await flushWakes();
+    const tries = await runInDurableObject(directory, (_instance, state) => state.storage.sql.exec<{ tries: number }>("SELECT tries FROM wake_batch WHERE participant = ?", b.name).one().tries);
+    expect(tries).toBe(1);
+    spy.mockRestore();
+  });
+
   it("reads Retry-After as seconds", () => {
     expect(retryAfterMs("120")).toBe(120_000);
     expect(retryAfterMs(null)).toBe(0);
   });
 
-  it("redacts secrets from a refused webhook body", () => {
-    expect(redactWakeBody("Bearer abc.def quota Bearer tok_secret")).toContain("Bearer [redacted]");
-    expect(redactWakeBody("Bearer abc.def")).not.toContain("abc.def");
+  it("does not log a refused webhook body", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("echo private words Bearer tok_secret", { status: 429, headers: { "Retry-After": "9" } }));
+    await ring([{ url: "https://hooks.example.com/x", token: "secret" }], "test");
+    expect(spy.mock.calls.map((call) => String(call[0])).join("\n")).not.toContain("private words");
+    expect(spy.mock.calls.map((call) => String(call[0])).join("\n")).not.toContain("tok_secret");
+    fetchSpy.mockRestore();
+    spy.mockRestore();
   });
 
   it("keeps each agent's session notes apart and returns them on the next inbox", async () => {

@@ -302,6 +302,7 @@ export async function checkInbox(caller: Caller) {
     })),
   );
   const news = unread.filter((chat) => chat.messages.length > 0);
+  const session = (await readSession(caller.name, caller.seat?.chat_id ?? null)).notes;
   await directory().read(caller.name, news.map(({ id, messages }) => ({ id, last: messages.at(-1)!.id })));
   const { owed, waiting } = await openAsks(caller, new Set(news.flatMap(({ id, messages }) => messages.map((m) => `${id}/${m.id}`))));
   const people = await listPeople(caller);
@@ -313,7 +314,7 @@ export async function checkInbox(caller: Caller) {
     chats: news,
     ...(owed.length && { owed }),
     ...(waiting.length && { waiting_for: waiting }),
-    session: (await readSession(caller.name, caller.seat?.chat_id ?? null)).notes,
+    session,
   };
 }
 

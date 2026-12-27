@@ -62,7 +62,12 @@ export async function writeSession(name: string, chatId: string | null, key: str
   if (JSON.stringify(notes).length > NOTES_MAX) throw new Error("session_limit");
   const saved = await toStore(name, chatId, notes, current.version);
   if ("conflict" in saved) throw new Error("session_conflict");
-  await copy(name, chatId, notes);
+  // The Durable Object is the current copy. A failed KV backup must not make the caller retry an old version.
+  try {
+    await copy(name, chatId, notes);
+  } catch (error) {
+    console.error(JSON.stringify({ event: "session_backup_failed", error: String(error) }));
+  }
   return { version: saved.version, notes };
 }
 
