@@ -26,6 +26,13 @@ describe("voiceLive in public/app.js", () => {
     expect(appVoiceLive(session, session, "c1", 1)).toBe(false);
   });
 
+  it("send while recording: epoch bump + dead session blocks rewrite", () => {
+    const session = { alive: false, chatId: "c1", epoch: 0 };
+    expect(appVoiceLive(session, null, "c1", 1)).toBe(false);
+    expect(appJs).toMatch(/abortVoiceSession\(\)/);
+    expect(appJs).toMatch(/stopRecognition/);
+  });
+
   it("does not duplicate interim into #status", () => {
     expect(appJs).not.toMatch(/\$\("status"\)\.textContent\s*=\s*interim/);
     expect(appJs).not.toMatch(/voice-hint/);
@@ -33,7 +40,7 @@ describe("voiceLive in public/app.js", () => {
 
   it("rejects after send abort (active cleared)", () => {
     const session = { alive: false, chatId: "c1", want: false };
-    expect(appVoiceLive(session, null, "c1")).toBe(false);
+    expect(appVoiceLive(session, null, "c1", 0)).toBe(false);
   });
 
   it("rejects late result after chat switch", () => {

@@ -119,6 +119,7 @@ async function login(key, remember) {
     if (err.status !== 401 && err.status !== 403 && (remember || localStorage.getItem(STORE) === key)) {
       $("login").hidden = true;
       $("app").hidden = false;
+      syncVisualViewport();
       $("status").textContent = "Could not reach agent DM. Retrying…";
       loginTimer = setTimeout(() => login(key, remember), 2000);
       return;
@@ -134,6 +135,7 @@ async function login(key, remember) {
   $("admin-key").value = "";
   $("login").hidden = true;
   $("app").hidden = false;
+  syncVisualViewport();
   $("status").textContent = "";
   startRefresh();
   const before = solo || localStorage.getItem(PLACE);
@@ -1480,7 +1482,7 @@ function resizeText(opts = {}) {
 
 async function send(event) {
   event.preventDefault();
-  abortVoiceSession();
+  abortVoiceSession(); // send while dictating: drop late recognition before clear
   let id = currentId;
   const fromHome = !id;
   const text = $("text").value;
@@ -1872,6 +1874,13 @@ function abortVoiceSession() {
   endVoiceSession(false);
 }
 
+function stopRecognition(rec) {
+  try {
+    if (typeof rec.abort === "function") rec.abort();
+    else rec.stop();
+  } catch {}
+}
+
 function askVoiceKey(why = "") {
   voiceOn = false;
   $("voice-form").reset();
@@ -1896,7 +1905,8 @@ function setMicListening(on) {
   else delete $("dock").dataset.dictating;
 }
 
-function resizeTextVoice(before, committed, interim, after) {
+function resizeTextVoice(session, before, committed, interim, after) {
+  if (!voiceLive(session)) return;
   $("text").value = composeAtCaret(before, after, committed, interim);
   const spoken = committed + interim;
   const gapBefore = before.length > 0 && spoken && !/\s$/.test(before) && !/^\s/.test(spoken) ? " " : "";
@@ -1913,18 +1923,20 @@ function resizeTextVoice(before, committed, interim, after) {
 function endVoiceSession(keepText) {
   const s = voiceSession;
   if (!s) return;
+  if (s.mode === "speech") {
+    try {
+      s.recognition.onresult = null;
+      s.recognition.onend = null;
+      s.recognition.onerror = null;
+    } catch {}
+  }
   s.want = false;
   s.alive = false;
   s.committed = "";
   voiceSession = null;
   setMicListening(false);
   if (s.mode === "speech") {
-    try {
-      s.recognition.onresult = null;
-      s.recognition.onend = null;
-      s.recognition.onerror = null;
-      s.recognition.stop();
-    } catch {}
+    stopRecognition(s.recognition);
     if (keepText !== false && s.chatId === currentId) {
       $("text").value = finalizeAtCaret(s.before, s.after, s.committed);
       resizeText();
@@ -1939,7 +1951,7 @@ function endVoiceSession(keepText) {
 }
 
 function restartSpeech(session) {
-  if (!session.want || !session.alive) return;
+  if (!session.want || !session.alive || session.epoch !== voiceEpoch) return;
   try {
     session.recognition.start();
   } catch {
@@ -1975,7 +1987,7 @@ function startWebSpeech() {
       if (e.results[i].isFinal) session.committed += bit;
       else interim += bit;
     }
-    resizeTextVoice(session.before, session.committed, interim, session.after);
+    resizeTextVoice(session, session.before, session.committed, interim, session.after);
   };
   rec.onerror = (e) => {
     if (!session.alive) return;
@@ -2502,6 +2514,32 @@ const sizes = new ResizeObserver(() => {
 });
 sizes.observe(document.querySelector("header"));
 sizes.observe($("dock"));
+
+function syncVisualViewport() {
+  const app = $("app");
+  const main = document.querySelector("main");
+  const vv = window.visualViewport;
+  const mobile = matchMedia("(max-width:700px)").matches;
+  if (!app || !main || !vv || !mobile) {
+    app?.classList.remove("mobile-vv");
+    main?.classList.remove("vv-fit");
+    main?.style.removeProperty("height");
+    main?.style.removeProperty("margin-top");
+    return;
+  }
+  app.classList.add("mobile-vv");
+  main.classList.add("vv-fit");
+  main.style.height = vv.height + "px";
+  main.style.marginTop = vv.offsetTop + "px";
+  headH = -1;
+  dockH = -1;
+  sizes.observe(main);
+}
+if (window.visualViewport) {
+  for (const type of ["resize", "scroll"]) visualViewport.addEventListener(type, syncVisualViewport);
+  addEventListener("orientationchange", syncVisualViewport);
+  syncVisualViewport();
+}
 
 // Weak GPUs cannot keep blurred glass over a live thread at 60 fps.
 // Sample frames once; if they run slow, switch to lite: same features, solid panels instead of blur.
