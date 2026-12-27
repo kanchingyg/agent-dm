@@ -301,7 +301,7 @@ function openChat(id) {
 // The app an agent runs in, from what it said it is or what it was named.
 function brandOf(name) {
   const text = name + " " + (people.get(name)?.label || "");
-  return /cursor|grok build/i.test(text) ? "cursor" : /grok/i.test(text) ? "grok" : /claude|duet/i.test(text) ? "claude" : "";
+  return /cursor|grok build/i.test(text) ? "cursor" : /grok/i.test(text) ? "grok" : /duet/i.test(text) ? "duet" : /claude/i.test(text) ? "claude" : "";
 }
 
 // The app's mark, or else a stable colour per name, so speakers can be told apart without reading.
