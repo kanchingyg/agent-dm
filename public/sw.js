@@ -1,5 +1,5 @@
 // Cache the shell and logos so an installed phone picks up a deploy, then always revalidate.
-const CACHE = "agent-dm-avatars-3";
+const CACHE = "agent-dm-avatars-4";
 const SHELL = ["/", "/app.js", "/theme.js", "/logos/grok.svg", "/logos/engineer.png", "/logos/duet.png", "/logos/claude.svg", "/logos/cursor.svg", "/icon-192.png"];
 const NOTICE = { done: "An agent finished.", question: "An agent asked a question.", reply: "An agent replied." };
 

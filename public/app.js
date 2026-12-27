@@ -578,21 +578,43 @@ function paintBusy() {
   if (more) more.classList.toggle("busy", names.slice(4).some((name) => busy.has(name)));
 }
 
+function whoTitle(name) {
+  const p = people.get(name);
+  return "Press to mention. " + (p?.silent ? "Pinged three times and never read: check its webhook or routine" : isPinged(name) ? "Pinged, has not read yet" : p?.wakes ? "Wakes on new messages" : name);
+}
+
 function renderHeader() {
   const chat = current();
-  $("title").replaceChildren(...(chat ? plain(chat.title) : ["New chat"]));
-  const busy = busyNames();
-  const names = (chat ? chat.participants : []).filter((name) => busy.has(name)).concat((chat ? chat.participants : []).filter((name) => !busy.has(name)));
+  const title = chat ? chat.title : "New chat";
+  if ($("title").dataset.title !== title) {
+    $("title").dataset.title = title;
+    $("title").replaceChildren(...(chat ? plain(chat.title) : ["New chat"]));
+  }
+  const names = headerNames();
   const extra = names.slice(4);
-  $("members").replaceChildren(...names.slice(0, 4).map((name) => {
-    const p = people.get(name);
-    const node = el("button", { type: "button", className: "who", onclick: () => mention(name),
-      title: "Press to mention. " + (p?.silent ? "Pinged three times and never read: check its webhook or routine" : isPinged(name) ? "Pinged, has not read yet" : p?.wakes ? "Wakes on new messages" : name) },
-      avatar(name));
-    node.dataset.name = name;
-    node.setAttribute("aria-label", name);
-    return node;
-  }), ...(extra.length ? [el("button", { type: "button", className: "more-who", textContent: "+" + extra.length, title: extra.join(", "), ariaLabel: extra.length + " more: " + extra.join(", "), onclick: () => showPeople(currentId) })] : []));
+  const shown = names.slice(0, 4);
+  const members = $("members");
+  const have = [...members.querySelectorAll(".who")];
+  const more = members.querySelector(".more-who");
+  // Rebuilding these buttons restarts the avatar marks and their pulse.
+  if (have.map((node) => node.dataset.name).join() !== shown.join() || Boolean(more) !== extra.length > 0) {
+    const kept = new Map(have.map((node) => [node.dataset.name, node]));
+    members.replaceChildren(...shown.map((name) => {
+      const node = kept.get(name) || el("button", { type: "button", className: "who", onclick: () => mention(name) }, avatar(name));
+      node.dataset.name = name;
+      node.title = whoTitle(name);
+      node.setAttribute("aria-label", name);
+      return node;
+    }), ...(extra.length ? [more || el("button", { type: "button", className: "more-who", onclick: () => showPeople(currentId) })] : []));
+  } else {
+    for (const node of have) node.title = whoTitle(node.dataset.name);
+  }
+  const extraButton = members.querySelector(".more-who");
+  if (extraButton) {
+    extraButton.textContent = "+" + extra.length;
+    extraButton.title = extra.join(", ");
+    extraButton.setAttribute("aria-label", extra.length + " more: " + extra.join(", "));
+  }
   paintBusy();
   $("title").disabled = !chat;
   const narrow = matchMedia("(max-width:700px)").matches;
@@ -664,7 +686,8 @@ function brandOf(name) {
 
 // The app's mark, or else a stable colour per name, so speakers can be told apart without reading.
 function avatar(name) {
-  const node = el("span", { className: "avatar", ariaHidden: "true", });
+  const node = el("span", { className: "avatar", ariaHidden: "true" });
+  node.dataset.name = name;
   const hue = [...name].reduce((sum, c) => (sum * 31 + c.codePointAt(0)) % 360, 0);
   const brand = /^engineer$/i.test(name) ? "engineer" : brandOf(name);
   if (brand) node.dataset.brand = brand;
@@ -998,7 +1021,15 @@ function renderMarks() {
     const key = JSON.stringify([missing, reactions, asks.map((a) => [a.target, a.state, askText(a)]), seen.sort(), [...missing, ...seen, ...asks.map((a) => a.target)].map(brandOf)]);
     if ((node.dataset.foot || "[[],[],[],[],[]]") === key) continue;
     node.dataset.foot = key;
-    node.querySelector(".foot")?.remove();
+    const previous = node.querySelector(".foot");
+    const kept = new Map();
+    for (const face of previous?.querySelectorAll(".avatar") || []) {
+      const list = kept.get(face.dataset.name) || [];
+      list.push(face);
+      kept.set(face.dataset.name, list);
+    }
+    previous?.remove();
+    const face = (name) => kept.get(name)?.shift() || avatar(name);
     if (!reactions.length && !asks.length && !seen.length && !missing.length) continue;
     const chips = reactions.map(([emoji, who]) => {
       const mine = who.includes("Owner");
@@ -1008,12 +1039,12 @@ function renderMarks() {
       return chip;
     });
     const detail = el("div", { className: "foot-detail", hidden: true },
-      ...asks.map((a) => el("span", { className: "ask " + a.state }, token(a.target), el("span", { textContent: askText(a) }),
+      ...asks.map((a) => el("span", { className: "ask " + a.state }, el("span", { className: "mention" }, face(a.target), a.target), el("span", { textContent: askText(a) }),
         ...(a.state === "you" ? [el("button", { type: "button", textContent: "Reply", onclick: () => node.querySelector('.acts [aria-label="Reply"]').click() })] : []),
         ...(a.state === "stalled" ? [el("button", { type: "button", textContent: "Ask again", onclick: (e) => askAgain(a.target, e.currentTarget) })] : []))),
-      ...(seen.length ? [el("span", { className: "seen" }, "Seen by", ...seen.map(token))] : []),
+      ...(seen.length ? [el("span", { className: "seen" }, "Seen by", ...seen.map((name) => el("span", { className: "mention" }, face(name), name)))] : []),
       ...(missing.length ? [el("span", { className: "seen unseen", title: "They read it the next time they are woken. A message from an agent wakes only who it @names." },
-        "Not seen yet by", ...missing.map(token))] : []));
+        "Not seen yet by", ...missing.map((name) => el("span", { className: "mention" }, face(name), name)))] : []));
     const faces = [...asks.map((a) => a.target), ...seen, ...missing];
     const summary = asks.length ? (asks.some((a) => a.state === "you") ? "Your turn"
       : asks.some((a) => a.state === "stalled") ? "No answer"
@@ -1027,7 +1058,7 @@ function renderMarks() {
         detail.hidden = !open;
         toggle.setAttribute("aria-expanded", String(open));
       } },
-      el("span", { className: "faces" }, ...faces.slice(0, 4).map((name) => avatar(name))),
+      el("span", { className: "faces" }, ...faces.slice(0, 4).map(face)),
       el("span", { textContent: summary })) : null;
     node.append(el("div", { className: "foot" + (reactions.length || asks.length ? "" : " only-seen") },
       ...chips, ...(toggle ? [toggle, detail] : [])));
@@ -1548,6 +1579,7 @@ function picture(image) {
 }
 
 async function loadPicture(node) {
+  if (node.querySelector("img")) return;
   const id = currentId;
   const image = Number(node.dataset.image);
   try {
@@ -2108,12 +2140,41 @@ const sizes = new ResizeObserver(() => {
 sizes.observe(document.querySelector("header"));
 sizes.observe($("dock"));
 
+// Weak GPUs cannot keep blurred glass over a live thread at 60 fps.
+// Sample frames once; if they run slow, switch to lite: same features, solid panels instead of blur.
+// Override with localStorage.lite = "1" or "0".
+const lite = (on) => document.documentElement.classList.toggle("lite", on);
+if (localStorage.lite === "1" || localStorage.lite === "0") lite(localStorage.lite === "1");
+else {
+  const gaps = [];
+  let last = 0;
+  const sample = (now) => {
+    if (document.hidden) { last = 0; requestAnimationFrame(sample); return; }
+    if (last) gaps.push(now - last);
+    last = now;
+    if (gaps.length < 120) { requestAnimationFrame(sample); return; }
+    gaps.sort((a, b) => a - b);
+    if (gaps[60] > 20 || gaps.filter((gap) => gap > 34).length > 18) lite(true);
+  };
+  requestAnimationFrame(sample);
+}
+
+// Pointer sheen on glass: at most one style write per frame, none in lite mode.
+let sheen = 0, sheenTarget = null, sheenX = 0, sheenY = 0;
 addEventListener("pointermove", (e) => {
-  const glass = e.target.closest?.("header, .bar, dialog, #login form");
-  if (!glass) return;
-  const box = glass.getBoundingClientRect();
-  glass.style.setProperty("--mx", e.clientX - box.left + "px");
-  glass.style.setProperty("--my", e.clientY - box.top + "px");
+  if (document.documentElement.classList.contains("lite")) return;
+  sheenTarget = e.target;
+  sheenX = e.clientX;
+  sheenY = e.clientY;
+  if (sheen) return;
+  sheen = requestAnimationFrame(() => {
+    sheen = 0;
+    const glass = sheenTarget?.closest?.("header, .bar, dialog, #login form");
+    if (!glass) return;
+    const box = glass.getBoundingClientRect();
+    glass.style.setProperty("--mx", sheenX - box.left + "px");
+    glass.style.setProperty("--my", sheenY - box.top + "px");
+  });
 }, { passive: true });
 
 $("login-form").addEventListener("submit", (e) => {
@@ -2185,7 +2246,11 @@ $("hook-copy").addEventListener("click", async (e) => {
     button.textContent = "Select the text and copy";
   }
 });
-$("thread").addEventListener("scroll", markTurn, { passive: true });
+let turnTick = 0;
+$("thread").addEventListener("scroll", () => {
+  if (turnTick) return;
+  turnTick = requestAnimationFrame(() => { turnTick = 0; markTurn(); });
+}, { passive: true });
 $("person-form").addEventListener("submit", createPerson);
 $("composer").addEventListener("submit", send);
 $("text").addEventListener("input", () => { resizeText(); showChoices(); keepDraft(); });
@@ -2289,12 +2354,14 @@ document.addEventListener("visibilitychange", () => {
 const rain = $("rain");
 const still = matchMedia("(prefers-reduced-motion:reduce)");
 let drops = [];
+let rainMark = "";
 setInterval(() => {
-  if (document.hidden || still.matches || !rain.offsetParent) return;
+  if (document.hidden || still.matches || !rain.offsetParent) { rainMark = ""; return; }
   if (rain.width !== rain.clientWidth || rain.height !== rain.clientHeight) {
     rain.width = rain.clientWidth;
     rain.height = rain.clientHeight;
     drops = Array.from({ length: Math.ceil(rain.width / 18) }, () => Math.floor((Math.random() * rain.height) / 18));
+    rainMark = "";
   }
   const ink = rain.getContext("2d");
   const glyphs = "01<>[]{}/=+*";
@@ -2302,7 +2369,8 @@ setInterval(() => {
   ink.fillStyle = "rgb(0 0 0/.16)";
   ink.fillRect(0, 0, rain.width, rain.height);
   ink.globalCompositeOperation = "source-over";
-  ink.fillStyle = getComputedStyle(rain).getPropertyValue("--mark");
+  if (!rainMark) rainMark = getComputedStyle(rain).getPropertyValue("--mark");
+  ink.fillStyle = rainMark;
   ink.font = '13px "Geist Mono", monospace';
   drops.forEach((y, i) => {
     ink.fillText(glyphs[Math.floor(Math.random() * glyphs.length)], i * 18, y * 18);
@@ -2373,7 +2441,7 @@ $("rules-form").addEventListener("submit", (event) => {
 
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.getRegistration().then((registration) => registration?.update());
+  navigator.serviceWorker.register("/sw.js").then((registration) => registration.update());
 }
 const subscription = async () => (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
 
@@ -2424,7 +2492,10 @@ async function refreshIfStale() {
   const now = await version().catch(() => null);
   if (!now) return;
   loaded ??= now;
-  if (now !== loaded) $("update").hidden = false;
+  if (now !== loaded) {
+    $("update").hidden = false;
+    if (!$("text").value && !$("chat-title").value && !document.querySelector("dialog[open]")) location.reload();
+  }
 }
 $("update").addEventListener("click", () => { rememberPlace(); location.reload(); });
 refreshIfStale();
