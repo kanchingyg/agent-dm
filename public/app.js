@@ -1806,9 +1806,36 @@ addEventListener("drop", (e) => {
 $("viewer").addEventListener("click", () => $("viewer").close());
 
 /* ---------- voice ---------- */
+// Text helpers match src/voice-text.ts (covered by test/voice-text.test.ts).
 
-let recorder = null;
-let voiceOn = null; // unknown until asked
+function defaultSpeechLang() {
+  const tag = (navigator.language || "en-US").trim();
+  return tag || "en-US";
+}
+
+function composeAtCaret(before, after, committed, interim) {
+  const spoken = committed + interim;
+  if (!spoken) return before + after;
+  const gapBefore = before.length > 0 && !/\s$/.test(before) && !/^\s/.test(spoken) ? " " : "";
+  const gapAfter = after.length > 0 && !/\s$/.test(spoken) && !/^\s/.test(after) ? " " : "";
+  return before + gapBefore + spoken + gapAfter + after;
+}
+
+function finalizeAtCaret(before, after, committed) {
+  return composeAtCaret(before, after, committed, "");
+}
+
+function appendTranscript(existing, chunk) {
+  const a = existing.trimEnd();
+  const b = chunk.trim();
+  if (!b) return existing;
+  if (!a) return b;
+  return a + (/\s$/.test(a) ? "" : " ") + b;
+}
+
+const WebSpeech = window.SpeechRecognition || window.webkitSpeechRecognition;
+let voiceOn = null; // unknown until asked (server fallback only)
+let voiceSession = null;
 
 function askVoiceKey(why = "") {
   voiceOn = false;
@@ -1827,13 +1854,158 @@ $("voice-form").addEventListener("submit", (event) => {
   });
 });
 
-// The transcript goes into the box for review and is never sent by itself.
-async function toggleRecording() {
-  if (recorder) return recorder.stop();
+function setMicListening(on) {
+  $("mic").setAttribute("aria-pressed", on ? "true" : "false");
+  $("mic").setAttribute("aria-label", on ? "Stop voice dictation" : "Start voice dictation");
+}
+
+function resizeTextVoice(before, committed, interim, after) {
+  const t = $("text");
+  const value = composeAtCaret(before, after, committed, interim);
+  t.value = value;
+  t.style.height = "auto";
+  if (t.scrollHeight) t.style.height = t.scrollHeight + 2 + "px";
+  const spoken = committed + interim;
+  const gapBefore = before.length > 0 && spoken && !/\s$/.test(before) && !/^\s/.test(spoken) ? " " : "";
+  const gapAfter = after.length > 0 && spoken && !/\s$/.test(spoken) && !/^\s/.test(after) ? " " : "";
+  const head = before + gapBefore + committed;
+  const tail = gapAfter + after;
+  const parts = [];
+  if (head) parts.push(...head.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)));
+  if (interim) parts.push(el("span", { className: "voice-interim", textContent: interim }));
+  if (tail) parts.push(...tail.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)));
+  $("mirror").replaceChildren(...parts, "\n");
+}
+
+function clearVoiceHint() {
+  $("status").textContent = "";
+  $("status").classList.remove("voice-hint");
+}
+
+function endVoiceSession(keepText) {
+  const s = voiceSession;
+  if (!s) return;
+  voiceSession = null;
+  s.want = false;
+  clearVoiceHint();
+  setMicListening(false);
+  if (s.mode === "speech") {
+    try {
+      s.recognition.onresult = null;
+      s.recognition.onend = null;
+      s.recognition.onerror = null;
+      s.recognition.stop();
+    } catch {}
+    if (keepText !== false && s.chatId === currentId) {
+      $("text").value = finalizeAtCaret(s.before, s.after, s.committed);
+      resizeText();
+    }
+  } else {
+    clearTimeout(s.limit);
+    try {
+      s.recorder.stop();
+    } catch {}
+    s.stream.getTracks().forEach((tr) => tr.stop());
+  }
+}
+
+function restartSpeech(session) {
+  if (!session.want) return;
+  try {
+    session.recognition.start();
+  } catch {
+    setTimeout(() => {
+      if (session.want) restartSpeech(session);
+    }, 250);
+  }
+}
+
+function startWebSpeech() {
+  const t = $("text");
+  const session = {
+    mode: "speech",
+    want: true,
+    chatId: currentId,
+    before: t.value.slice(0, t.selectionStart),
+    after: t.value.slice(t.selectionEnd),
+    committed: "",
+    recognition: new WebSpeech(),
+  };
+  voiceSession = session;
+  const rec = session.recognition;
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.lang = defaultSpeechLang();
+  rec.onresult = (e) => {
+    if (!voiceSession || voiceSession !== session) return;
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const bit = e.results[i][0].transcript;
+      if (e.results[i].isFinal) session.committed += bit;
+      else interim += bit;
+    }
+    if (session.chatId !== currentId) return;
+    resizeTextVoice(session.before, session.committed, interim, session.after);
+    if (interim) {
+      $("status").textContent = interim;
+      $("status").classList.add("voice-hint");
+    } else clearVoiceHint();
+  };
+  rec.onerror = (e) => {
+    if (!voiceSession || voiceSession !== session) return;
+    const retry = e.error === "no-speech" || e.error === "network" || e.error === "aborted";
+    if (retry && session.want) return;
+    if (e.error === "not-allowed") $("status").textContent = "Allow microphone access to use voice.";
+    else if (e.error !== "no-speech") $("status").textContent = "";
+    endVoiceSession(true);
+  };
+  rec.onend = () => {
+    if (session.want) restartSpeech(session);
+  };
+  setMicListening(true);
+  $("status").textContent = "Listening…";
+  rec.start();
+  t.focus();
+}
+
+async function transcribeChunk(blob, type) {
+  const res = await fetch("/api/transcribe", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + adminKey, "Content-Type": type },
+    body: blob,
+  });
+  const data = await res.json();
+  if (data.error?.code === "voice_off") throw Object.assign(new Error(data.error.message), { code: "voice_off" });
+  if (!res.ok) throw Object.assign(new Error(data.error.message), { status: res.status });
+  return data.text || "";
+}
+
+async function uploadChunk(session, blob, type) {
+  if (!blob.size) return;
+  session.queue = session.queue.then(async () => {
+    if (!session.want && session !== voiceSession) return;
+    try {
+      const text = await transcribeChunk(blob, type);
+      if (session.chatId !== currentId) return;
+      $("text").value = appendTranscript($("text").value, text);
+      resizeText();
+    } catch (err) {
+      if (err.code === "voice_off") {
+        endVoiceSession(true);
+        askVoiceKey(err.message);
+        return;
+      }
+      $("status").textContent = describe(err);
+    }
+  });
+  return session.queue;
+}
+
+async function startMediaFallback() {
   if (!voiceOn) voiceOn = await api("/api/voice").then((d) => d.on, () => null);
   if (voiceOn === false) return askVoiceKey();
-  const id = currentId;
-  $("status").textContent = "";
+  const chatId = currentId;
+  clearVoiceHint();
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1841,41 +2013,42 @@ async function toggleRecording() {
     $("status").textContent = "Allow microphone access to use voice.";
     return;
   }
-  const chunks = [];
-  recorder = new MediaRecorder(stream);
-  const limit = setTimeout(() => recorder?.stop(), 120000);
-  recorder.ondataavailable = (e) => chunks.push(e.data);
-  recorder.onstop = async () => {
-    clearTimeout(limit);
-    stream.getTracks().forEach((t) => t.stop());
-    const type = recorder.mimeType.split(";")[0];
-    recorder = null;
-    $("mic").setAttribute("aria-pressed", "false");
-    $("mic").disabled = true;
-    $("status").textContent = "Transcribing…";
-    try {
-      const res = await fetch("/api/transcribe", { method: "POST", headers: { Authorization: "Bearer " + adminKey, "Content-Type": type }, body: new Blob(chunks, { type }) });
-      const data = await res.json();
-      if (data.error?.code === "voice_off") {
-        $("status").textContent = "";
-        return askVoiceKey(data.error.message);
-      }
-      if (!res.ok) throw Object.assign(new Error(data.error.message), { status: res.status });
-      $("status").textContent = "";
-      if (currentId === id) {
-        $("text").value = [$("text").value.trim(), data.text].filter(Boolean).join(" ");
-        resizeText();
-        $("text").focus();
-      }
-    } catch (err) {
-      $("status").textContent = describe(err);
-    } finally {
-      $("mic").disabled = false;
-    }
+  const session = {
+    mode: "record",
+    want: true,
+    chatId,
+    stream,
+    queue: Promise.resolve(),
+    limit: 0,
+    recorder: null,
   };
-  recorder.start();
-  $("mic").setAttribute("aria-pressed", "true");
-  $("status").textContent = "Recording… press the microphone again to stop.";
+  voiceSession = session;
+  const recorder = new MediaRecorder(stream);
+  session.recorder = recorder;
+  const type = () => recorder.mimeType.split(";")[0] || "audio/webm";
+  session.limit = setTimeout(() => endVoiceSession(true), 120000);
+  recorder.ondataavailable = (e) => {
+    if (e.data.size) uploadChunk(session, e.data, type());
+  };
+  recorder.onstop = () => {
+    clearTimeout(session.limit);
+    stream.getTracks().forEach((tr) => tr.stop());
+    if (voiceSession === session) voiceSession = null;
+    setMicListening(false);
+    clearVoiceHint();
+  };
+  recorder.start(3000);
+  setMicListening(true);
+  $("status").textContent = "Listening…";
+  $("text").focus();
+}
+
+// Live dictation into the box; nothing is sent until you press Send.
+async function toggleRecording() {
+  if (voiceSession) return endVoiceSession(true);
+  $("status").textContent = "";
+  if (WebSpeech) return startWebSpeech();
+  return startMediaFallback();
 }
 $("mic").addEventListener("click", toggleRecording);
 // The phone's status bar follows the chosen theme, not only the system one.
