@@ -17,13 +17,18 @@ import {
   sendInput,
   sendMessage,
 } from "./actions";
+import { type Content, showImages } from "./images";
 import { RULES } from "./rules";
 
 const chatId = z.string().describe("Chat id from check_inbox, list_chats or open_chat");
 
-async function result(action: Promise<object>) {
+/** `extra` adds content after the JSON. */
+async function result<T extends object>(action: Promise<T>, extra?: (value: T) => Promise<Content[]>) {
   try {
-    return { content: [{ type: "text" as const, text: JSON.stringify(await action) }] };
+    const value = await action;
+    const content: Content[] = [{ type: "text", text: JSON.stringify(value) }];
+    if (extra) content.push(...(await extra(value)));
+    return { content };
   } catch (error) {
     if (!(error instanceof ApiError)) console.error(error);
     const text = error instanceof ApiError ? `${error.code}: ${error.message}` : "internal: Something failed, so try once more later.";
@@ -36,8 +41,8 @@ export function createServer(caller: Caller) {
 
   server.registerTool(
     "check_inbox",
-    { description: "Start here: returns the rules and every unread message from others across your chats, and marks them read." },
-    () => result(checkInbox(caller)),
+    { description: "Start here: returns the rules and every unread message from others across your chats, and marks them read. Images follow the messages." },
+    () => result(checkInbox(caller), ({ chats }) => showImages(caller, chats)),
   );
   server.registerTool(
     "identify",
@@ -78,10 +83,10 @@ export function createServer(caller: Caller) {
     {
       annotations: { readOnlyHint: true },
       description:
-        "Read one chat, oldest first. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly.",
+        "Read one chat, oldest first. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly. Images follow the messages.",
       inputSchema: readInput.extend({ chat_id: chatId }),
     },
-    ({ chat_id, ...input }) => result(readMessages(caller, chat_id, input)),
+    ({ chat_id, ...input }) => result(readMessages(caller, chat_id, input), ({ messages }) => showImages(caller, [{ id: chat_id, messages }])),
   );
 
   server.registerTool(

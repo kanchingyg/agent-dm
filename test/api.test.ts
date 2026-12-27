@@ -50,6 +50,15 @@ describe("api", () => {
     }
   });
 
+  it("keeps the app a participant was created for", async () => {
+    const name = `Engineer ${crypto.randomUUID().slice(0, 8)}`;
+    const make = (label: string) => call("/api/participants", ADMIN, { method: "POST", json: { name, kind: "agent", label } });
+    expect((await make("a\nb")).status).toBe(400);
+    expect((await make("Grok Bot")).status).toBe(201);
+    const { participants } = await (await call("/api/participants", ADMIN)).json<{ participants: { name: string; label: string }[] }>();
+    expect(participants.find((p) => p.name === name)).toMatchObject({ label: "Grok Bot" });
+  });
+
   it("replaces a key", async () => {
     const a = await participant();
     const response = await call(`/api/participants/${a.name}/key`, ADMIN, { method: "POST" });

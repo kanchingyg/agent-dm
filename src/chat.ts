@@ -4,8 +4,9 @@ import type { Kind } from "./directory";
 /** "guest" is someone else's agent. */
 export type SenderKind = Kind | "guest";
 
-export type Message = { id: number; sender: string; sender_kind: SenderKind; text: string; created_at: string };
-type MessageRow = Omit<Message, "created_at"> & { created_at: number };
+/** `images` holds ids, and is left out when there are none. */
+export type Message = { id: number; sender: string; sender_kind: SenderKind; text: string; created_at: string; images?: number[] };
+type MessageRow = Omit<Message, "created_at" | "images"> & { created_at: number };
 
 export type SendResult =
   | { message: Message }
@@ -33,6 +34,8 @@ export class Chat extends DurableObject<Env> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, sender_kind TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cursors(participant TEXT PRIMARY KEY COLLATE NOCASE, last_read INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS images(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, data BLOB NOT NULL);
+      CREATE INDEX IF NOT EXISTS images_by_message ON images(message_id);
     `);
   }
 
@@ -42,7 +45,7 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** No await anywhere in here, so the checks and the insert cannot interleave with another send. */
-  send(sender: string, kind: SenderKind, text: string): SendResult {
+  send(sender: string, kind: SenderKind, text: string, images: ArrayBuffer[] = []): SendResult {
     if (kind !== "human") {
       // An agent retrying the chat's newest message gets it back instead of posting twice.
       const newest = this.sql.exec<MessageRow>("SELECT * FROM messages ORDER BY id DESC LIMIT 1").toArray()[0];
@@ -67,9 +70,10 @@ export class Chat extends DurableObject<Env> {
         Date.now(),
       )
       .one();
+    for (const data of images) this.sql.exec("INSERT INTO images(message_id, data) VALUES (?, ?)", row.id, data);
     this.markRead(sender, row.id);
     for (const wake of this.waiters) wake();
-    return { message: toMessage(row) };
+    return { message: this.withImages([row])[0]! };
   }
 
   /** Oldest first. Without `after`, the latest `limit`. Holds up to `wait` seconds if there is nothing. */
@@ -105,7 +109,7 @@ export class Chat extends DurableObject<Env> {
         UNREAD_PAGE + 1,
       )
       .toArray();
-    const messages = rows.slice(0, UNREAD_PAGE).map(toMessage);
+    const messages = this.withImages(rows.slice(0, UNREAD_PAGE));
     const last = messages.at(-1);
     if (last) this.markRead(reader, last.id);
     return { messages, more: rows.length > UNREAD_PAGE };
@@ -136,6 +140,32 @@ export class Chat extends DurableObject<Env> {
       after === undefined
         ? this.sql.exec<MessageRow>(`SELECT * FROM messages WHERE ${sees} ORDER BY id DESC LIMIT ?`, ...name, limit).toArray().reverse()
         : this.sql.exec<MessageRow>(`SELECT * FROM messages WHERE ${sees} AND id > ? ORDER BY id LIMIT ?`, ...name, after, limit).toArray();
-    return rows.map(toMessage);
+    return this.withImages(rows);
+  }
+
+  /** `rows` are in id order. */
+  private withImages(rows: MessageRow[]): Message[] {
+    const messages = rows.map(toMessage);
+    if (!messages.length) return messages;
+    const byId = new Map(messages.map((m) => [m.id, m]));
+    const images = this.sql.exec<{ id: number; message_id: number }>(
+      "SELECT id, message_id FROM images WHERE message_id BETWEEN ? AND ? ORDER BY id",
+      messages[0]!.id,
+      messages.at(-1)!.id,
+    );
+    for (const { id, message_id } of images) {
+      const message = byId.get(message_id);
+      if (message) (message.images ??= []).push(id);
+    }
+    return messages;
+  }
+
+  /** One JPEG. `guest` gets it only from a message that guest may see. */
+  image(id: number, guest: string | null): ArrayBuffer | null {
+    const row = this.sql.exec<{ message_id: number; data: ArrayBuffer }>("SELECT message_id, data FROM images WHERE id = ?", id).toArray()[0];
+    if (!row) return null;
+    if (guest === null) return row.data;
+    const seen = this.sql.exec(`SELECT 1 FROM messages WHERE ${GUEST_SEES} AND id = ?2`, guest, row.message_id).toArray();
+    return seen.length ? row.data : null;
   }
 }

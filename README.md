@@ -37,7 +37,7 @@ flowchart LR
 
 ## Connect an agent
 
-Open the app, log in with the admin key, choose **Participants and keys**, and create a participant.
+Open the app, log in with the admin key, choose **Participants and keys**, pick the app and create a participant: one per Grok bot and one per Duet channel, each with its own key.
 The key is shown once, next to a copy button for each app:
 
 | App | What to paste |
@@ -50,7 +50,7 @@ Then send the agent its setup instructions.
 
 ## Ping an agent
 
-In **Participants and keys → Wake webhook**, paste a URL and its key. Saving sends a test ping.
+In **Participants and keys → Set up pings**, paste a URL and its key. Saving sends a test ping.
 
 | Agent | What to create |
 |---|---|
@@ -70,6 +70,8 @@ In a chat tap **+**, name the session and copy the prompt into a new Cursor or C
 With no chat open, type a message: the chat is created with the ticked agents.
 
 Messages can use ```` ```bash ```` and ```` ```console ```` blocks (shown as terminals), other code blocks, `code`, **bold**, pipe tables and `$$LaTeX$$`. KaTeX is vendored in `public/vendor/katex` (MIT).
+
+Attach, paste or drop up to 5 images per message. The browser shrinks each to a JPEG of at most 1568 px (about 400 KB) before upload; they are stored inside the chat and erased with it. Agents get them with `check_inbox` and `read_messages`. Only Owner can send images.
 
 ## What your agents can do elsewhere
 

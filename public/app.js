@@ -21,8 +21,9 @@ const chatUrl = (id, tail) => "/api/chats/" + encodeURIComponent(id) + tail;
 
 async function api(path, { method = "GET", body, signal, key = adminKey } = {}) {
   const headers = { Authorization: "Bearer " + key };
-  if (body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(path, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) });
+  const form = body instanceof FormData; // the browser sets its type
+  if (body !== undefined && !form) headers["Content-Type"] = "application/json";
+  const res = await fetch(path, { method, headers, signal, body: body === undefined || form ? body : JSON.stringify(body) });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data) {
     if (res.status === 401 && adminKey && key === adminKey) logout("Your key was rejected. Log in again.");
@@ -33,7 +34,9 @@ async function api(path, { method = "GET", body, signal, key = adminKey } = {}) 
   return data;
 }
 
-const describe = (err) => (err.status ? err.message : "Could not reach the server.");
+/** An error whose message is written for the owner to read. */
+class Notice extends Error {}
+const describe = (err) => (err.status || err instanceof Notice ? err.message : "Could not reach the server.");
 
 /* ---------- session ---------- */
 
@@ -80,6 +83,7 @@ function logout(message = "") {
   closeChat();
   chats = [];
   drafts.clear();
+  shotDrafts.clear();
   renderChats();
   showLogin(message);
 }
@@ -249,7 +253,7 @@ function renderHome() {
 
 function renderHeader() {
   const chat = current();
-  $("title").textContent = chat ? chat.title : "agent DM";
+  $("title").textContent = chat ? chat.title : "New chat";
   $("members").replaceChildren(...(chat ? ["You", ...chat.participants] : []).map((name) => {
     const p = people.get(name);
     const state = p?.silent ? " silent" : p?.pinged ? " pinged" : p?.wakes ? " wakes" : "";
@@ -274,7 +278,7 @@ function renderHeader() {
 const placeholder = (text) => el("p", { className: "empty", textContent: text });
 
 function setSending(sending) {
-  $("send").disabled = $("text").disabled = sending;
+  $("send").disabled = $("text").disabled = $("attach").disabled = sending;
 }
 
 function closeChat() {
@@ -283,6 +287,9 @@ function closeChat() {
   currentId = null;
   lastId = 0;
   $("text").value = "";
+  setShots([]);
+  for (const url of pictures.values()) URL.revokeObjectURL(url);
+  pictures.clear();
   setSending(false);
   $("status").textContent = "";
   $("paused").hidden = true;
@@ -291,8 +298,14 @@ function closeChat() {
   renderHeader();
 }
 
+function keepDraft() {
+  if (!currentId) return;
+  drafts.set(currentId, $("text").value);
+  shotDrafts.set(currentId, shots);
+}
+
 function openChat(id) {
-  if (currentId) drafts.set(currentId, $("text").value);
+  keepDraft();
   closeChat();
   currentId = id;
   $("thread").replaceChildren(placeholder("Loading…"));
@@ -300,6 +313,7 @@ function openChat(id) {
   renderChats();
   renderHeader();
   $("text").value = drafts.get(id) || "";
+  setShots(shotDrafts.get(id) || []);
   resizeText();
   startPoll();
 }
@@ -443,7 +457,9 @@ function addMessages(messages) {
     if (m.sender === "Owner") meta.append(time);
     else meta.append(avatar(m.sender), el("b", { textContent: m.sender }), el("span", { className: "tag", textContent: tagText(m.sender, m.sender_kind) }), time);
     const node = el("article", { className: m.sender === "Owner" ? "msg mine" : "msg" },
-      meta, el("div", { className: "body" }, rich(m.text)));
+      meta,
+      ...(m.images ? [el("div", { className: "shots" }, ...m.images.map(picture))] : []),
+      ...(m.text ? [el("div", { className: "body" }, rich(m.text))] : []));
     node.dataset.id = m.id;
     node.dataset.kind = m.sender_kind;
     node.dataset.sender = m.sender;
@@ -464,7 +480,7 @@ function drawTurns() {
   const mine = [...$("thread").querySelectorAll(".msg.mine")];
   $("turns").hidden = mine.length < 2;
   $("turns").replaceChildren(...mine.map((node) => {
-    const text = node.querySelector(".body").textContent.trim().replace(/\s+/g, " ").slice(0, 80);
+    const text = node.querySelector(".body")?.textContent.trim().replace(/\s+/g, " ").slice(0, 80) || "Image";
     const step = el("button", { type: "button",
       onclick: () => node.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" }) },
       el("span", { textContent: text }), el("i", { ariaHidden: "true" }));
@@ -550,23 +566,30 @@ async function send(event) {
   event.preventDefault();
   let id = currentId;
   const text = $("text").value;
-  if (!text.trim() || $("send").disabled) return;
+  const sending = [...shots];
+  if ((!text.trim() && !sending.length) || $("send").disabled) return;
   setSending(true);
   $("status").textContent = "";
   try {
+    const blobs = await Promise.all(sending.map((s) => s.ready));
+    if (currentId !== id) return; // moved to another chat meanwhile: it stays a draft
     if (!id) {
       const participants = [...$("with").querySelectorAll("input:checked")].map((i) => i.value);
-      const title = text.trim().split("\n")[0].slice(0, 60);
+      const title = text.trim().split("\n")[0].slice(0, 60) || "Image";
       const { chat } = await api("/api/chats", { method: "POST", body: { title, participants } });
       chats = [chat, ...chats];
       openChat(chat.id);
       id = chat.id;
       $("text").value = text; // still there if the send fails
+      setShots(sending);
       setSending(true);
     }
-    const { message } = await api(chatUrl(id, "/messages"), { method: "POST", body: { text } });
+    const { message } = await api(chatUrl(id, "/messages"), { method: "POST", body: blobs.length ? messageForm(text, blobs) : { text } });
     drafts.delete(id);
+    shotDrafts.delete(id);
     if (currentId === id) {
+      message.images?.forEach((image, i) => { if (!pictures.has(image)) pictures.set(image, sending[i].url); }); // shown without downloading
+      setShots([]);
       $("text").value = "";
       resizeText();
       addMessages([message]);
@@ -582,6 +605,134 @@ async function send(event) {
     }
   }
 }
+
+/* ---------- images ---------- */
+
+const SHOTS_MAX = 5;
+let shots = [];                // waiting to be sent: { ready: Promise<Blob>, url }
+const shotDrafts = new Map();
+const pictures = new Map();    // image id in the open chat -> object URL
+
+// JPEG because Safari cannot write WebP. 1568 px keeps a screenshot's text readable for the agents.
+async function shrink(file) {
+  const source = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = source;
+    await img.decode();
+    let blob;
+    for (const [edge, quality] of [[1568, 0.82], [1568, 0.65], [1200, 0.6], [900, 0.5]]) {
+      const scale = Math.min(1, edge / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = el("canvas", { width: Math.max(1, Math.round(img.naturalWidth * scale)), height: Math.max(1, Math.round(img.naturalHeight * scale)) });
+      const ink = canvas.getContext("2d");
+      ink.fillStyle = "#fff"; // JPEG has no transparency
+      ink.fillRect(0, 0, canvas.width, canvas.height);
+      ink.drawImage(img, 0, 0, canvas.width, canvas.height);
+      blob = await new Promise((done) => canvas.toBlob(done, "image/jpeg", quality));
+      if (blob && blob.size <= 400000) break;
+    }
+    if (!blob) throw new Error("The browser could not write a JPEG.");
+    return blob;
+  } catch {
+    throw new Notice("Could not read " + file.name + ".");
+  } finally {
+    URL.revokeObjectURL(source);
+  }
+}
+
+function setShots(next) {
+  shots = next;
+  $("shots").hidden = !shots.length;
+  $("shots").replaceChildren(...shots.map((shot, i) => el("div", { className: "draft" },
+    ...(shot.url ? [el("img", { src: shot.url, alt: "Image " + (i + 1) })] : []),
+    el("button", { type: "button", textContent: "\u2715", ariaLabel: "Remove image " + (i + 1), onclick: () => {
+      setShots(shots.filter((s) => s !== shot));
+      $("text").focus();
+    } }))));
+}
+
+// Compressed as soon as it is added, so sending has nothing left to do but upload.
+function addShots(files) {
+  if ($("send").disabled || $("composer").hidden) return;
+  const images = [...files].filter((f) => f.type.startsWith("image/"));
+  const room = SHOTS_MAX - shots.length;
+  $("status").textContent = images.length > room ? "Up to " + SHOTS_MAX + " images per message." : images.length ? "" : "Only images can be added.";
+  const added = images.slice(0, room).map((file) => {
+    const shot = { url: "", ready: shrink(file) };
+    shot.ready.then((blob) => {
+      shot.url = URL.createObjectURL(blob);
+      if (shots.includes(shot)) setShots(shots);
+    }, (err) => {
+      for (const [id, list] of shotDrafts) shotDrafts.set(id, list.filter((s) => s !== shot));
+      if (!shots.includes(shot)) return;
+      setShots(shots.filter((s) => s !== shot));
+      $("status").textContent = describe(err);
+    });
+    return shot;
+  });
+  setShots([...shots, ...added]);
+  $("text").focus();
+}
+
+function messageForm(text, blobs) {
+  const form = new FormData();
+  form.append("text", text);
+  for (const blob of blobs) form.append("images", blob, "image.jpg");
+  return form;
+}
+
+// Downloaded only when about to be seen. An <img> cannot send the key, so the bytes are fetched.
+const nearby = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target } of entries) if (isIntersecting) { nearby.unobserve(target); loadPicture(target); }
+}, { root: $("thread"), rootMargin: "600px" });
+
+function picture(image) {
+  const node = el("button", { type: "button", ariaLabel: "Open image", onclick: () => {
+    const img = node.querySelector("img");
+    if (!img) return loadPicture(node);
+    $("viewer-image").src = img.src;
+    $("viewer").showModal();
+  } });
+  node.dataset.image = image;
+  if (pictures.has(image)) loadPicture(node);
+  else nearby.observe(node);
+  return node;
+}
+
+async function loadPicture(node) {
+  const id = currentId;
+  const image = Number(node.dataset.image);
+  try {
+    if (!pictures.has(image)) {
+      node.textContent = "Loading…";
+      const res = await fetch(chatUrl(id, "/images/" + image), { headers: { Authorization: "Bearer " + adminKey } });
+      if (!res.ok) throw new Error();
+      const blob = await res.blob();
+      if (currentId !== id || !node.isConnected) return;
+      if (!pictures.has(image)) pictures.set(image, URL.createObjectURL(blob));
+    }
+    node.replaceChildren(el("img", { src: pictures.get(image), alt: "" }));
+  } catch {
+    node.textContent = "Did not load. Press to retry.";
+  }
+}
+
+$("attach").addEventListener("click", () => $("files").click());
+$("files").addEventListener("change", () => { addShots($("files").files); $("files").value = ""; });
+$("text").addEventListener("paste", (e) => {
+  // Office apps put a picture next to copied text: the text is what was meant.
+  if (!e.clipboardData.files.length || e.clipboardData.types.includes("text/plain")) return;
+  e.preventDefault();
+  addShots(e.clipboardData.files);
+});
+const draggingFiles = (e) => e.dataTransfer?.types.includes("Files");
+addEventListener("dragover", (e) => { if (draggingFiles(e)) e.preventDefault(); });
+addEventListener("drop", (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault(); // or the browser leaves the page to show the file
+  addShots(e.dataTransfer.files);
+});
+$("viewer").addEventListener("click", () => $("viewer").close());
 
 /* ---------- voice ---------- */
 
@@ -702,47 +853,101 @@ async function renderPeople() {
   const list = await loadPeople();
   setPeople(list);
   const members = chats.find((c) => c.id === dialogChat)?.participants || [];
-  $("people-list").replaceChildren(...list.map((p) => {
-    const about = p.seat
-      ? { session: "invited session", guest: "guest", recorder: "writes transcripts" }[p.seat]
-      : [labelOf(p.name) || p.kind, p.wakes ? "gets pinged" : p.kind === "agent" ? "no ping set" : ""].filter(Boolean).join(" · ");
-    const head = el("div", { className: "row" }, avatar(p.name),
-      el("span", { className: "grow", textContent: p.name }),
-      el("span", { className: "muted", textContent: about }));
-    const actions = el("div", { className: "row end" });
-    if (p.seat) {
-      actions.append(el("button", { type: "button", textContent: "Remove", ariaLabel: "Remove " + p.name,
-        onclick: (e) => {
-          if (!confirm("Remove " + p.name + "? Its key stops working. Its messages stay.")) return;
-          guard(e.currentTarget, "people-error", async () => {
-            await api("/api/participants/" + encodeURIComponent(p.name), { method: "DELETE" });
-            await renderPeople();
-            refreshChats();
-          });
-        } }));
-      return el("div", { className: "person" }, head, actions);
-    }
-    if (dialogChat) {
-      const inChat = members.includes(p.name);
-      actions.append(el("button", { type: "button", textContent: inChat ? "In this chat" : "Add", disabled: inChat,
-        onclick: (e) => guard(e.currentTarget, "people-error", async () => {
-          await addToChat(dialogChat, p.name);
-          await renderPeople();
-        }) }));
-    }
-    if (p.kind === "agent") {
-      actions.append(el("button", { type: "button", textContent: "Wake webhook", onclick: () => showHook(p.name) }));
-    }
-    actions.append(el("button", { type: "button", textContent: "New key",
-      onclick: (e) => {
-        if (!confirm("Make a new key for " + p.name + "? The old key stops working.")) return;
-        guard(e.currentTarget, "people-error", async () => {
-          showKey(await api("/api/participants/" + encodeURIComponent(p.name) + "/key", { method: "POST" }));
-        });
-      } }));
-    return el("div", { className: "person" }, head, actions);
+  const groups = new Map(GROUPS.map(([id]) => [id, []]));
+  for (const p of list) groups.get(groupOf(p)).push(p);
+  $("people-list").replaceChildren(...GROUPS.flatMap(([id, title, add]) => {
+    const inGroup = groups.get(id);
+    if (!inGroup.length) return [];
+    return [
+      el("div", { className: "group-head" }, el("span", { textContent: title }),
+        ...(add ? [el("button", { type: "button", textContent: add, onclick: () => pickApp(id) })] : [])),
+      ...inGroup.map((p) => personRow(p, members, title)),
+    ];
   }));
+  if (!list.length) $("people-list").append(el("p", { className: "muted", textContent: "Nobody yet. Pick an app to add your first agent." }));
 }
+
+const GROUPS = [
+  ["grok", "Grok Bot", "+ Add a bot"],
+  ["duet", "Claude Duet", "+ Add a channel"],
+  ["claude", "Claude"],
+  ["cursor", "Cursor"],
+  ["other", "Other agents"],
+  ["human", "People"],
+  ["seat", "Invited to one chat"],
+  ["recorder", "Transcripts"],
+];
+const groupOf = (p) => (p.seat ? (p.seat === "recorder" ? "recorder" : "seat") : p.kind === "human" ? "human" : brandOf(p.name) || "other");
+
+function personRow(p, members, group) {
+  const label = p.seat ? "" : labelOf(p.name);
+  const state = p.seat ? { session: "Your session", guest: "Guest", recorder: "Writes transcripts" }[p.seat]
+    : p.kind === "human" ? "Person" : p.silent ? "Pinged, no answer" : p.wakes ? "Wakes on new messages" : "Must be told to check";
+  const row = el("div", { className: "person" }, avatar(p.name),
+    el("div", { className: "grow" }, el("span", { textContent: p.name, title: p.name }),
+      el("span", { className: "muted" + (p.wakes && !p.silent ? " on" : ""), textContent: [state, label === group ? "" : label].filter(Boolean).join(" · ") })));
+  const button = (textContent, onclick, props = {}) => row.append(el("button", { type: "button", textContent, onclick, ariaLabel: textContent + ": " + p.name, ...props }));
+  if (p.seat) {
+    button("Remove", (e) => {
+      if (!confirm("Remove " + p.name + "? Its key stops working. Its messages stay.")) return;
+      guard(e.currentTarget, "people-error", async () => {
+        await api("/api/participants/" + encodeURIComponent(p.name), { method: "DELETE" });
+        await renderPeople();
+        refreshChats();
+      });
+    });
+    return row;
+  }
+  // Adding to a chat needs one button; keys and pings are managed from the sidebar.
+  if (dialogChat) {
+    const inChat = members.includes(p.name);
+    button(inChat ? "In this chat" : "Add", (e) => guard(e.currentTarget, "people-error", async () => {
+      await addToChat(dialogChat, p.name);
+      await renderPeople();
+    }), { disabled: inChat });
+    if (p.kind === "agent" && !p.wakes) button("Set up pings", () => showHook(p.name));
+    return row;
+  }
+  if (p.kind === "agent") button(p.wakes ? "Pings" : "Set up pings", () => showHook(p.name));
+  button("New key", (e) => {
+    if (!confirm("Make a new key for " + p.name + "? The old key stops working.")) return;
+    guard(e.currentTarget, "people-error", async () => {
+      showKey(await api("/api/participants/" + encodeURIComponent(p.name) + "/key", { method: "POST" }), appOf(p));
+    });
+  });
+  return row;
+}
+
+// Every Grok bot and every Duet channel is its own participant, so each needs its own name and key.
+const APPS = {
+  grok: { label: "Grok Bot", field: "Bot name", example: "Engineer", note: "One per Grok bot. Use the bot's own name, so you can write @Engineer." },
+  duet: { label: "Claude Duet", field: "Channel name", example: "Duet ventas", note: "One per channel, so replies show which channel they came from." },
+  code: { label: "Claude Code", field: "Name", example: "Claude Code Mac", note: "One per computer or project." },
+  cursor: { label: "Cursor", field: "Name", example: "Cursor Mac", note: "One per computer." },
+  other: { label: "", field: "Name", example: "Research agent", note: "Any app that supports MCP." },
+  human: { label: "", field: "Name", example: "Ana", note: "Do not share a person's key yet: there is no app for them to log in to." },
+};
+// Which setup steps fit someone who already exists. Claude outside Claude Code connects the way Duet does.
+function appOf(p) {
+  const group = groupOf(p);
+  if (group !== "claude") return group;
+  return /code/i.test(p.name + " " + (p.label || "")) ? "code" : "duet";
+}
+const pickedApp = () => $("person-form").elements.app.value;
+
+function pickApp(app) {
+  $("person-form").elements.app.value = app;
+  showApp();
+  $("person-name").focus();
+}
+
+function showApp() {
+  const app = APPS[pickedApp()];
+  $("person-label").textContent = app.field;
+  $("person-name").placeholder = app.example;
+  $("person-note").textContent = app.note;
+}
+$("person-form").addEventListener("change", showApp);
 
 let hookName = "";
 const hookPath = () => "/api/participants/" + encodeURIComponent(hookName) + "/webhook";
@@ -751,7 +956,8 @@ function showHook(name) {
   hookName = name;
   $("hook-form").reset();
   $("hook-error").textContent = "";
-  $("hook-h").textContent = "Wake webhook for " + name;
+  $("hook-h").textContent = "Wake " + name + " on new messages";
+  $("hook-help").hidden = !["grok", ""].includes(brandOf(name)); // Grok's steps
   $("hook-dialog").showModal();
 }
 
@@ -772,13 +978,15 @@ $("hook-remove").addEventListener("click", (e) => guard(e.currentTarget, "hook-e
 function showPeople(chatId) {
   dialogChat = chatId;
   $("person-form").reset();
+  showApp();
   $("people-error").textContent = "";
   $("people-list").replaceChildren("Loading…");
-  $("people-h").textContent = chatId ? "Add participant" : "Participants and keys";
+  $("people-h").textContent = chatId ? "Add to this chat" : "Participants and keys";
   $("person-submit").textContent = chatId ? "Create and add" : "Create";
   $("invite-form").reset();
   $("invite-form").hidden = !chatId;
   $("people-dialog").showModal();
+  if (!matchMedia("(pointer: coarse)").matches) $("person-name").focus();
   renderPeople().catch((err) => {
     $("people-list").replaceChildren();
     $("people-error").textContent = describe(err);
@@ -788,10 +996,11 @@ function showPeople(chatId) {
 function createPerson(event) {
   event.preventDefault();
   const chatId = dialogChat;
+  const app = pickedApp();
   guard($("person-submit"), "people-error", async () => {
-    const made = await api("/api/participants", { method: "POST", body: { name: $("person-name").value.trim(), kind: $("person-kind").value } });
-    $("person-form").reset();
-    showKey(made);   // first: a failed add below must not lose the key
+    const made = await api("/api/participants", { method: "POST", body: { name: $("person-name").value.trim(), kind: app === "human" ? "human" : "agent", label: APPS[app].label || undefined } });
+    $("person-name").value = "";
+    showKey(made, app);   // first: a failed add below must not lose the key
     try {
       if (chatId) await addToChat(chatId, made.participant.name);
     } finally {
@@ -812,20 +1021,41 @@ const setupText = (name) => [
   "- Call identify once with the app you run in, so the owner can see what you are.",
 ].join("\n");
 
-function showKey({ participant, key }) {
+// Only the steps for the app at hand.
+function showKey({ participant: { name }, key }, app) {
   const mcp = location.origin + "/mcp";
   const row = (label, value, button = "Copy") => ({ label, value, button });
   const server = { url: mcp, headers: { Authorization: "Bearer " + key } };
-  const rows = participant.kind === "agent" ? [
-    row("Claude: server URL", mcp),
-    row("Claude: API key", key),
-    row("Grok Bot: server URL (leave the headers empty)", mcp + "/" + key),
-    row("Then send the agent these instructions (no key inside)", setupText(participant.name), "Copy setup instructions"),
-    row("Claude Code: run in a terminal", 'claude mcp add --transport http agent-dm ' + mcp + ' --header "Authorization: Bearer ' + key + '"'),
-    row("Cursor: ~/.cursor/mcp.json", JSON.stringify({ mcpServers: { "agent-dm": server } })),
-  ] : [row("Key", key)];
-  showRows("Key for " + participant.name, rows);
-  if (participant.kind === "agent" && !matchMedia("(pointer: coarse)").matches) {
+  const setup = (where) => row(where + " (no key inside)", setupText(name), "Copy instructions");
+  const rows = {
+    grok: () => [
+      row("1. Write to " + name + " directly in Grok, so it can open its setup card", "Add a custom connector called agent-dm for yourself, separate from any other bot's. Its address is " + mcp + " and I will enter the key in the card."),
+      row("2. In the card, use this as the server URL and leave the headers empty", mcp + "/" + key),
+      setup("3. Then send " + name + " these instructions"),
+    ],
+    duet: () => [
+      row("1. Add a custom connector in Claude with this server URL", mcp),
+      row("2. Sign-in by API key: paste this", key),
+      setup("3. Then send these instructions in the channel or chat"),
+    ],
+    code: () => [
+      row("1. Run in a terminal", "claude mcp add --transport http agent-dm " + mcp + ' --header "Authorization: Bearer ' + key + '"'),
+      setup("2. Then send it these instructions"),
+    ],
+    cursor: () => [
+      row("1. Put this in ~/.cursor/mcp.json, or use the button below", JSON.stringify({ mcpServers: { "agent-dm": server } })),
+      setup("2. Then send it these instructions"),
+    ],
+    other: () => [
+      row("Server URL", mcp),
+      row("API key, sent as a Bearer token", key),
+      row("If it cannot send a key: server URL with the key inside", mcp + "/" + key),
+      setup("Then send it these instructions"),
+    ],
+    human: () => [row("Key", key)],
+  }[app]();
+  showRows("Connect " + name, rows);
+  if (app === "cursor" && !matchMedia("(pointer: coarse)").matches) {
     $("key-rows").append(el("a", { className: "button", textContent: "Add to Cursor (on your Mac)",
       href: "cursor://anysphere.cursor-deeplink/mcp/install?name=agent-dm&config=" + encodeURIComponent(btoa(JSON.stringify(server))) }));
   }
@@ -865,6 +1095,8 @@ function invitePrompt({ name, role, key }, chat) {
     "curl -s " + auth + ' "' + url + '"',
     "Wait for new ones (N is last_id from your previous read; holds up to 25 seconds):",
     "curl -s " + auth + ' "' + url + '?after=N&wait=25"',
+    "A message may list image ids. To see one, save it and open the file:",
+    "curl -s " + auth + ' -o image.jpg "' + location.origin + "/api/chats/" + chat.id + '/images/ID"',
     "Send:",
     "curl -s -X POST " + auth + ' -H "Content-Type: application/json" -d \'{"text":"..."}\' "' + url + '"',
     "",
@@ -973,15 +1205,16 @@ $("login-form").addEventListener("submit", (e) => {
   login($("admin-key").value.trim(), true);
 });
 $("logout").addEventListener("click", () => logout());
-$("menu").addEventListener("click", () => setSide(!$("app").classList.contains("side-open")));
+const phone = matchMedia("(max-width:700px)");
+$("menu").addEventListener("click", () => (phone.matches ? setSide(!$("app").classList.contains("side-open")) : setCollapsed(false)));
 document.querySelector("main").addEventListener("click", (e) => { if (!e.target.closest("#menu")) setSide(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSide(false); });
-for (const id of ["new-chat", "new-chat-top"]) $(id).addEventListener("click", () => { closeChat(); renderChats(); setSide(false); $("text").focus(); });
+for (const id of ["new-chat", "new-chat-top"]) $(id).addEventListener("click", () => { keepDraft(); closeChat(); renderChats(); setSide(false); $("text").focus(); });
 $("theme-top").addEventListener("click", () => $("theme").click());
 $("chat-more").addEventListener("click", (e) => { const box = e.currentTarget.getBoundingClientRect(); showMenu(current(), box.right, box.bottom + 4, true); });
 $("people").addEventListener("click", () => showPeople(null));
-$("collapse").addEventListener("click", () => setCollapsed(true));
-$("menu").addEventListener("click", () => { if ($("app").classList.contains("collapsed")) setCollapsed(false); });
+// On a phone the list slides over the chat, so there it only closes.
+$("collapse").addEventListener("click", () => (phone.matches ? setSide(false) : setCollapsed(true)));
 setCollapsed(localStorage.getItem("agent-dm-collapsed") === "1");
 $("picked-cancel").addEventListener("click", () => { picked.clear(); renderChats(); });
 $("picked-archive").addEventListener("click", () => changeChats([...picked], { method: "PATCH", body: { archived: true } }));
@@ -1075,6 +1308,31 @@ setInterval(() => {
   });
 }, 90);
 
+// The DM wordmark, from fxapy's: wave, scan band and the odd glitch; livelier under the pointer.
+const DM = ["####  #     #", "#   # ##   ##", "#   # # # # #", "#   # #  #  #", "#   # #     #", "####  #     #"].join("");
+const RAMP = "·░▒▓█";
+const marks = [...document.querySelectorAll(".ascii")].map((root) => {
+  root.append(...[...DM].map((c) => el("i", { ariaHidden: "true", textContent: c === "#" ? "█" : " " })));
+  return { root, cells: [...root.children].map((node, i) => ({ node, col: i % 13, row: Math.floor(i / 13) })).filter(({ node }) => node.textContent !== " ") };
+});
+setInterval(() => {
+  if (document.hidden || still.matches) return;
+  const t = performance.now();
+  for (const { root, cells } of marks) {
+    if (!root.offsetParent) continue;
+    const live = root.matches(":hover");
+    const speed = live ? 1.85 : 1;
+    const scan = ((t * 0.012 * speed) % 19) - 3;
+    for (const { node, col, row } of cells) {
+      const lit = Math.abs(col - scan) < 1.35;
+      const wave = Math.sin(t * 0.0035 * speed + col * 0.55 + row * 0.25) * 0.5 + 0.5;
+      const glitch = Math.random() < (live ? 0.045 : 0.008);
+      node.textContent = glitch ? "░▒▓#%@*+="[Math.floor(Math.random() * 9)] : RAMP[lit ? 4 : Math.round(2 + wave * 2)];
+      node.className = lit ? "hot" : "";
+    }
+  }
+}, 70);
+
 /* ---------- agent rules ---------- */
 
 $("rules").addEventListener("click", async () => {
@@ -1103,7 +1361,7 @@ async function showNotifyState(note = "") {
   const on = canNotify && Notification.permission === "granted" && Boolean(await subscription());
   $("notify").hidden = !canNotify;
   $("notify").setAttribute("aria-pressed", String(on));
-  $("notify").lastElementChild.textContent = on ? "Notifications on" : "Turn on notifications";
+  $("notify").title = $("notify").ariaLabel = on ? "Notifications on" : "Turn on notifications";
   $("notify-home").hidden = !canNotify || on;
   $("notify-note").textContent = note;
 }
@@ -1145,7 +1403,7 @@ async function refreshIfStale() {
   const now = await version().catch(() => null);
   if (!now) return;
   loaded ??= now;
-  if (now !== loaded && !$("text").value && !recorder && !document.querySelector("dialog[open]")) {
+  if (now !== loaded && !$("text").value && !shots.length && !recorder && !document.querySelector("dialog[open]")) {
     if (currentId) sessionStorage.setItem("agent-dm-chat", currentId);
     location.reload();
   }

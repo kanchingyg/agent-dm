@@ -60,9 +60,15 @@ legend,.sub,.meta,#hint{font-family:var(--mono)}
 #login input{width:100%;margin-top:var(--s1)}
 #app{display:flex;height:100vh;height:100dvh;padding-top:env(safe-area-inset-top)}
 aside{width:280px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:var(--s2);padding:var(--s3);min-height:0}
-.brand{display:flex;align-items:center;gap:var(--s2);font-weight:700;letter-spacing:-.02em;padding-left:var(--s1)}
-.brand img{width:24px;height:24px;border-radius:var(--r-s)}
-.brand span{flex:1}
+/* The same buttons sit at the same spot in the header when the list is hidden, so nothing moves on collapse. */
+.brand{display:flex;align-items:center;gap:var(--s1);flex:none;height:66px;margin:-3px 0 0 9px}
+.brand #theme{margin-left:auto}
+/* The wordmark from fxapy: a grid of density characters with a wave and a scan running through it. */
+.ascii{display:grid;grid-template-columns:repeat(13,8px);grid-auto-rows:8px;flex:none;width:104px;margin:0 var(--s2);color:var(--fg);font:400 8px/8px ui-monospace,Menlo,monospace;letter-spacing:0;user-select:none;-webkit-user-select:none}
+.ascii i{display:block;overflow:hidden;font-style:normal;text-align:center;white-space:pre}
+.ascii .hot{color:var(--gold);text-shadow:0 0 6px var(--gold)}
+header .ascii{display:none}
+#login .ascii{justify-self:center;margin:var(--s2) 0}
 #theme .sun,:root[data-theme="dark"] #theme .moon{display:none}
 :root[data-theme="dark"] #theme .sun{display:block}
 #chats{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:var(--s1)}
@@ -96,7 +102,8 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .empty{text-align:center;color:var(--muted);margin-top:20vh;animation:in var(--slow) var(--ease)}
 #status,#paused,#composer,#hint{width:100%;max-width:792px;margin:0 auto;padding-left:max(var(--s4),env(safe-area-inset-left));padding-right:max(var(--s4),env(safe-area-inset-right))}
 #paused{width:auto;margin-bottom:var(--s2);padding:var(--s2) var(--s4);border-radius:var(--r-m);background:var(--warn);font-size:var(--t-s)}
-.bar{display:flex;align-items:flex-end;gap:var(--s2);padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-xl);box-shadow:var(--shadow);transition:border-color var(--fast)}
+.bar{display:flex;align-items:flex-end;gap:var(--s2);padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-l);box-shadow:var(--shadow);transition:border-color var(--fast)}
+.bar .icon{border-radius:var(--r-m)}
 #text{flex:1;min-width:0;height:var(--h);max-height:200px;resize:none;border:0;background:transparent;padding:9px var(--s3);line-height:22px;outline:none}
 #mic{border-color:transparent;background:transparent}
 #mic:hover{background:var(--hover)}
@@ -113,13 +120,51 @@ fieldset label{display:flex;align-items:center;gap:var(--s2);min-height:var(--h-
 legend{font-size:var(--t-xs);text-transform:uppercase}
 .row{display:flex;gap:var(--s2);align-items:center;flex-wrap:wrap}
 .row .grow{flex:1;min-width:0;overflow-wrap:anywhere}
-.person{display:grid;gap:var(--s2);padding:var(--s3);border:1px solid var(--line);border-radius:var(--r-l)}
+/* Participants: who exists on the left, by app; adding on the right. Each side scrolls on its own. */
+#people-dialog{width:min(920px,calc(100vw - 24px));padding:0;overflow:clip}
+/* A set height: Safari collapses the columns without one. */
+#people-dialog[open]{display:flex;flex-direction:column;height:min(700px,calc(100dvh - 24px));max-height:none}
+.people-top{flex:none;padding:var(--s4) var(--s4) var(--s4) var(--s6);border-bottom:1px solid var(--line)}
+.people-top .icon{border-color:transparent;background:transparent}
+.people-cols{display:grid;grid-template-columns:minmax(0,1fr) 360px;min-height:0;flex:1}
+.people-cols>*{min-height:0;overflow-y:auto;padding:var(--s4) var(--s6) var(--s6)}
+#people-list{border-right:1px solid var(--line)}
+.people-new{align-content:start}
+.group-head{display:flex;align-items:center;justify-content:space-between;min-height:var(--h-s);margin-top:var(--s4);color:var(--muted);font-size:var(--t-s);font-weight:500}
+.group-head:first-child{margin-top:0}
+.group-head button,.person button{height:32px;padding:0 var(--s3);font-size:var(--t-s)}
+.group-head button{border-color:transparent;background:transparent;color:var(--gold)}
+.person{display:flex;align-items:center;gap:var(--s3);min-height:56px;padding:var(--s2) 0;border-bottom:1px solid var(--line)}
+.person>.grow{flex:1;min-width:0}
+.person .grow>*{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.person .muted{font-size:var(--t-xs);line-height:1.4}
+.person .muted.on{color:var(--t-prompt)}
+.apps{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2)}
+.apps label{position:relative;display:flex;align-items:center;gap:var(--s2);padding:var(--s2);border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);font-size:var(--t-s);font-weight:500;cursor:pointer;transition:border-color var(--fast),background-color var(--fast),transform var(--slow) var(--spring)}
+.apps label:hover{background:var(--hover)}
+.apps label:active{transform:scale(.97)}
+.apps label:has(:checked){border-color:var(--gold);box-shadow:inset 0 0 0 1px var(--gold)}
+.apps label:has(:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
+.apps input{position:absolute;opacity:0;pointer-events:none}
+.apps .avatar:not([data-brand]){background:var(--muted)}
+#person-note{margin:0}
+#invite-form{padding-top:var(--s4);border-top:1px solid var(--line)}
+#key-dialog{width:min(640px,calc(100vw - 24px))}
+@media (max-width:760px){
+  #people-dialog[open]{display:block;overflow-y:auto}
+  .people-cols{display:block}
+  .people-cols>*{overflow:visible;padding:var(--s4)}
+  #people-list{border-right:0;border-bottom:1px solid var(--line)}
+  .person{flex-wrap:wrap}
+  .person>.grow{flex-basis:60%}
+}
+@media (pointer:coarse){.group-head button,.person button{height:44px}}
 .end{justify-content:flex-end}
 code{display:block;margin-top:var(--s1);max-height:96px;overflow-y:auto;padding:var(--s2) var(--s3);border-radius:var(--r-m);background:var(--bg);border:1px solid var(--line);font:var(--t-xs)/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 /* Liquid glass: blurred, lit from above, with a highlight that follows the pointer. */
 :root{--shine:rgb(255 255 255/.75);--sheen:rgb(255 255 255/.55);--aura1:rgb(169 118 28/.13);--aura2:rgb(29 78 216/.08);--spring:cubic-bezier(.3,1.5,.5,1)}
 :root[data-theme="dark"]{--shine:rgb(255 255 255/.09);--sheen:rgb(255 255 255/.08);--aura1:rgb(216 180 101/.17);--aura2:rgb(88 122 255/.17)}
-main{position:relative;isolation:isolate;overflow:hidden;--head:64px;--dock:120px}
+main{container-type:inline-size;position:relative;isolation:isolate;overflow:clip;--head:64px;--dock:120px}
 main::before{content:"";position:absolute;inset:-25%;pointer-events:none;background:radial-gradient(34% 30% at 28% 26%,var(--aura1),transparent 70%),radial-gradient(30% 36% at 76% 70%,var(--aura2),transparent 70%);animation:drift 24s ease-in-out infinite alternate}
 @keyframes drift{to{transform:translate3d(9%,-7%,0) rotate(9deg) scale(1.1)}}
 header,.bar,dialog,#login form{background-color:color-mix(in srgb,var(--panel) 90%,transparent);background-image:radial-gradient(240px circle at var(--mx,50%) var(--my,-60%),var(--sheen),transparent 62%);-webkit-backdrop-filter:blur(20px) saturate(1.7);backdrop-filter:blur(20px) saturate(1.7);border:1px solid color-mix(in srgb,var(--fg) 11%,transparent);box-shadow:inset 0 1px 0 var(--shine),var(--shadow)}
@@ -158,26 +203,38 @@ main:not(.is-home) #dock::before{content:"";position:absolute;z-index:-1;inset:-
 main.is-home #turns{display:none}
 @media (max-width:700px),(hover:none){#turns{display:none}}
 /* Sidebar: quiet rows; only the open chat and the row under the pointer have a fill. */
-aside .icon{border-radius:var(--r-s);border-color:transparent;background:transparent;color:var(--muted);width:36px;height:36px}
-.brand{gap:var(--s1)}
-.brand span{margin-left:var(--s1)}
-.item{justify-content:flex-start;gap:var(--s3);width:100%;height:36px;padding:0 var(--s3);border-color:transparent;border-radius:var(--r-s);background:transparent;font-size:14px}
-aside nav .item{color:var(--muted);font-weight:400}
-aside .icon:hover,aside .item:hover{background:var(--hover);border-color:transparent;color:var(--fg)}
+aside .icon{border-radius:var(--r-s);border-color:transparent;background:transparent;color:var(--muted)}
+aside .icon:hover{background:var(--hover);border-color:transparent;color:var(--fg)}
 #notify[aria-pressed="true"] svg{color:var(--gold)}
-aside nav{display:grid;gap:2px;padding-top:var(--s2);border-top:1px solid var(--line)}
+/* One row, as tall as the message bar and level with it. The highlight glides to the item under the pointer. */
+aside nav{--at:0;--n:5;position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);flex:none;height:56px;margin-bottom:var(--s3);padding:var(--s1);border:1px solid var(--line);border-radius:var(--r-l);background:color-mix(in srgb,var(--panel) 60%,transparent)}
+aside nav::before{content:"";position:absolute;top:var(--s1);bottom:var(--s1);left:var(--s1);width:calc((100% - 2*var(--s1))/var(--n));border-radius:14px;background:var(--hover);opacity:0;transform:translateX(calc(var(--at)*100%));transition:transform var(--slow) var(--spring),opacity var(--fast)}
+aside nav:has(.item:is(:hover,:focus-visible))::before{opacity:1}
+/* Without notification support, Alerts is hidden. */
+aside nav:has(#notify[hidden]){--n:4}
+aside nav:has(.item:nth-child(2 of :not([hidden])):is(:hover,:focus-visible)){--at:1}
+aside nav:has(.item:nth-child(3 of :not([hidden])):is(:hover,:focus-visible)){--at:2}
+aside nav:has(.item:nth-child(4 of :not([hidden])):is(:hover,:focus-visible)){--at:3}
+aside nav:has(.item:nth-child(5 of :not([hidden])):is(:hover,:focus-visible)){--at:4}
+aside nav .item{position:relative;flex-direction:column;gap:2px;min-width:0;height:100%;padding:0;border-color:transparent;border-radius:14px;background:transparent;color:var(--muted);font-size:11px;font-weight:500;line-height:14px}
+aside nav .item:hover{color:var(--fg)}
+aside nav svg{transition:transform var(--slow) var(--spring)}
+aside nav .item:hover svg{transform:translateY(-2px) scale(1.12)}
+aside nav .item:active svg{transform:scale(.9)}
+#notify:hover svg{animation:bell .6s var(--ease)}
+@keyframes bell{25%{transform:rotate(14deg)}50%{transform:rotate(-11deg)}75%{transform:rotate(6deg)}}
+#logout:hover{color:var(--err)}
 #side-error:empty{display:none}
 #chats .sub{font-family:inherit}
 #chats button{border-radius:var(--r-s);font-size:14px}
 #chats button[aria-current="true"]{background:color-mix(in srgb,var(--fg) 7%,transparent);border-color:transparent;box-shadow:none}
-@media (pointer:coarse){.item{height:44px}aside .icon{width:44px;height:44px}}
 /* Presence: who is in the chat, and who has been pinged and not read yet. */
 #members{display:flex;justify-content:safe center;gap:var(--s3);margin:0 -4px;padding:4px;overflow-x:auto;scrollbar-width:none;font-size:var(--t-s);color:var(--muted)}
 header h2{font-size:var(--t-l);line-height:1.3}
 /* Equal side columns keep the title on the page's centre whatever buttons show. */
-header{display:grid;grid-template-columns:1fr minmax(0,auto) 1fr;padding:var(--s2) var(--s3)}
+header{min-height:66px;display:grid;grid-template-columns:1fr minmax(0,auto) 1fr;padding:var(--s2) var(--s3)}
 .heading{min-width:0;text-align:center}
-.tools{display:flex;gap:var(--s1)}
+.tools{display:flex;align-items:center;gap:var(--s1)}
 header .icon{border-radius:var(--r-s);border-color:transparent;background:transparent;color:var(--muted)}
 header .icon:hover{background:var(--hover);color:var(--fg)}
 #members:empty{display:none}
@@ -226,11 +283,11 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 @media (min-width:701px){
   #app.collapsed aside{display:none}
   #app.collapsed :is(#menu,#new-chat-top,#theme-top){display:inline-flex}
+  @container (min-width:760px){#app.collapsed header .ascii{display:grid}}
 }
-@media (max-width:700px){#collapse{display:none}}
 @media (max-width:899px){#pane,#drop{display:none!important}}
 /* The page shown inside the second pane: one chat, no list. */
-:root[data-solo] aside,:root[data-solo] :is(#menu,#new-chat-top,#theme-top){display:none!important}
+:root[data-solo] aside,:root[data-solo] :is(#menu,#new-chat-top,#theme-top,header .ascii){display:none!important}
 @media (prefers-reduced-transparency:reduce){main:not(.is-home) #dock::before{-webkit-backdrop-filter:none;backdrop-filter:none}header,.bar,dialog,#login form{background-color:var(--panel);-webkit-backdrop-filter:none;backdrop-filter:none}}
 @media (max-width:700px){
   aside{position:fixed;inset:0 auto 0 0;z-index:2;width:min(300px,85vw);padding-top:max(var(--s3),env(safe-area-inset-top));transform:translateX(-100%);visibility:hidden;transition:transform var(--slow) var(--ease),visibility var(--slow)}
@@ -238,6 +295,7 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
   #menu,#new-chat-top{display:inline-flex}
   header{gap:var(--s1);padding:var(--s2) var(--s1)}
   .tools{gap:0}
+  .brand{gap:0;margin-left:1px}
   /* Logos only: the names are above every message. */
   .who>span:last-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   #members{gap:var(--s2);position:relative}
@@ -246,6 +304,22 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
   .msg:not(.mine) .body{margin-left:0;max-width:100%}
   .mine .body{max-width:88%}
 }
+/* Images: in the message bar before sending, in the thread after, and full size. */
+.bar{flex-wrap:wrap}
+#shots{display:flex;gap:var(--s2);flex:0 0 100%;overflow-x:auto;padding:var(--s2) var(--s2) 0}
+.draft{animation:pop var(--slow) var(--spring);position:relative;flex:none;width:64px;height:64px;border-radius:var(--r-m);background:var(--hover)}
+.draft img,.shots img{display:block;width:100%;height:100%;object-fit:cover;border-radius:inherit}
+.draft button{position:absolute;top:2px;right:2px;width:24px;height:24px;padding:0;font-size:var(--t-xs);box-shadow:var(--shadow)}
+#attach{border-color:transparent;background:transparent}
+#attach{margin-right:calc(-1*var(--s2))}
+#attach:hover{background:var(--hover)}
+.shots{display:flex;flex-wrap:wrap;gap:var(--s2);max-width:520px;margin-bottom:var(--s1)}
+.msg:not(.mine) .shots{margin-left:36px}
+.mine .shots{justify-content:flex-end}
+.shots button{width:160px;height:120px;padding:0;overflow:hidden;border-radius:var(--r-m);white-space:normal;font-size:var(--t-xs);color:var(--muted)}
+.shots button:only-child{width:min(280px,100%);height:210px}
+#viewer{width:fit-content;max-width:calc(100vw - 24px);padding:var(--s2);cursor:zoom-out}
+#viewer img{display:block;max-width:100%;max-height:calc(100dvh - 110px);margin-bottom:var(--s2);border-radius:var(--r-l)}
 /* Start screen. */
 #rain{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:.14}
 main:not(.is-home) #rain,main:not(.is-home) .home{display:none!important}
@@ -281,14 +355,14 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
 .katex{white-space:normal}
 .katex-display{margin:.5em 0}
 ::selection{background:#f2d98a;color:#1a1814}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
 
 <section id="login" hidden>
   <form id="login-form">
-    <h1>agent DM</h1>
+    <h1 class="ascii" aria-label="agent DM"></h1>
     <label>Admin key
       <input id="admin-key" type="password" autocomplete="current-password" required>
     </label>
@@ -299,8 +373,7 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
 
 <div id="app" hidden>
   <aside id="side">
-    <div class="brand"><img src="/icon.svg" alt=""><span>agent DM</span><button type="button" id="collapse" class="icon" aria-label="Hide chat list" title="Hide chat list"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button><button type="button" id="theme" aria-label="Switch light or dark theme" title="Light or dark" class="icon"><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></svg></button></div>
-    <button type="button" id="new-chat" class="item"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New chat</span></button>
+    <div class="brand"><button type="button" id="collapse" class="icon" aria-label="Hide chat list" title="Hide chat list"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button><button type="button" id="new-chat" class="icon" aria-label="New chat" title="New chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><span class="ascii" role="img" aria-label="agent DM"></span><button type="button" id="theme" aria-label="Switch light or dark theme" title="Light or dark" class="icon"><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></svg></button></div>
     <ul id="chats" aria-label="Chats"></ul>
     <div class="row" id="selection" hidden>
       <span class="grow muted" id="picked-count"></span>
@@ -310,11 +383,11 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
     </div>
     <p class="error" id="side-error" role="alert"></p>
     <nav aria-label="Settings">
-    <button type="button" id="notify" class="item" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4"/></svg><span>Turn on notifications</span></button>
-    <button type="button" id="rules" class="item"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg><span>Agent rules</span></button>
-    <button type="button" id="logs" class="item"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM9 12h6M9 16h6"/></svg><span>Transcripts</span></button>
-    <button type="button" id="people" class="item"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.5"/></svg><span>Participants and keys</span></button>
-    <button type="button" id="logout" class="item"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M15 8l4 4-4 4M9 12h10"/></svg><span>Log out</span></button>
+    <button type="button" id="notify" class="item" title="Turn on notifications" aria-label="Turn on notifications" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4"/></svg><span>Alerts</span></button>
+    <button type="button" id="rules" class="item" title="Agent rules" aria-label="Agent rules"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg><span>Rules</span></button>
+    <button type="button" id="logs" class="item" title="Transcripts" aria-label="Transcripts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM9 12h6M9 16h6"/></svg><span>Logs</span></button>
+    <button type="button" id="people" class="item" title="Participants and keys" aria-label="Participants and keys"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.5"/></svg><span>People</span></button>
+    <button type="button" id="logout" class="item" title="Log out" aria-label="Log out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M15 8l4 4-4 4M9 12h10"/></svg><span>Log out</span></button>
     </nav>
   </aside>
   <main>
@@ -322,9 +395,10 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
       <div class="tools">
         <button type="button" id="menu" class="icon" aria-label="Show chat list" title="Show chat list" aria-controls="side" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
         <button type="button" id="new-chat-top" class="icon" aria-label="New chat" title="New chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        <span class="ascii" role="img" aria-label="agent DM"></span>
       </div>
       <div class="heading">
-        <h2 id="title">agent DM</h2>
+        <h2 id="title">New chat</h2>
         <div id="members"></div>
       </div>
       <div class="tools end">
@@ -343,6 +417,9 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
     <h3 class="home home-title">What should they work on?</h3>
     <form id="composer" hidden>
       <div class="bar">
+        <div id="shots" role="group" aria-label="Images to send" hidden></div>
+        <input type="file" id="files" accept="image/*" multiple hidden>
+        <button type="button" id="attach" class="icon" aria-label="Add images" title="Add up to 5 images (or paste or drop them)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 18l5-5 3 3 4-4 5 5"/></svg></button>
         <textarea id="text" rows="1" maxlength="20000" aria-label="Message" placeholder="Message"></textarea>
         <button type="button" id="mic" class="icon" aria-label="Record voice message" aria-pressed="false" title="Speak"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
         <button class="primary icon" id="send" aria-label="Send" title="Send (Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
@@ -360,27 +437,34 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
 <div id="ctx" role="menu" hidden></div>
 
 <dialog id="people-dialog" aria-labelledby="people-h">
-  <div class="stack">
-    <h2 id="people-h">Participants</h2>
-    <form id="invite-form" hidden>
-      <h3>Invite a new session to this chat</h3>
-      <label>Name it <input type="text" id="invite-name" maxlength="40" required placeholder="Cursor login fix"></label>
-      <label>Whose is it
-        <select id="invite-role"><option value="session">Mine</option><option value="guest">Someone else's (guest: sees only your messages and ones that @name it)</option></select>
-      </label>
-      <button class="primary" id="invite-submit">Get the prompt</button>
-    </form>
-    <div id="people-list" class="stack"></div>
-    <form id="person-form">
-      <h3>Create a participant</h3>
-      <label>Name <input type="text" id="person-name" maxlength="40" required></label>
-      <label>Kind
-        <select id="person-kind"><option value="agent">agent</option><option value="human">human (do not share the key yet)</option></select>
-      </label>
-      <button class="primary" id="person-submit">Create</button>
-    </form>
-    <p class="error" id="people-error" role="alert"></p>
-    <div class="row end"><button type="button" data-close>Close</button></div>
+  <div class="row people-top"><h2 id="people-h" class="grow">Participants</h2><button type="button" class="icon" data-close aria-label="Close" title="Close">&#10005;</button></div>
+  <div class="people-cols">
+    <div id="people-list"></div>
+    <div class="stack people-new">
+      <form id="person-form">
+        <h3>Add someone new</h3>
+        <div class="apps" role="radiogroup" aria-label="App">
+          <label><input type="radio" name="app" value="grok" checked><span class="avatar" data-brand="grok" aria-hidden="true"></span><span>Grok Bot</span></label>
+          <label><input type="radio" name="app" value="duet"><span class="avatar" data-brand="duet" aria-hidden="true"></span><span>Claude Duet</span></label>
+          <label><input type="radio" name="app" value="code"><span class="avatar" data-brand="claude" aria-hidden="true"></span><span>Claude Code</span></label>
+          <label><input type="radio" name="app" value="cursor"><span class="avatar" data-brand="cursor" aria-hidden="true"></span><span>Cursor</span></label>
+          <label><input type="radio" name="app" value="other"><span class="avatar" aria-hidden="true">?</span><span>Other agent</span></label>
+          <label><input type="radio" name="app" value="human"><span class="avatar" aria-hidden="true">P</span><span>Person</span></label>
+        </div>
+        <label><span id="person-label">Name</span> <input type="text" id="person-name" maxlength="40" required autocomplete="off"></label>
+        <p class="muted" id="person-note"></p>
+        <button class="primary" id="person-submit">Create</button>
+      </form>
+      <p class="error" id="people-error" role="alert"></p>
+      <form id="invite-form" hidden>
+        <h3>Or invite one session to this chat only</h3>
+        <label>Name it <input type="text" id="invite-name" maxlength="40" required placeholder="Cursor login fix"></label>
+        <label>Whose is it
+          <select id="invite-role"><option value="session">Mine</option><option value="guest">Someone else's (sees only your messages and ones that @name it)</option></select>
+        </label>
+        <button id="invite-submit">Get the prompt</button>
+      </form>
+    </div>
   </div>
 </dialog>
 
@@ -439,6 +523,11 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
       <button type="button" data-close>Close</button>
     </div>
   </div>
+</dialog>
+
+<dialog id="viewer" aria-label="Image">
+  <img id="viewer-image" alt="Image at full size">
+  <div class="row end"><button type="button" data-close>Close</button></div>
 </dialog>
 
 <dialog id="key-dialog" aria-labelledby="key-h">

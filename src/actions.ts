@@ -29,7 +29,11 @@ export const openChatInput = z.object({
   title: z.string().trim().min(1).max(100),
   participants: z.array(z.string().trim()).max(20).default([]),
 });
-export const sendInput = z.object({ text: z.string().trim().min(1).max(20_000) });
+const messageText = z.string().trim().max(20_000);
+export const sendInput = z.object({ text: messageText.min(1) });
+/** Text may be empty when there are images. */
+export const captionInput = z.object({ text: messageText.default("") });
+
 export const identifyInput = z.object({
   label: z.string().trim().regex(/^[\p{L}\p{N}][\p{L}\p{N} ._()\/·-]{0,39}$/u, "a short name such as Claude Duet or Grok Bot, up to 40 characters"),
 });
@@ -119,7 +123,12 @@ export async function notifyOwner(): Promise<void> {
   for (const gone of await push(endpoints, await directory().vapid())) await directory().unsubscribe(gone);
 }
 
-export async function sendMessage(caller: Caller, chatId: string, input: z.output<typeof sendInput>): Promise<{ message: Message }> {
+export async function sendMessage(
+  caller: Caller,
+  chatId: string,
+  input: z.output<typeof sendInput>,
+  images: ArrayBuffer[] = [],
+): Promise<{ message: Message }> {
   const guest = caller.seat?.role === "guest";
   const max = guest ? GUEST_TEXT_MAX : AGENT_TEXT_MAX;
   if (caller.kind === "agent" && input.text.length > max) {
@@ -129,7 +138,7 @@ export async function sendMessage(caller: Caller, chatId: string, input: z.outpu
     throw new ApiError(429, "rate_limited", "Too many messages, so wait a minute and try again.");
   }
   const chat = await chatFor(caller, chatId);
-  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, input.text);
+  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, input.text, images);
   if ("error" in result) {
     throw new ApiError(409, result.error, rejection(result));
   }
@@ -155,6 +164,12 @@ export async function readMessages(
   const messages: Message[] = await chat.read(caller.name, input.after, input.limit, input.wait, caller.seat?.role === "guest");
   const seen: Record<string, number> | undefined = caller.owner ? await chat.seen() : undefined;
   return { messages, last_id: messages.at(-1)?.id ?? input.after ?? 0, ...(seen && { seen }) };
+}
+
+export async function readImage(caller: Caller, chatId: string, id: number): Promise<ArrayBuffer> {
+  const image = await (await chatFor(caller, chatId)).image(id, caller.seat?.role === "guest" ? caller.name : null);
+  if (!image) throw new ApiError(404, "not_found", "Image not found, so use an id from a message's images.");
+  return image;
 }
 
 const rulesText = ({ readOnly, extra }: Rules) =>

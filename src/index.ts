@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   ApiError,
   type Caller,
+  captionInput,
   checkInbox,
   deleteChat,
   updateChat,
@@ -17,6 +18,7 @@ import {
   OWNER,
   openChat,
   openChatInput,
+  readImage,
   readInput,
   readMessages,
   sendInput,
@@ -24,6 +26,7 @@ import {
   unknownParticipants,
 } from "./actions";
 import { ring } from "./doorbell";
+import { isForm, readForm } from "./images";
 import { createServer } from "./mcp";
 import { hookInput, record } from "./transcripts";
 import { transcribe } from "./transcribe";
@@ -34,6 +37,7 @@ export { Directory } from "./directory";
 const participantInput = z.object({
   name: z.string().trim().regex(/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,39}$/u, "use letters, numbers, spaces and . _ - only, up to 40"),
   kind: z.enum(["human", "agent"]),
+  label: identifyInput.shape.label.optional(), // the app, until the agent says so itself
 });
 const webhookInput = z.object({ url: z.url({ protocol: /^https$/ }).max(2_000), token: z.string().trim().min(1).max(500) });
 // Letters and digits only past an optional gsk_, so an admin, agent or other company's key is never sent to a speech service.
@@ -104,10 +108,12 @@ const seatOnly = () => new ApiError(403, "forbidden", "This key only works for t
 function seatGate(request: Request, url: URL, caller: Caller) {
   const { seat } = caller;
   if (!seat) return;
+  const route = `${request.method} ${url.pathname}`;
+  const chat = `/api/chats/${seat.chat_id}`;
   const allowed =
     seat.role === "recorder"
-      ? request.method === "POST" && url.pathname === "/api/transcript"
-      : (request.method === "GET" || request.method === "POST") && url.pathname === `/api/chats/${seat.chat_id}/messages`;
+      ? route === "POST /api/transcript"
+      : route === `GET ${chat}/messages` || route === `POST ${chat}/messages` || route.startsWith(`GET ${chat}/images/`);
   if (!allowed) throw seatOnly();
 }
 
@@ -195,6 +201,14 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     const id = decode(one[1]!);
     return json(request.method === "DELETE" ? await deleteChat(id) : await updateChat(id, await body(request, updateChatInput)));
   }
+  const image = /^\/api\/chats\/([^/]+)\/images\/(\d{1,15})$/.exec(url.pathname);
+  if (image && request.method === "GET") {
+    const data = await readImage(caller, decode(image[1]!), Number(image[2]));
+    // An image never changes, so the browser keeps it for a day.
+    return new Response(data, {
+      headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400, immutable", "X-Content-Type-Options": "nosniff", Vary: "Authorization" },
+    });
+  }
   const chat = /^\/api\/chats\/([^/]+)\/(messages|participants)$/.exec(url.pathname);
   if (chat) {
     const chatId = decode(chat[1]!);
@@ -203,7 +217,10 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
       return json(await readMessages(caller, chatId, query));
     }
     if (chat[2] === "messages" && request.method === "POST") {
-      return json(await sendMessage(caller, chatId, await body(request, sendInput)), 201);
+      if (!isForm(request)) return json(await sendMessage(caller, chatId, await body(request, sendInput)), 201);
+      ownerOnly(caller);
+      const { text, images } = await readForm(request);
+      return json(await sendMessage(caller, chatId, parse(captionInput, { text }), images), 201);
     }
     if (chat[2] === "participants" && request.method === "POST") {
       ownerOnly(caller);
@@ -221,12 +238,13 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     }
     if (request.method === "POST") {
       ownerOnly(caller);
-      const participant = await body(request, participantInput);
+      const { label, ...participant } = await body(request, participantInput);
       const key = newKey();
       const created =
         !isOwnerName(participant.name) &&
         (await directory().createParticipant(participant.name, participant.kind, hex(await sha256(key))));
       if (!created) throw new ApiError(409, "name_taken", "That name is taken, so choose another.");
+      if (label) await directory().identify(participant.name, label);
       return json({ participant, key }, 201);
     }
   }
