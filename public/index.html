@@ -101,7 +101,7 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .meta b{color:var(--fg);font:600 var(--t-s) Geist,system-ui,sans-serif}
 .tag{color:var(--muted)}
 .tag:empty{display:none}
-.avatar{display:grid;place-items:center;width:var(--h-s);height:var(--h-s);border-radius:var(--r-s);font:600 var(--t-s) var(--mono);color:#fff}
+.avatar{display:grid;place-items:center;overflow:hidden;width:var(--h-s);height:var(--h-s);border-radius:var(--r-s);font:600 var(--t-s) var(--mono);color:#fff}
 .body{white-space:pre-wrap;overflow-wrap:anywhere;padding:var(--s3) var(--s4);border-radius:var(--r-l);font-size:var(--msg-size);line-height:1.6}
 .line{position:relative;width:fit-content;max-width:calc(100% - 36px);margin-left:36px}
 .mine .line{max-width:80%;margin-left:0}
@@ -258,8 +258,7 @@ header .icon{width:44px;height:44px;border-radius:var(--r-s);border-color:transp
 header .icon:hover{background:var(--hover);color:var(--fg)}
 #members:empty{display:none}
 .who,.more-who{display:inline-flex;flex:none;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;background:transparent}
-.who .avatar,.more-who .avatar{width:22px;height:22px;border-radius:6px;font-size:10px;box-shadow:none}
-.who .avatar::after{width:14px;height:14px}
+.who .avatar,.more-who .avatar{width:100%;height:100%;border-radius:6px;font-size:10px;box-shadow:none}
 .more-who{width:auto;min-width:28px;padding:0 4px;color:var(--muted);font:600 11px/1 var(--mono)}
 .who.busy .avatar,.more-who.busy{animation:busy 1.18s ease-in-out infinite;will-change:transform}
 .who.busy:nth-child(2) .avatar{animation-delay:-.28s}
@@ -295,7 +294,6 @@ header .icon:hover{background:var(--hover);color:var(--fg)}
 .msg:not(.mine) .foot{margin-left:36px}
 .mine .foot{justify-content:flex-end}
 .foot .avatar,.mention .avatar{display:inline-grid;width:18px;height:18px;border-radius:5px;font-size:10px;box-shadow:none}
-.foot .avatar::after,.mention .avatar::after{width:12px;height:12px}
 .seen,.ask{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%}
 .seen{flex-wrap:wrap}
 /* Alone, "Seen by" sits in the gap between messages, so nothing moves when it comes or goes. */
@@ -322,7 +320,7 @@ header .icon:hover{background:var(--hover);color:var(--fg)}
 @media (hover:hover){.msg:hover .acts{opacity:1;pointer-events:auto;transform:none}}
 @media (hover:none){.acts button{width:44px;height:40px}.acts{top:-40px}.msg:not(.mine) .acts{left:max(calc(100% - 144px),0px)}}
 .quote{display:block;max-width:min(420px,80%);height:auto;margin:0 0 var(--s1) 36px;padding:2px var(--s3);overflow:hidden;text-overflow:ellipsis;text-align:left;border:0;border-left:3px solid var(--mark);border-radius:0;background:transparent;color:var(--muted);font-size:var(--t-s);font-weight:400}
-.mention,header .who{padding:2px 8px 2px 4px;border-radius:6px;background:color-mix(in srgb,var(--mark) 18%,transparent);color:inherit;font-weight:500;letter-spacing:.015em;white-space:nowrap}
+.mention{padding:2px 8px 2px 4px;border-radius:6px;background:color-mix(in srgb,var(--mark) 18%,transparent);color:inherit;font-weight:500;letter-spacing:.015em;white-space:nowrap}
 .foot .mention{color:var(--fg)}
 .body{letter-spacing:.006em}
 .mention .avatar{width:16px;height:16px;margin-right:6px;vertical-align:middle;position:relative;top:-1px}
@@ -351,11 +349,11 @@ main.is-home #mentions{position:static;flex:0 0 100%;width:100%;order:9;border:0
 .title-edit{width:100%;height:32px;padding:0 var(--s2);border:1px solid var(--mark);border-radius:var(--r-s);background:var(--panel);color:var(--fg);font:inherit;letter-spacing:inherit}
 header .title-edit{display:block;width:min(520px,100%);margin:0 auto;text-align:center}
 #chats .title-edit{height:52px;font-size:14px}
-header .who{height:26px;gap:6px;color:var(--fg)}
+header .who{width:28px;height:28px;padding:0;gap:0;background:transparent;color:var(--fg)}
 #title:disabled{opacity:1}
 #title:not(:disabled):hover{background:var(--hover)}
 header button.who{border:0;font-size:inherit;font-weight:500}
-header button.who:hover{background:color-mix(in srgb,var(--mark) 28%,transparent)}
+header button.who:hover{background:transparent}
 /* A wide window gives the conversation more room. */
 @container (min-width:1100px){.msg{max-width:880px}#composer{max-width:912px}}
 .who.silent{color:var(--err)}
@@ -366,7 +364,7 @@ header button.who:hover{background:color-mix(in srgb,var(--mark) 28%,transparent
 @keyframes ping{from{box-shadow:0 0 0 0 var(--mark)}to{box-shadow:0 0 0 7px transparent}}
 a.button{display:inline-flex;align-items:center;justify-content:center;height:var(--h);border-radius:var(--r-s);background:var(--accent);color:var(--on-accent);font-weight:500;text-decoration:none}
 /* Each app's own look: its mark, and a bubble styled the way that app shows replies. */
-.avatar[data-brand]::after{content:"";width:18px;height:18px;background:#fff;-webkit-mask:var(--logo) center/contain no-repeat;mask:var(--logo) center/contain no-repeat}
+.avatar[data-brand]::after{content:"";width:100%;height:100%;background:#fff;-webkit-mask:var(--logo) center/contain no-repeat;mask:var(--logo) center/contain no-repeat}
 [data-brand="claude"],[data-brand="duet"]{--logo:url(/logos/claude.svg);--mark:#d97757;--bubble:#f0eee6;--ink:#1f1e1d;--edge:transparent;--round:16px;--face:ui-serif,Georgia,"Times New Roman",serif}
 [data-brand="grok"]{--logo:url(/logos/grok.svg);--mark:#000;--bubble:#efeff0;--ink:#0f0f10;--edge:transparent;--round:22px;--face:Geist,system-ui,sans-serif}
 [data-brand="cursor"]{--logo:url(/logos/cursor.svg);--mark:#14120b;--bubble:#f7f7f4;--ink:#26251e;--edge:#e2e1da;--round:8px;--face:Geist,system-ui,sans-serif}
@@ -375,9 +373,9 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 :root[data-theme="dark"] [data-brand="cursor"]{--bubble:#181818;--ink:#e4e4e4;--edge:#333}
 :root[data-theme="dark"] [data-brand="grok"] .avatar,:root[data-theme="dark"] .avatar[data-brand="grok"],:root[data-theme="dark"] .avatar[data-brand="engineer"]{box-shadow:0 0 0 1px #3a3a3d}
 .avatar[data-brand]{background:var(--mark)}
-.avatar[data-brand="duet"]{background:url(/logos/duet.png) center/cover}
+.avatar[data-brand="duet"]{background:url(/logos/duet.png) center/contain no-repeat}
 .avatar[data-brand="duet"]::after{display:none}
-.avatar[data-brand="engineer"]{background:#000 url(/logos/engineer.png) center/cover}
+.avatar[data-brand="engineer"]{background:#000 url(/logos/engineer.png) center/contain no-repeat}
 .avatar[data-brand="engineer"]::after{display:none}
 .msg[data-brand] .body{background:var(--bubble);color:var(--ink);border-color:var(--edge);border-radius:var(--round);box-shadow:none}
 /* Chat list: collapse, menu, selection, and two chats side by side. */
@@ -596,8 +594,9 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
         <div id="replying" hidden><span></span><button type="button" id="reply-cancel" aria-label="Stop replying" title="Stop replying">&#10005;</button></div>
         <div id="shots" role="group" aria-label="Images to send" hidden></div>
         <div id="notes" role="group" aria-label="Markdown files to send" hidden></div>
-        <input type="file" id="files" accept="image/*,.md,text/markdown" multiple hidden>
-        <button type="button" id="attach" class="icon" aria-label="Add images or Markdown files" title="Add images or Markdown files"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 18l5-5 3 3 4-4 5 5"/></svg></button>
+        <input type="file" id="files" accept="image/*" multiple hidden>
+        <input type="file" id="markdown" accept=".md,text/markdown" multiple hidden>
+        <button type="button" id="attach" class="icon" aria-label="Add images or Markdown files" title="Add images or Markdown files" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 18l5-5 3 3 4-4 5 5"/></svg></button>
         <div class="field"><div id="mirror" aria-hidden="true"></div><textarea id="text" rows="1" maxlength="20000" role="combobox" aria-label="Message" aria-autocomplete="list" aria-controls="mentions" aria-expanded="false" placeholder="Message"></textarea></div>
         <button type="button" id="mic" class="icon" aria-label="Record voice message" aria-pressed="false" title="Speak"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
         <button class="primary icon" id="send" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>

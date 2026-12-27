@@ -1421,8 +1421,17 @@ async function loadPicture(node) {
   }
 }
 
-$("attach").addEventListener("click", () => $("files").click());
+$("attach").addEventListener("click", () => {
+  const box = $("attach").getBoundingClientRect();
+  const pick = (id) => () => { $("ctx").hidden = true; $("attach").setAttribute("aria-expanded", "false"); $(id).click(); };
+  popup(box.left, box.top - 88, [
+    el("button", { type: "button", role: "menuitem", textContent: "Photos", onclick: pick("files") }),
+    el("button", { type: "button", role: "menuitem", textContent: "Markdown files", onclick: pick("markdown") }),
+  ]);
+  $("attach").setAttribute("aria-expanded", "true");
+});
 $("files").addEventListener("change", () => { const picked = [...$("files").files]; $("files").value = ""; addShots(picked); });
+$("markdown").addEventListener("change", () => { const picked = [...$("markdown").files]; $("markdown").value = ""; addShots(picked); });
 $("text").addEventListener("paste", (e) => {
   // Office apps put a picture next to copied text: the text is what was meant.
   if (!e.clipboardData.files.length || e.clipboardData.types.includes("text/plain")) return;
@@ -1960,8 +1969,8 @@ setCollapsed(localStorage.getItem("agent-dm-collapsed") === "1");
 $("picked-cancel").addEventListener("click", () => { picked.clear(); renderChats(); });
 $("picked-archive").addEventListener("click", () => changeChats([...picked], { method: "PATCH", body: { archived: true } }));
 $("picked-delete").addEventListener("click", () => deleteChats([...picked], picked.size + " chats"));
-addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target)) { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); $("title").setAttribute("aria-expanded", "false"); } });
-addEventListener("keydown", (e) => { if (e.key === "Escape") { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); $("title").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
+addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target) && !$("attach").contains(e.target)) { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); $("title").setAttribute("aria-expanded", "false"); $("attach").setAttribute("aria-expanded", "false"); } });
+addEventListener("keydown", (e) => { if (e.key === "Escape") { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); $("title").setAttribute("aria-expanded", "false"); $("attach").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
 
 // Drag a chat from the list onto the conversation to open it beside it.
 const dragging = (e) => e.dataTransfer?.types.includes("text/chat") && matchMedia("(min-width:900px)").matches;
