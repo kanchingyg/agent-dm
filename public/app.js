@@ -325,12 +325,12 @@ function showMenu(c, x, y, fromHeader = false) {
       tile("Notes", "Open transcript", "M6 3h8l4 4v14H6zM9 12h6M9 16h6", () => openTranscript(c)),
       tile("Save", "Download as Markdown", "M12 4v12M7 11l5 5 5-5M5 20h14", () => downloadChat(c)),
     ] : [tile("New chat", "New chat", "M12 5v14M5 12h14", startNewChat)];
-    const rows = [
-      item("Text size", () => showTypeSize(true)),
-      item(document.documentElement.dataset.theme === "dark" ? "Light theme" : "Dark theme", () => $("theme").click()),
-      ...(solo ? [item("Close pane", () => window.parent.document.getElementById("pane") && window.parent.closeSide())] : []),
-    ];
-    $("head-menu").firstElementChild.replaceChildren(el("div", { className: "head-acts" }, ...acts), el("div", { className: "head-rows" }, ...rows));
+    const dark = document.documentElement.dataset.theme === "dark";
+    acts.push(
+      tile("Text size", "Text size", "M3 19 8 6l5 13M5 15h6M15 19l3-8 3 8M16 16.5h4", () => showTypeSize(true)),
+      tile(dark ? "Light" : "Dark", dark ? "Light theme" : "Dark theme", dark ? "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5" : "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z", () => $("theme").click()),
+    );
+    $("head-menu").firstElementChild.replaceChildren(el("div", { className: "head-acts" }, ...acts));
     $("head-menu").inert = false;
     $("head-menu").setAttribute("aria-hidden", "false");
     document.querySelector("header").classList.add("menu-open");
@@ -2423,7 +2423,10 @@ $("text").addEventListener("keydown", (e) => {
   }
 });
 // A new line inside a list starts with the next number or the same bullet; on an empty item it ends the list.
+// Safari fires beforeinput again for the line break inside execCommand; answering that one too would never end.
+let continuing = false;
 $("text").addEventListener("beforeinput", (e) => {
+  if (continuing) return;
   if (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph") return;
   const box = $("text");
   const at = box.selectionStart;
@@ -2434,12 +2437,17 @@ $("text").addEventListener("beforeinput", (e) => {
   if (!mark) return;
   const inList = /^[ \t]*(\d{1,3}[.)]|[-*•])\s/.test(lines.at(-1) || "");
   e.preventDefault();
-  if (!rest && (inList || !number)) {
-    box.setSelectionRange(at - line.length, at);
-    if (!document.execCommand("delete")) typeInto(box, "");
-  } else {
-    const next = "\n" + indent + (number ? Number(number) + 1 + dot : mark) + " ";
-    if (!document.execCommand("insertText", false, next)) typeInto(box, next);
+  continuing = true;
+  try {
+    if (!rest && (inList || !number)) {
+      box.setSelectionRange(at - line.length, at);
+      if (!document.execCommand("delete")) typeInto(box, "");
+    } else {
+      const next = "\n" + indent + (number ? Number(number) + 1 + dot : mark) + " ";
+      if (!document.execCommand("insertText", false, next)) typeInto(box, next);
+    }
+  } finally {
+    continuing = false;
   }
 });
 // For a browser without execCommand, which is otherwise used because it keeps undo working.
