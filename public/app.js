@@ -200,21 +200,29 @@ let showArchived = false;
 
 function chatItem(c) {
   const selecting = picked.size > 0;
+  let hold = 0, held = false;
   const button = el("button", { type: "button", draggable: true,
     onclick: (e) => (selecting || e.metaKey || e.ctrlKey ? togglePick(c.id) : openChat(c.id)),
     ondragstart: (e) => { e.dataTransfer.setData("text/chat", c.id); e.dataTransfer.effectAllowed = "copy"; },
-    oncontextmenu: (e) => { e.preventDefault(); showMenu(c, e.clientX, e.clientY); } },
+    oncontextmenu: (e) => {
+      e.preventDefault();
+      clearTimeout(hold);
+      hold = 0;
+      if (held) return;
+      held = true;
+      showMenu(c, e.clientX, e.clientY);
+    } },
     el("span", { textContent: (selecting ? (picked.has(c.id) ? "☑ " : "☐ ") : "") + c.title }),
     el("span", { className: "sub", textContent:
       [c.participants.join(", ") || "Only you", c.last_message_at ? when(c.last_message_at) : ""].filter(Boolean).join(" · ") }));
   button.dataset.chat = c.id;
   if (selecting) button.setAttribute("aria-pressed", String(picked.has(c.id)));
   if (c.id === currentId) button.setAttribute("aria-current", "true");
-  let hold = 0, held = false;
   button.addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "mouse") return;
     held = false;
+    if (e.pointerType === "mouse") return;
     hold = setTimeout(() => {
+      if (held) return;
       held = true;
       const box = button.getBoundingClientRect();
       showMenu(c, box.left, box.bottom);
@@ -1373,8 +1381,9 @@ async function openFile(file) {
 
 async function addNotes(files) {
   const room = NOTES_MAX - notes.length;
-  const picked = [...files].filter((f) => /\.md$/i.test(f.name) || f.type === "text/markdown").slice(0, room);
-  if ([...files].some((f) => /\.md$/i.test(f.name) || f.type === "text/markdown") && picked.length < [...files].filter((f) => /\.md$/i.test(f.name) || f.type === "text/markdown").length) {
+  const markdown = (f) => /\.(md|markdown)$/i.test(f.name) || f.type === "text/markdown" || f.type === "text/x-markdown";
+  const picked = [...files].filter(markdown).slice(0, room);
+  if ([...files].some(markdown) && picked.length < [...files].filter(markdown).length) {
     $("status").textContent = "Up to " + NOTES_MAX + " Markdown files per message.";
   }
   const added = [];
@@ -1395,7 +1404,7 @@ async function addShots(files) {
   await addNotes(picked);
   const images = picked.filter((f) => f.type.startsWith("image/"));
   const room = SHOTS_MAX - shots.length;
-  $("status").textContent = images.length > room ? "Up to " + SHOTS_MAX + " images per message." : images.length || picked.some((f) => /\.md$/i.test(f.name)) ? $("status").textContent : "Only images and Markdown files can be added.";
+  $("status").textContent = images.length > room ? "Up to " + SHOTS_MAX + " images per message." : images.length || picked.some((f) => /\.(md|markdown)$/i.test(f.name) || f.type === "text/markdown" || f.type === "text/x-markdown") ? $("status").textContent : "Only images and Markdown files can be added.";
   const added = images.slice(0, room).map((file) => {
     const shot = { url: "", ready: shrink(file) };
     shot.ready.then((blob) => {
@@ -1460,12 +1469,18 @@ async function loadPicture(node) {
 }
 
 $("attach").addEventListener("click", () => {
+  if ($("attach").getAttribute("aria-expanded") === "true") {
+    $("ctx").hidden = true;
+    $("attach").setAttribute("aria-expanded", "false");
+    return;
+  }
   const box = $("attach").getBoundingClientRect();
   const pick = (id) => () => { $("ctx").hidden = true; $("attach").setAttribute("aria-expanded", "false"); $(id).click(); };
-  popup(box.left, box.top - 88, [
+  popup(box.left, box.top, [
     el("button", { type: "button", role: "menuitem", textContent: "Photos", onclick: pick("files") }),
     el("button", { type: "button", role: "menuitem", textContent: "Markdown files", onclick: pick("markdown") }),
   ]);
+  $("ctx").style.top = Math.max(8, box.top - $("ctx").offsetHeight) + "px";
   $("attach").setAttribute("aria-expanded", "true");
 });
 $("files").addEventListener("change", () => { const picked = [...$("files").files]; $("files").value = ""; addShots(picked); });
