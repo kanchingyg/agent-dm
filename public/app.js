@@ -306,18 +306,27 @@ function brandOf(name) {
 
 // The app's mark, or else a stable colour per name, so speakers can be told apart without reading.
 function avatar(name) {
-  const node = el("span", { className: "avatar", ariaHidden: "true", textContent: [...name][0].toUpperCase() });
+  const node = el("span", { className: "avatar", ariaHidden: "true", });
   const hue = [...name].reduce((sum, c) => (sum * 31 + c.codePointAt(0)) % 360, 0);
   const brand = brandOf(name);
   if (brand) node.dataset.brand = brand;
-  else node.style.background = "hsl(" + hue + " 55% 42%)";
+  else {
+    node.textContent = [...name][0].toUpperCase();
+    node.style.background = "hsl(" + hue + " 55% 42%)";
+  }
   return node;
 }
 
 let people = new Map();
 
-// Agents describe themselves with identify; other people are marked as human.
-const tagText = (sender, kind) => kind === "human" || kind === "guest" ? kind : people.get(sender)?.label || "";
+// What an agent says it is, unless its name already says so.
+function labelOf(name) {
+  const label = people.get(name)?.label || "";
+  const [a, b] = [label.toLowerCase(), name.toLowerCase()];
+  return a.includes(b) || b.includes(a) ? "" : label;
+}
+// Other people are marked as human.
+const tagText = (sender, kind) => (kind === "human" || kind === "guest" ? kind : labelOf(sender));
 
 function setPeople(list) {
   people = new Map(list.map((p) => [p.name, p]));
@@ -634,7 +643,7 @@ async function renderPeople() {
   $("people-list").replaceChildren(...list.map((p) => {
     const about = p.seat
       ? { session: "invited session", guest: "guest", recorder: "writes transcripts" }[p.seat]
-      : [p.label || p.kind, p.wakes ? "gets pinged" : p.kind === "agent" ? "no ping set" : ""].filter(Boolean).join(" · ");
+      : [labelOf(p.name) || p.kind, p.wakes ? "gets pinged" : p.kind === "agent" ? "no ping set" : ""].filter(Boolean).join(" · ");
     const head = el("div", { className: "row" }, avatar(p.name),
       el("span", { className: "grow", textContent: p.name }),
       el("span", { className: "muted", textContent: about }));

@@ -19,7 +19,7 @@
   --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s6:24px;
   --r-s:8px;--r-m:12px;--r-l:18px;--r-xl:26px;--r-full:999px;
   --h:40px;--h-s:28px;
-  --t-xs:11px;--t-s:13px;--t-m:15px;--t-l:17px;--t-xl:28px;
+  --t-xs:12px;--t-s:13px;--t-m:15px;--t-l:17px;--t-xl:28px;
   --fast:.14s;--slow:.28s;--ease:cubic-bezier(.2,.8,.2,1);
   --mono:"Geist Mono",ui-monospace,monospace;
   /* SolProp palette: navy, warm cream, gold */
@@ -86,7 +86,7 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .tag{color:var(--muted)}
 .tag:empty{display:none}
 .avatar{display:grid;place-items:center;width:var(--h-s);height:var(--h-s);border-radius:var(--r-s);font:600 var(--t-s) var(--mono);color:#fff}
-.body{white-space:pre-wrap;overflow-wrap:anywhere;padding:var(--s3) var(--s4);border-radius:var(--r-l)}
+.body{white-space:pre-wrap;overflow-wrap:anywhere;padding:var(--s3) var(--s4);border-radius:var(--r-l);font-size:16px;line-height:1.6}
 .msg:not(.mine) .body{margin-left:36px;background:var(--panel);border:1px solid var(--line);border-top-left-radius:var(--s1);width:fit-content;max-width:calc(100% - 36px)}
 .mine{display:flex;flex-direction:column;align-items:flex-end}
 .mine .body{max-width:80%;background:var(--accent);color:var(--on-accent);border-bottom-right-radius:var(--s1)}
@@ -144,7 +144,6 @@ header h2{font-size:20px;line-height:1.3}
 @keyframes ping{from{box-shadow:0 0 0 0 var(--gold)}to{box-shadow:0 0 0 7px transparent}}
 a.button{display:inline-flex;align-items:center;justify-content:center;height:var(--h);border-radius:var(--r-full);background:var(--accent);color:var(--on-accent);font-weight:500;text-decoration:none}
 /* Each app's own look: its mark, and a bubble styled the way that app shows replies. */
-.avatar[data-brand]{font-size:0}
 .avatar[data-brand]::after{content:"";width:18px;height:18px;background:#fff;-webkit-mask:var(--logo) center/contain no-repeat;mask:var(--logo) center/contain no-repeat}
 [data-brand="claude"]{--logo:url(/logos/claude.svg);--mark:#d97757;--bubble:#f0eee6;--ink:#1f1e1d;--edge:transparent;--round:16px;--face:ui-serif,Georgia,"Times New Roman",serif}
 [data-brand="grok"]{--logo:url(/logos/grok.svg);--mark:#000;--bubble:#efeff0;--ink:#0f0f10;--edge:transparent;--round:22px;--face:Geist,system-ui,sans-serif}
@@ -155,7 +154,6 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 :root[data-theme="dark"] [data-brand="grok"] .avatar,:root[data-theme="dark"] .avatar[data-brand="grok"]{box-shadow:0 0 0 1px #3a3a3d}
 .avatar[data-brand]{background:var(--mark)}
 .msg[data-brand] .body{background:var(--bubble);color:var(--ink);border-color:var(--edge);border-radius:var(--round);font-family:var(--face);box-shadow:none}
-.msg[data-brand="claude"] .body{font-size:16px;line-height:1.6}
 /* Chat list: collapse, menu, selection, and two chats side by side. */
 #chats{user-select:none;-webkit-user-select:none}
 #chats li{position:relative}
@@ -188,6 +186,9 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
   #add{width:var(--h);padding:0}
   #add span{display:none}
   #text,input,select{font-size:16px}
+  /* Bubbles use the whole width: longer lines are easier to read than a narrow column. */
+  .msg:not(.mine) .body{margin-left:0;max-width:100%}
+  .mine .body{max-width:88%}
 }
 /* Start screen. */
 #rain{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:.14}
