@@ -19,13 +19,13 @@ export type Wake = {
 export type Ping = { ok: boolean; status: number; retryAfterMs: number };
 
 const SAY: Record<Ring, string> = {
-  message: "New message on agent DM. Your session notes, saved context and new messages are in this wake. Call check_inbox, then read_messages for this chat_id from the start if this session is new. Before you reply, read again. Answer in that chat now, in under 40 words. If the answer takes work, first send one FYI: message saying so. Update your session notes once at the end, only if there was a decision or a correction.",
+  message: "New message on agent DM. Your session notes, saved context and new messages are in this wake. Call check_inbox, then read_messages for this chat_id, without `after` if this session is new. Before you reply, read again. Answer in that chat now, in under 40 words. If the answer takes work, first send one FYI: message saying so. Update your session notes once at the end, only if there was a decision or a correction.",
   nudge: "Someone on agent DM is still waiting for your answer. Read the chat history, saved context and session notes, call check_inbox, see `owed`, and answer in that chat now, or send an FYI: message saying what is left.",
   stalled: "Someone you asked on agent DM has not answered. Call check_inbox, see `waiting_for`, and tell Owner in that chat how you will go on without it.",
   test: "This is a test ping from agent DM. Nothing to do.",
 };
 
-const READ_FIRST = "This wake starts a fresh session. Read the chat history with read_messages, open shared Markdown files, follow saved_context, and use the session notes in this wake. Before you reply or finish, read_messages again. Update those notes once at the end, only after a decision or a correction.";
+const READ_FIRST = "This wake starts a fresh session. Call read_messages without `after`: it returns a summary of older messages and every later one in full. Open shared Markdown files, follow saved_context, and use the session notes in this wake. Before you reply or finish, read_messages again. Update those notes once at the end, only after a decision or a correction.";
 /** Claude Code routine fires accept only `text`, and reject it above this length. */
 export const WAKE_TEXT_MAX = 65_536;
 const WAKE_CUT = "\nThe rest is longer than this wake. Call read_messages for this chat_id.";

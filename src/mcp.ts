@@ -17,11 +17,13 @@ import {
   readFile,
   readInput,
   readMessages,
+  saveSummary,
   sendInput,
   sendMessage,
   sessionInput,
   sessionStore,
 } from "./actions";
+import { summaryInput } from "./compact";
 import { type Content, showFiles, showImages } from "./images";
 import { RULES } from "./rules";
 
@@ -96,7 +98,7 @@ export function createServer(caller: Caller) {
     {
       annotations: { readOnlyHint: true },
       description:
-        "Read one chat, oldest first. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly. Images and Markdown files follow the messages.",
+        "Read one chat, oldest first. In a new session leave out `after`: you get a summary of older messages, if there is one, and every later message in full. To see what a summary section covers, pass `after` just below its from_id. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly. Images and Markdown files follow the messages.",
       inputSchema: readInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(readMessages(caller, chat_id, input), async ({ messages }) => [...(await showImages(caller, [{ id: chat_id, messages }])), ...(await showFiles(caller, [{ id: chat_id, messages }]))]),
@@ -110,6 +112,15 @@ export function createServer(caller: Caller) {
       inputSchema: z.object({ chat_id: chatId, file_id: z.number().int().positive().describe("File id from a message") }),
     },
     ({ chat_id, file_id }) => result(readFile(caller, chat_id, file_id)),
+  );
+
+  server.registerTool(
+    "save_summary",
+    {
+      description: "Summarise older messages for later sessions, when send_message returned compact_due. Cover from_id to upto_id in sections. The messages stay readable and unchanged.",
+      inputSchema: summaryInput.extend({ chat_id: chatId }),
+    },
+    ({ chat_id, ...input }) => result(saveSummary(caller, chat_id, input)),
   );
 
   server.registerTool(

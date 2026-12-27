@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { COMPACT_CHARS, COMPACT_LEASE_MS, COMPACT_MESSAGES, COMPACT_STEP, COMPACT_STEP_CHARS, type CompactDue, KEEP_FULL, QUOTE_MAX, type Section, type SectionInput, type Summary } from "./compact";
 import type { Kind } from "./directory";
 
 /** "guest" is someone else's agent. */
@@ -65,6 +66,8 @@ export class Chat extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS files_by_message ON files(message_id);
       CREATE TABLE IF NOT EXISTS reactions(message_id INTEGER NOT NULL, who TEXT NOT NULL COLLATE NOCASE, emoji TEXT NOT NULL, PRIMARY KEY(message_id, who)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS approvals(message_id INTEGER PRIMARY KEY, action TEXT NOT NULL, target TEXT NOT NULL, undo TEXT, asked_at INTEGER NOT NULL, answer TEXT, answered_at INTEGER);
+      CREATE TABLE IF NOT EXISTS sections(from_id INTEGER PRIMARY KEY, to_id INTEGER NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, owner_ids TEXT NOT NULL, by TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS compacting(id INTEGER PRIMARY KEY CHECK(id = 1), who TEXT NOT NULL COLLATE NOCASE, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
     `);
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(messages)").toArray();
@@ -229,6 +232,64 @@ export class Chat extends DurableObject<Env> {
           .toArray()
       : this.sql.exec<{ id: number; name: string }>("SELECT id, name FROM files ORDER BY id DESC LIMIT 12").toArray();
     return { recent, files };
+  }
+
+  /** The last message covered by a summary. */
+  private compacted(): number {
+    return this.sql.exec<{ upto: number }>("SELECT COALESCE(max(to_id), 0) AS upto FROM sections").one().upto;
+  }
+
+  /** The id before the newest messages, which are always read in full. */
+  private beforeRecent(): number {
+    return this.sql.exec<{ id: number }>("SELECT id FROM messages ORDER BY id DESC LIMIT 1 OFFSET ?", KEEP_FULL).toArray()[0]?.id ?? 0;
+  }
+
+  /** What to summarise, given to one agent at a time. After the lease another agent is asked first. */
+  compactDue(who: string): CompactDue | null {
+    const from = this.compacted();
+    const rows = this.sql
+      .exec<{ id: number; chars: number }>("SELECT id, length(text) AS chars FROM messages WHERE id > ? AND id <= ? ORDER BY id", from, this.beforeRecent())
+      .toArray();
+    if (rows.length < COMPACT_MESSAGES && rows.reduce((sum, r) => sum + r.chars, 0) < COMPACT_CHARS) return null;
+    const claim = this.sql.exec<{ who: string; at: number }>("SELECT who, at FROM compacting").toArray()[0];
+    if (claim && Date.now() - claim.at < COMPACT_LEASE_MS * (claim.who.toLowerCase() === who.toLowerCase() ? 2 : 1)) return null;
+    this.sql.exec("INSERT OR REPLACE INTO compacting VALUES (1, ?, ?)", who, Date.now());
+    let chars = 0;
+    const step = rows.slice(0, COMPACT_STEP).filter((r, i) => (chars += r.chars) <= COMPACT_STEP_CHARS || i === 0);
+    return { from_id: from + 1, upto_id: step.at(-1)!.id };
+  }
+
+  /** Adds to the summary. The messages themselves are never changed. Returns what is wrong, or null. */
+  saveSummary(by: string, sections: SectionInput[]): { stale: number } | { problem: string } | null {
+    const from = this.compacted();
+    if (sections[0]!.from_id !== from + 1) return { stale: from };
+    const newest = this.sql.exec<{ id: number }>("SELECT COALESCE(max(id), 0) AS id FROM messages").one().id;
+    let next = from + 1;
+    for (const { title, from_id, to_id, owner_ids } of sections) {
+      if (from_id !== next || to_id < from_id) return { problem: `"${title}" must start at message ${next} and end at or after it, so no message is skipped.` };
+      if (to_id > newest) return { problem: `"${title}" ends after the newest message, ${newest}.` };
+      const wrong = owner_ids.find((id) => id < from_id || id > to_id || this.sender(id) !== "Owner");
+      if (wrong !== undefined) return { problem: `Message ${wrong} is not one of Owner's inside "${title}".` };
+      next = to_id + 1;
+    }
+    for (const s of sections) this.sql.exec("INSERT INTO sections VALUES (?, ?, ?, ?, ?, ?, ?)", s.from_id, s.to_id, s.title, s.text, JSON.stringify(s.owner_ids), by, Date.now());
+    this.sql.exec("DELETE FROM compacting");
+    return null;
+  }
+
+  /** Every section so far, with Owner's words copied from the original messages. */
+  summary(): Summary | null {
+    const rows = this.sql.exec<Omit<Section, "owner_said"> & { owner_ids: string }>("SELECT title, from_id, to_id, text, owner_ids, by FROM sections ORDER BY from_id").toArray();
+    if (!rows.length) return null;
+    const upto = rows.at(-1)!.to_id;
+    const sections = rows.map(({ owner_ids, ...section }) => {
+      const said = this.sql
+        .exec<{ id: number; text: string }>("SELECT id, text FROM messages WHERE sender = 'Owner' AND id IN (SELECT value FROM json_each(?)) ORDER BY id", owner_ids)
+        .toArray()
+        .map(({ id, text }) => ({ id, text: text.length > QUOTE_MAX ? `${text.slice(0, QUOTE_MAX)}… (read message ${id} for the rest)` : text }));
+      return { ...section, ...(said.length && { owner_said: said }) };
+    });
+    return { upto_id: upto, after: Math.min(upto, this.beforeRecent()), sections };
   }
 
   private sender(id: number): string | null {

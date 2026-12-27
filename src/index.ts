@@ -16,6 +16,7 @@ import {
   isOwnerName,
   listChats,
   listPeople,
+  memory,
   notifyOwner,
   nudge,
   OWNER,
@@ -29,10 +30,12 @@ import {
   readMessages,
   sessionInput,
   sessionStore,
+  saveSummary,
   sendInput,
   sendMessage,
   unknownParticipants,
 } from "./actions";
+import { summaryInput } from "./compact";
 import { isForm, readForm } from "./images";
 import { dropSession } from "./session";
 import { createServer } from "./mcp";
@@ -249,6 +252,9 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     ownerOnly(caller);
     return json(await answerApproval(caller, decode(approval[1]!), Number(approval[2]), (await body(request, answerInput)).yes));
   }
+  const summary = /^\/api\/chats\/([^/]+)\/(summary|memory)$/.exec(url.pathname);
+  if (summary?.[2] === "summary" && request.method === "POST") return json(await saveSummary(caller, decode(summary[1]!), await body(request, summaryInput)), 201);
+  if (summary?.[2] === "memory" && request.method === "GET") return json(await memory(caller, decode(summary[1]!)));
   const nudged = /^\/api\/chats\/([^/]+)\/nudge$/.exec(url.pathname);
   if (nudged && request.method === "POST") {
     ownerOnly(caller);
