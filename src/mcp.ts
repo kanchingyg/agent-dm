@@ -31,6 +31,8 @@ import {
   sendMessage,
   sessionInput,
   sessionStore,
+  setIcon,
+  setIconInput,
   settleFact,
 } from "./actions";
 import { summaryInput } from "./compact";
@@ -69,6 +71,15 @@ export function createServer(caller: Caller) {
       inputSchema: identifyInput,
     },
     (input) => result(identify(caller, input)),
+  );
+  server.registerTool(
+    "set_icon",
+    {
+      description:
+        "Set your participant icon for the Agent-DM app. Use image_base64 for a small image (under 48 KB), or omit it to get an HTTP upload URL and curl example (POST /api/icon, multipart field `icon`, Bearer your key). PNG, JPEG, GIF, and WebP up to 300 KB; GIF and WebP can animate.",
+      inputSchema: setIconInput,
+    },
+    (input) => result(setIcon(caller, input)),
   );
   server.registerTool(
     "list_participants",

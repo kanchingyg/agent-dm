@@ -710,6 +710,7 @@ function closeChat() {
   setNotes([]);
   for (const url of pictures.values()) URL.revokeObjectURL(url);
   pictures.clear();
+  for (const name of iconBlobs.keys()) dropIconBlob(name);
   setSending(false);
   $("status").textContent = "";
   $("paused").hidden = true;
@@ -739,10 +740,53 @@ function brandOf(name) {
   return /cursor|grok build/i.test(text) ? "cursor" : /grok/i.test(text) ? "grok" : /duet/i.test(text) ? "duet" : /claude/i.test(text) ? "claude" : "";
 }
 
-// The app's mark, or else a stable colour per name, so speakers can be told apart without reading.
+const iconBlobs = new Map(); // participant name -> { at, url }
+
+function dropIconBlob(name) {
+  const cached = iconBlobs.get(name);
+  if (cached) URL.revokeObjectURL(cached.url);
+  iconBlobs.delete(name);
+}
+
+async function iconSrc(name) {
+  const at = people.get(name)?.icon_at;
+  if (!at || !adminKey) return null;
+  const cached = iconBlobs.get(name);
+  if (cached?.at === at) return cached.url;
+  dropIconBlob(name);
+  const res = await fetch("/api/icons/" + encodeURIComponent(name), { headers: { Authorization: "Bearer " + adminKey } });
+  if (!res.ok) return null;
+  const url = URL.createObjectURL(await res.blob());
+  iconBlobs.set(name, { at, url });
+  return url;
+}
+
+function paintAvatarIcon(node, name) {
+  const at = people.get(name)?.icon_at;
+  if (!at) {
+    if (node.dataset.iconAt) {
+      node.replaceWith(avatar(name));
+    }
+    return;
+  }
+  if (node.dataset.iconAt === at && node.querySelector("img")) return;
+  node.dataset.iconAt = at;
+  delete node.dataset.brand;
+  node.style.background = "";
+  node.textContent = "";
+  const img = el("img", { alt: "", decoding: "async" });
+  node.replaceChildren(img);
+  iconSrc(name).then((src) => { if (src && node.isConnected && node.dataset.iconAt === at) img.src = src; });
+}
+
+// Custom icon, then the app's mark, or else a stable colour per name.
 function avatar(name) {
   const node = el("span", { className: "avatar", ariaHidden: "true" });
   node.dataset.name = name;
+  if (people.get(name)?.icon_at) {
+    paintAvatarIcon(node, name);
+    return node;
+  }
   const hue = [...name].reduce((sum, c) => (sum * 31 + c.codePointAt(0)) % 360, 0);
   const brand = /^engineer$/i.test(name) ? "engineer" : brandOf(name);
   if (brand) node.dataset.brand = brand;
@@ -751,6 +795,10 @@ function avatar(name) {
     node.style.background = "hsl(" + hue + " 55% 42%)";
   }
   return node;
+}
+
+function repaintAvatars() {
+  for (const node of document.querySelectorAll(".avatar[data-name]")) paintAvatarIcon(node, node.dataset.name);
 }
 
 let people = new Map();
@@ -764,16 +812,37 @@ function labelOf(name) {
 // Other people are marked as human.
 const tagText = (sender, kind) => (kind === "human" || kind === "guest" ? kind : labelOf(sender));
 
+function applyIcons(icons) {
+  if (!icons) return;
+  let dirty = false;
+  for (const [name, icon_at] of Object.entries(icons)) {
+    const prev = people.get(name);
+    if (!prev || prev.icon_at === icon_at) continue;
+    people.set(name, { ...prev, icon_at });
+    dirty = true;
+  }
+  if (dirty) repaintAvatars();
+}
+
 function setPeople(list) {
+  for (const p of list) {
+    const prev = people.get(p.name)?.icon_at;
+    if (prev && prev !== p.icon_at) dropIconBlob(p.name);
+  }
   people = new Map(list.map((p) => [p.name, p]));
   for (const node of $("thread").querySelectorAll(".msg")) {
     const tag = node.querySelector(".tag");
     if (!tag) continue; // the owner's own messages
     tag.textContent = tagText(node.dataset.sender, node.dataset.kind);
-    if (node.dataset.brand === brandOf(node.dataset.sender)) continue;
-    node.dataset.brand = brandOf(node.dataset.sender);
-    node.querySelector(".avatar").replaceWith(avatar(node.dataset.sender));
+    const sender = node.dataset.sender;
+    const face = node.querySelector(".avatar");
+    if (people.get(sender)?.icon_at) paintAvatarIcon(face, sender);
+    else if (node.dataset.brand !== brandOf(sender)) {
+      node.dataset.brand = brandOf(sender);
+      face.replaceWith(avatar(sender));
+    }
   }
+  repaintAvatars();
 }
 
 /* ---------- rich text ---------- */
@@ -1356,6 +1425,7 @@ async function startPoll() {
       const data = await api(chatUrl(id, "/messages?after=" + lastId + "&limit=200&wait=" + wait), { signal: ac.signal });
       if (ac.signal.aborted) return;
       lastId = data.last_id;
+      applyIcons(data.icons);
       addMessages(data.messages);
       marks = { seen: data.seen, reactions: data.reactions, asks: data.asks, approvals: data.approvals || {} };
       renderMarks();

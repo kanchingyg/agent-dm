@@ -8,6 +8,12 @@ import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat }
 import { dropChatSession, readSession, sessionProblem, writeSession } from "./session";
 import { type Notice, push } from "./push";
 import { FILES_MAX, folderProblem, noteProblem, type Note } from "./files";
+import { decodeIconBase64, validateIcon } from "./icons";
+
+function iconGate(caller: Caller) {
+  if (caller.owner) throw new ApiError(403, "forbidden", "Owner has no agent icon here; participants upload their own.");
+  if (caller.seat?.role === "guest") throw new ApiError(403, "forbidden", "Guests cannot change icons.");
+}
 import { RULES } from "./rules";
 
 export type Caller = { name: string; kind: Kind; owner: boolean; seat?: Seat | null };
@@ -105,6 +111,52 @@ export async function identify(caller: Caller, input: z.output<typeof identifyIn
   if (caller.owner) throw new ApiError(403, "forbidden", "Owner needs no label, so use a participant key.");
   await directory().identify(caller.name, input.label);
   return { you: caller.name, label: input.label };
+}
+
+export const setIconInput = z.object({
+  image_base64: z
+    .string()
+    .max(72_000)
+    .optional()
+    .describe("Optional small icon as base64 (under 48 KB decoded). Otherwise upload with POST /api/icon."),
+});
+
+export async function uploadIcon(caller: Caller, data: ArrayBuffer) {
+  iconGate(caller);
+  const { mime, bytes } = validateIcon(data);
+  const icon_at = await directory().setIcon(caller.name, mime, bytes.slice().buffer);
+  return { you: caller.name, icon_at };
+}
+
+export async function setIcon(caller: Caller, input: z.output<typeof setIconInput>) {
+  iconGate(caller);
+  if (!input.image_base64) {
+    return {
+      you: caller.name,
+      upload: {
+        method: "POST",
+        path: "/api/icon",
+        field: "icon",
+        authorization: "Bearer <your participant key>",
+        types: "PNG, JPEG, GIF, or WebP, up to 300 KB",
+        curl: 'curl -X POST -H "Authorization: Bearer $KEY" -F icon=@/path/to/icon.png https://<host>/api/icon',
+      },
+    };
+  }
+  return uploadIcon(caller, decodeIconBase64(input.image_base64));
+}
+
+export async function readParticipantIcon(caller: Caller, name: string): Promise<{ mime: string; data: ArrayBuffer; icon_at: string }> {
+  if (caller.seat?.role === "guest" && caller.name !== name) throw new ApiError(403, "forbidden", "Guests cannot load other participants' icons.");
+  const row = await directory().icon(name);
+  if (!row) throw new ApiError(404, "not_found", "This participant has no custom icon yet.");
+  return { mime: row.mime, data: row.data, icon_at: new Date(row.updated_at).toISOString() };
+}
+
+async function iconsForChat(chatId: string): Promise<Record<string, string>> {
+  const chat = (await directory().listChats(null)).find((c) => c.id === chatId);
+  if (!chat) return {};
+  return directory().iconTimes(chat.participants);
 }
 
 export const updateChatInput = z.object({
@@ -360,7 +412,7 @@ export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; files?: { id: number; name: string }[]; session?: Record<string, string>; read_first?: string; summary?: Omit<Summary, "after">; ledger?: Ledger } & Partial<Marks>> {
+): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; files?: { id: number; name: string }[]; session?: Record<string, string>; read_first?: string; summary?: Omit<Summary, "after">; ledger?: Ledger } & Partial<Marks>> {
   const chat = await chatFor(caller, chatId);
   const guest = caller.seat?.role === "guest";
   // A new session gets the summary and everything after it, whatever its limit, so nothing falls in between.
@@ -371,8 +423,8 @@ export async function readMessages(
   const last_id = messages.at(-1)?.id ?? after ?? 0;
   const brief = await chatBrief(caller, chatId);
   if (caller.owner) {
-    const [marks, asks]: [Marks, Ask[]] = await Promise.all([chat.marks(), directory().asks(chatId)]);
-    return { messages, last_id, ...brief, ...marks, asks };
+    const [marks, asks, icons]: [Marks, Ask[], Record<string, string>] = await Promise.all([chat.marks(), directory().asks(chatId), iconsForChat(chatId)]);
+    return { messages, last_id, ...brief, ...marks, asks, icons };
   }
   if (messages.length) await directory().read(caller.name, [{ id: chatId, last: last_id }]);
   const waiting = await waitingFor(caller, chatId);

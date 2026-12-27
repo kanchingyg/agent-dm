@@ -103,6 +103,8 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .tag{color:var(--muted)}
 .tag:empty{display:none}
 .avatar{display:grid;place-items:center;overflow:hidden;width:var(--h-s);height:var(--h-s);border-radius:var(--r-s);font:600 var(--t-s) var(--mono);color:#fff}
+.avatar img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
+.avatar[data-icon-at]{background:none;box-shadow:inset 0 0 0 1px rgb(255 255 255/.12)}
 .body{white-space:pre-wrap;overflow-wrap:anywhere;padding:var(--s3) var(--s4);border-radius:var(--r-l);font-size:var(--msg-size);line-height:1.6}
 .line{position:relative;width:fit-content;max-width:calc(100% - 36px);margin-left:36px}
 .mine .line{max-width:80%;margin-left:0}
@@ -382,6 +384,9 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 .avatar[data-brand="duet"]{--logo:url(/logos/duet-line.svg);background:url(/logos/duet.svg) center/contain no-repeat}
 .avatar[data-brand="engineer"]{background:url(/logos/engineer.png) center/contain no-repeat}
 .avatar[data-brand="engineer"]::after{display:none}
+.avatar[data-icon-at][data-brand]{background:none}
+.avatar[data-icon-at][data-brand]::after{display:none}
+@media (prefers-reduced-motion:reduce){.avatar img{animation:none}}
 .ask:is(.waiting,.read,.working) .avatar[data-brand],.who.pinged .avatar[data-brand]{animation-name:pulse-lite}
 [data-brand="claude"],[data-brand="duet"]{--logo:url(/logos/claude.svg);--mark:#d97757;--bubble:#f0eee6;--ink:#1f1e1d;--edge:transparent;--round:16px;--face:ui-serif,Georgia,"Times New Roman",serif}
 [data-brand="grok"]{--logo:url(/logos/grok.svg);--mark:#000;--bubble:#efeff0;--ink:#0f0f10;--edge:transparent;--round:22px;--face:Geist,system-ui,sans-serif}

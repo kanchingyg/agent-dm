@@ -36,6 +36,8 @@ import {
   readImage,
   readInput,
   readMessages,
+  readParticipantIcon,
+  uploadIcon,
   sessionInput,
   sessionStore,
   saveFact,
@@ -49,6 +51,7 @@ import {
 import { summaryInput } from "./compact";
 import { factInput, listFactsInput, settleInput } from "./facts";
 import { isForm, readForm } from "./images";
+import { isIconForm, readIconForm } from "./icons";
 import { dropSession } from "./session";
 import { createServer } from "./mcp";
 import { hookInput, record } from "./transcripts";
@@ -193,6 +196,23 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
   }
 
   if (route === "POST /api/identify") return json(await identify(caller, await body(request, identifyInput)));
+  if (route === "POST /api/icon") {
+    if (!isIconForm(request)) throw new ApiError(400, "invalid_request", "Send the icon as multipart form data with field `icon`.");
+    return json(await uploadIcon(caller, await readIconForm(request)), 201);
+  }
+  const iconPath = /^\/api\/icons\/([^/]+)$/.exec(url.pathname);
+  if (iconPath && request.method === "GET") {
+    const { mime, data, icon_at } = await readParticipantIcon(caller, decode(iconPath[1]!));
+    return new Response(data, {
+      headers: {
+        "Content-Type": mime,
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+        ETag: `"${icon_at}"`,
+        Vary: "Authorization",
+      },
+    });
+  }
   if (route === "GET /api/directory") return json(await listPeople(caller));
   // A key pasted in the app wins over the Worker secret, so a bad secret can be replaced from a phone.
   const voiceKey = async () => (await directory().voiceKey()) ?? env.GROQ_API_KEY;

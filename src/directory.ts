@@ -39,7 +39,7 @@ type ChatRow = {
 
 export type Webhook = { url: string; token: string };
 export type Doorbell = Webhook & { participant: string };
-export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"]; silent?: boolean; wake_failed?: boolean; wake_retry_at?: string };
+export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"]; silent?: boolean; wake_failed?: boolean; wake_retry_at?: string; icon_at?: string };
 /** Last webhook attempt for one participant. Status is the HTTP code, or 0 if the request failed. */
 export type LastRing = { status: number; at: string; retry_at: string | null };
 export type PushSub = { endpoint: string; p256dh: string | null; auth: string | null };
@@ -119,6 +119,7 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS approval_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, enabled INTEGER NOT NULL, chat_id TEXT NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, branch TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS icons(participant TEXT PRIMARY KEY COLLATE NOCASE, mime TEXT NOT NULL, data BLOB NOT NULL, updated_at INTEGER NOT NULL) WITHOUT ROWID;
     `);
     this.migrateRecorder();
     const chatCols = this.sql.exec<{ name: string }>("PRAGMA table_info(chats)").toArray();
@@ -178,19 +179,22 @@ export class Directory extends DurableObject<Env> {
 
   listParticipants(): Person[] {
     return this.sql
-      .exec<Participant & { label: string | null; wakes: number; pinged: number; silent: number; wake_failed: number; retry_at: number | null; seat: Seat["role"] | null }>(
+      .exec<
+        Participant & { label: string | null; wakes: number; pinged: number; silent: number; wake_failed: number; retry_at: number | null; seat: Seat["role"] | null; icon_at: number | null }
+      >(
         `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes, q.participant IS NOT NULL AS pinged, s.role AS seat,
            COALESCE(b.tries >= ${MAX_TRIES} AND b.sent_at > 0 AND b.sent_at < ${Date.now() - RETRY_MS}, 0) AS silent,
-           COALESCE(b.failed, 0) AS wake_failed, l.retry_at
+           COALESCE(b.failed, 0) AS wake_failed, l.retry_at, i.updated_at AS icon_at
          FROM participants p
          LEFT JOIN profiles pr ON pr.participant = p.name LEFT JOIN webhooks w ON w.participant = p.name
          LEFT JOIN wake_batch b ON b.participant = p.name
          LEFT JOIN wake_limit l ON l.participant = p.name
+         LEFT JOIN icons i ON i.participant = p.name
          LEFT JOIN (SELECT DISTINCT participant FROM wake_queue) q ON q.participant = p.name
          LEFT JOIN seats s ON s.participant = p.name ORDER BY p.name`,
       )
       .toArray()
-      .map(({ seat, silent, wake_failed, retry_at, ...row }) => ({
+      .map(({ seat, silent, wake_failed, retry_at, icon_at, ...row }) => ({
         ...row,
         wakes: row.wakes === 1,
         pinged: row.pinged === 1,
@@ -198,8 +202,33 @@ export class Directory extends DurableObject<Env> {
         ...(silent === 1 && { silent: true }),
         ...(wake_failed === 1 && { wake_failed: true }),
         ...(retry_at && retry_at > Date.now() && { wake_retry_at: new Date(retry_at).toISOString() }),
+        ...(icon_at && { icon_at: new Date(icon_at).toISOString() }),
       }))
       .filter((p) => p.seat !== "recorder");
+  }
+
+  iconTimes(names: string[]): Record<string, string> {
+    if (!names.length) return {};
+    const placeholders = names.map(() => "?").join(", ");
+    const out: Record<string, string> = {};
+    for (const row of this.sql.exec<{ participant: string; updated_at: number }>(
+      `SELECT participant, updated_at FROM icons WHERE participant IN (${placeholders})`,
+      ...names,
+    ).toArray()) {
+      out[row.participant] = new Date(row.updated_at).toISOString();
+    }
+    return out;
+  }
+
+  setIcon(name: string, mime: string, data: ArrayBuffer): string {
+    const at = Date.now();
+    this.sql.exec("INSERT OR REPLACE INTO icons VALUES (?, ?, ?, ?)", name, mime, data, at);
+    return new Date(at).toISOString();
+  }
+
+  icon(name: string): { mime: string; data: ArrayBuffer; updated_at: number } | null {
+    const row = this.sql.exec<{ mime: string; data: ArrayBuffer; updated_at: number }>("SELECT mime, data, updated_at FROM icons WHERE participant = ?", name).toArray()[0];
+    return row ?? null;
   }
 
   /** A new key that works in this chat only. */
@@ -244,7 +273,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   private dropPerson(name: string) {
-    for (const table of ["seats", "members", "webhooks", "profiles", "waking", "wake_queue", "wake_batch", "wake_limit", "last_ring", "notes"]) {
+    for (const table of ["seats", "members", "webhooks", "profiles", "waking", "wake_queue", "wake_batch", "wake_limit", "last_ring", "notes", "icons"]) {
       this.sql.exec(`DELETE FROM ${table} WHERE participant = ?`, name);
     }
     this.sql.exec("DELETE FROM asks WHERE ? IN (target, asker)", name);
