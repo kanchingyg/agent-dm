@@ -301,7 +301,6 @@ function closeHeadMenu() {
   $("head-menu").setAttribute("aria-hidden", "true");
   $("head-menu").inert = true;
   $("chat-more").setAttribute("aria-expanded", "false");
-  $("title").setAttribute("aria-expanded", "false");
 }
 
 function headOpen() {
@@ -317,7 +316,6 @@ function showMenu(c, x, y, fromHeader = false) {
     const tile = (label, name, path, run) =>
       el("button", { type: "button", role: "menuitem", ariaLabel: name, onclick: () => { closeHeadMenu(); run(); } }, svg(path), label);
     const acts = c ? [
-      tile("Rename", "Rename", "M4 20h4L19 9l-4-4L4 16v4z", () => editTitle($("title"), c)),
       tile("People", "Add participant", "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75", () => showPeople(c.id)),
       tile("Context", "Chat context", "M5 6h14M5 12h14M5 18h9", () => editContext(c)),
       tile("Memory", "Summary and facts", "M4 5h16M4 10h16M4 15h9M16 17l2 2 4-4", () => openMemory(c)),
@@ -335,7 +333,6 @@ function showMenu(c, x, y, fromHeader = false) {
     $("head-menu").setAttribute("aria-hidden", "false");
     document.querySelector("header").classList.add("menu-open");
     $("chat-more").setAttribute("aria-expanded", "true");
-    $("title").setAttribute("aria-expanded", "true");
     acts[0].focus();
     return;
   }
@@ -676,9 +673,8 @@ function renderHeader() {
   }
   paintBusy();
   $("title").disabled = !chat;
-  const narrow = matchMedia("(max-width:700px)").matches;
-  $("title").title = chat ? (narrow ? "Chat options" : "Press to rename") : "New chat";
-  $("title").setAttribute("aria-haspopup", chat && narrow ? "menu" : "false");
+  $("title").title = chat ? "Press to rename" : "New chat";
+  $("title").setAttribute("aria-haspopup", "false");
   const home = !currentId && !solo;
   $("composer").hidden = !chat && !home;
   document.querySelector("main").classList.toggle("is-home", home);
@@ -2418,10 +2414,7 @@ $("thread").addEventListener("touchmove", (e) => { if (e.touches.length === 2) e
 
 $("title").addEventListener("click", () => {
   const chat = current();
-  if (!chat) return;
-  if (!phone.matches) return editTitle($("title"), chat);
-  if (headOpen()) return closeHeadMenu();
-  showMenu(chat, 0, 0, true);
+  if (chat) editTitle($("title"), chat);
 });
 $("text").addEventListener("keydown", (e) => {
   if (pickWithKeys(e)) return;
