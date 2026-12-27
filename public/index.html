@@ -221,10 +221,18 @@ main:not(.is-home) #veil{position:absolute;z-index:1;left:0;right:0;bottom:0;hei
 #turns i{flex:none;width:9px;height:2px;border-radius:2px;background:currentColor;opacity:.45}
 #turns [aria-current] i{width:13px;height:3px;background:var(--mark);opacity:1}
 #turns:is(:hover,:focus-within){right:var(--s2);max-height:min(340px,calc(100% - var(--head) - var(--dock) - var(--s4)));padding:var(--s1);background:var(--panel);border-color:var(--line);box-shadow:var(--shadow)}
+/* Open, it is a solid card: fading it would let the messages behind show through its text. */
+#turns:is(:hover,:focus-within){-webkit-mask-image:none;mask-image:none}
 #turns:is(:hover,:focus-within) button{height:26px;border-radius:var(--r-s);font-size:var(--t-xs)}
 #turns:is(:hover,:focus-within) span{display:block}
 #turns button:hover{color:var(--fg);background:var(--hover)}
 #turns [aria-current]{color:var(--mark);font-weight:500}
+/* With two chats open each list keeps to its outer edge, so nothing sits on the line between them. */
+@media (min-width:900px){
+  #app:has(#pane:not([hidden])) #turns{left:0;right:auto}
+  #app:has(#pane:not([hidden])) #turns:is(:hover,:focus-within){left:var(--s2)}
+  #app:has(#pane:not([hidden])) #turns button{flex-direction:row-reverse;padding:0 var(--s2) 0 2px}
+}
 main.is-home #turns{display:none}
 @media (max-width:700px),(hover:none){#turns{display:none}}
 /* Sidebar: quiet rows; only the open chat and the row under the pointer have a fill. */
