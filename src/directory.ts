@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { ring } from "./doorbell";
+import { readSession } from "./session";
 import { mentioned } from "./mentions";
 import { newVapid } from "./push";
 
@@ -20,6 +21,7 @@ export type Chat = {
   last_message_at: string | null;
   participants: string[];
   archived: boolean;
+  context: string;
 };
 
 type ChatRow = {
@@ -31,14 +33,16 @@ type ChatRow = {
   last_message_at: number | null;
   participants: string;
   archived: number;
+  context: string;
 };
 
 export type Webhook = { url: string; token: string };
 export type Doorbell = Webhook & { participant: string };
-export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"]; silent?: boolean };
+export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"]; silent?: boolean; wake_failed?: boolean; wake_retry_at?: string };
 
-/** A pinged participant is not pinged again until it reads, or this long passes. */
-const REPING_MS = 10 * 60_000;
+/** Rapid messages share one wake. The wait restarts on each new message, and never exceeds the cap. */
+export const BATCH_MS = 2_000;
+const BATCH_MAX_MS = 4_000;
 /** A ping is confirmed by the participant reading. Unconfirmed, it rings again this often, this many times in all. */
 export const RETRY_MS = 3 * 60_000;
 const MAX_TRIES = 3;
@@ -79,22 +83,27 @@ const toChat = (row: ChatRow): Chat => ({
   last_message_at: row.last_message_at === null ? null : new Date(row.last_message_at).toISOString(),
   participants: JSON.parse(row.participants),
   archived: row.archived === 1,
+  context: row.context ?? "",
 });
 
 /** Single instance: participants, key hashes, chats and membership. */
 export class Directory extends DurableObject<Env> {
   private sql: SqlStorage;
+  private lastRing = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS participants(name TEXT PRIMARY KEY COLLATE NOCASE, kind TEXT NOT NULL CHECK(kind IN ('human','agent')), key_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, title TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, last_message_id INTEGER NOT NULL DEFAULT 0, last_message_at INTEGER);
+      CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY, title TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, last_message_id INTEGER NOT NULL DEFAULT 0, last_message_at INTEGER, context TEXT NOT NULL DEFAULT '');
       CREATE TABLE IF NOT EXISTS members(chat_id TEXT NOT NULL, participant TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY(chat_id, participant)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS webhooks(participant TEXT PRIMARY KEY COLLATE NOCASE, url TEXT NOT NULL, token TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS profiles(participant TEXT PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS waking(participant TEXT PRIMARY KEY COLLATE NOCASE, chat_id TEXT NOT NULL, at INTEGER NOT NULL, tries INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS waking(participant TEXT PRIMARY KEY COLLATE NOCASE, chat_id TEXT NOT NULL, at INTEGER NOT NULL, tries INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS wake_queue(participant TEXT NOT NULL COLLATE NOCASE, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, sender TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(participant, chat_id, message_id)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS wake_batch(participant TEXT PRIMARY KEY COLLATE NOCASE, due_at INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL DEFAULT 0, batch_id TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS wake_limit(participant TEXT PRIMARY KEY COLLATE NOCASE, retry_at INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS asks(chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, target TEXT NOT NULL COLLATE NOCASE, asker TEXT NOT NULL COLLATE NOCASE, at INTEGER NOT NULL,
         read_at INTEGER, working INTEGER NOT NULL DEFAULT 0, nudges INTEGER NOT NULL DEFAULT 0, nudged_at INTEGER NOT NULL DEFAULT 0, stalled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id, message_id, target)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS push(endpoint TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -103,7 +112,29 @@ export class Directory extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS entries_session ON entries(session, id);
       CREATE TABLE IF NOT EXISTS archived(chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
     `);
+    this.migrateRecorder();
+    const chatCols = this.sql.exec<{ name: string }>("PRAGMA table_info(chats)").toArray();
+    if (!chatCols.some((c) => c.name === "context")) this.sql.exec("ALTER TABLE chats ADD COLUMN context TEXT NOT NULL DEFAULT ''");
+    const askCols = this.sql.exec<{ name: string }>("PRAGMA table_info(asks)").toArray();
+    if (!askCols.some((c) => c.name === "told")) this.sql.exec("ALTER TABLE asks ADD COLUMN told INTEGER NOT NULL DEFAULT 0");
+    const wakeCols = this.sql.exec<{ name: string }>("PRAGMA table_info(waking)").toArray();
+    if (!wakeCols.some((c) => c.name === "retry_at")) this.sql.exec("ALTER TABLE waking ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0");
+    const batchCols = this.sql.exec<{ name: string }>("PRAGMA table_info(wake_batch)").toArray();
+    if (!batchCols.some((c) => c.name === "batch_id")) this.sql.exec("ALTER TABLE wake_batch ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''");
+  }
+
+  /** Recorder used to be a participant. Keep its key and the saved sessions, and drop the person. */
+  private migrateRecorder() {
+    const row = this.sql.exec<{ key_hash: string }>("SELECT key_hash FROM participants WHERE name = ?", RECORDER).toArray()[0];
+    if (!row) return;
+    this.sql.exec("INSERT OR REPLACE INTO settings VALUES ('recorder_hash', ?)", row.key_hash);
+    for (const table of ["seats", "members", "webhooks", "profiles", "waking", "wake_queue", "wake_batch"]) {
+      this.sql.exec(`DELETE FROM ${table} WHERE participant = ?`, RECORDER);
+    }
+    this.sql.exec("DELETE FROM asks WHERE ? IN (target, asker)", RECORDER);
+    this.sql.exec("DELETE FROM participants WHERE name = ?", RECORDER);
   }
 
   private find(name: string): Participant | null {
@@ -121,20 +152,35 @@ export class Directory extends DurableObject<Env> {
 
   authenticate(keyHash: string): (Participant & { seat: Seat | null }) | null {
     const found = this.sql.exec<Participant>("SELECT name, kind FROM participants WHERE key_hash = ?", keyHash).toArray()[0];
-    return found ? { ...found, seat: this.seat(found.name) } : null;
+    if (found) return { ...found, seat: this.seat(found.name) };
+    const recorder = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE name = 'recorder_hash'").toArray()[0];
+    return recorder?.value === keyHash ? { name: RECORDER, kind: "agent", seat: { role: "recorder", chat_id: "" } } : null;
   }
 
   listParticipants(): Person[] {
     return this.sql
-      .exec<Participant & { label: string | null; wakes: number; pinged: number; silent: number; seat: Seat["role"] | null }>(
-        `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes, pi.participant IS NOT NULL AS pinged, s.role AS seat,
-           COALESCE(pi.tries >= ${MAX_TRIES} AND pi.at < ${Date.now() - RETRY_MS}, 0) AS silent
+      .exec<Participant & { label: string | null; wakes: number; pinged: number; silent: number; wake_failed: number; retry_at: number | null; seat: Seat["role"] | null }>(
+        `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes, q.participant IS NOT NULL AS pinged, s.role AS seat,
+           COALESCE(b.tries >= ${MAX_TRIES} AND b.sent_at > 0 AND b.sent_at < ${Date.now() - RETRY_MS}, 0) AS silent,
+           COALESCE(b.failed, 0) AS wake_failed, l.retry_at
          FROM participants p
          LEFT JOIN profiles pr ON pr.participant = p.name LEFT JOIN webhooks w ON w.participant = p.name
-         LEFT JOIN waking pi ON pi.participant = p.name LEFT JOIN seats s ON s.participant = p.name ORDER BY p.name`,
+         LEFT JOIN wake_batch b ON b.participant = p.name
+         LEFT JOIN wake_limit l ON l.participant = p.name
+         LEFT JOIN (SELECT DISTINCT participant FROM wake_queue) q ON q.participant = p.name
+         LEFT JOIN seats s ON s.participant = p.name ORDER BY p.name`,
       )
       .toArray()
-      .map(({ seat, silent, ...row }) => ({ ...row, wakes: row.wakes === 1, pinged: row.pinged === 1, ...(seat && { seat }), ...(silent === 1 && { silent: true }) }));
+      .map(({ seat, silent, wake_failed, retry_at, ...row }) => ({
+        ...row,
+        wakes: row.wakes === 1,
+        pinged: row.pinged === 1,
+        ...(seat && { seat }),
+        ...(silent === 1 && { silent: true }),
+        ...(wake_failed === 1 && { wake_failed: true }),
+        ...(retry_at && retry_at > Date.now() && { wake_retry_at: new Date(retry_at).toISOString() }),
+      }))
+      .filter((p) => p.seat !== "recorder");
   }
 
   /** A new key that works in this chat only. */
@@ -143,29 +189,47 @@ export class Directory extends DurableObject<Env> {
     if (!chat) return "no_chat";
     // A guest must not inherit what was said before they were invited.
     if (role === "guest" && chat.last_message_id > 0) return "has_history";
-    if (!this.createParticipant(name, "agent", keyHash)) return "name_taken";
+    if (name.toLowerCase() === RECORDER.toLowerCase() || !this.createParticipant(name, "agent", keyHash)) return "name_taken";
     this.sql.exec("INSERT INTO seats VALUES (?, ?, ?)", name, chatId, role);
     this.sql.exec("INSERT INTO members VALUES (?, ?)", chatId, name);
     return "ok";
   }
 
-  /** Creates the write-only transcript key, or replaces it. */
+  /** Creates the write-only transcript key, or replaces it. Not a participant. */
   setRecorder(keyHash: string): boolean {
-    if (this.seat(RECORDER)?.role === "recorder") return this.setKey(RECORDER, keyHash) !== null;
-    if (!this.createParticipant(RECORDER, "agent", keyHash)) return false;
-    this.sql.exec("INSERT INTO seats VALUES (?, '', 'recorder')", RECORDER);
+    this.migrateRecorder();
+    this.sql.exec("INSERT OR REPLACE INTO settings VALUES ('recorder_hash', ?)", keyHash);
     return true;
   }
 
   /** Revokes an invited session or the recorder. Its messages stay. */
   removeSeat(name: string): boolean {
+    if (name === RECORDER) {
+      this.sql.exec("DELETE FROM settings WHERE name = 'recorder_hash'");
+      return true;
+    }
     if (!this.seat(name)) return false;
-    for (const table of ["seats", "members", "webhooks", "profiles", "waking"]) {
+    this.dropPerson(name);
+    return true;
+  }
+
+  /** Revokes a participant or an invited session. Chat messages stay. */
+  removeParticipant(name: string): boolean {
+    if (this.seat(name)) return this.removeSeat(name);
+    if (this.find(name)) {
+      this.dropPerson(name);
+      return true;
+    }
+    if (name === RECORDER) return this.removeSeat(name);
+    return false;
+  }
+
+  private dropPerson(name: string) {
+    for (const table of ["seats", "members", "webhooks", "profiles", "waking", "wake_queue", "wake_batch", "wake_limit", "notes"]) {
       this.sql.exec(`DELETE FROM ${table} WHERE participant = ?`, name);
     }
     this.sql.exec("DELETE FROM asks WHERE ? IN (target, asker)", name);
     this.sql.exec("DELETE FROM participants WHERE name = ?", name);
-    return true;
   }
 
   record(entry: Omit<Entry, "at">): void {
@@ -216,42 +280,190 @@ export class Directory extends DurableObject<Env> {
     this.sql.exec("INSERT OR REPLACE INTO profiles VALUES (?, ?)", name, label);
   }
 
-  /** The participant is reading, so the next message may ping it again. */
+  /** The participant is reading, so the queued wake package can be dropped. */
   seen(name: string): void {
     this.sql.exec("DELETE FROM waking WHERE participant = ?", name);
+    this.sql.exec("DELETE FROM wake_queue WHERE participant = ?", name);
+    this.sql.exec("DELETE FROM wake_batch WHERE participant = ?", name);
   }
 
-  /** The ping was not accepted: the next message, or the next alarm, tries again. */
-  refused(name: string): void {
-    this.sql.exec("UPDATE waking SET at = 0 WHERE participant = ?", name);
+  /** Notes that are not tied to a chat. */
+  notes(name: string): { version: number; notes: Record<string, string> } | null {
+    const row = this.sql.exec<{ version: number; data: string }>("SELECT version, data FROM notes WHERE participant = ?", name).toArray()[0];
+    return row ? { version: row.version, notes: JSON.parse(row.data) as Record<string, string> } : null;
+  }
+
+  saveNotes(name: string, notes: Record<string, string>, version?: number): { version: number } | { conflict: true; version: number } {
+    const current = this.notes(name);
+    if (version !== undefined && (current?.version ?? 0) !== version) return { conflict: true, version: current?.version ?? 0 };
+    const next = (current?.version ?? 0) + 1;
+    this.sql.exec("INSERT OR REPLACE INTO notes VALUES (?, ?, ?)", name, next, JSON.stringify(notes));
+    return { version: next };
+  }
+
+  /** True while a refused wake is waiting for Retry-After. This survives a read, which drops the wake package. */
+  rateLimited(name: string): boolean {
+    const retry = this.sql.exec<{ retry_at: number }>("SELECT retry_at FROM wake_limit WHERE participant = ?", name).toArray()[0]?.retry_at ?? 0;
+    return retry > Date.now();
+  }
+
+  private retryAt(name: string): number {
+    return this.sql.exec<{ retry_at: number }>("SELECT retry_at FROM wake_limit WHERE participant = ?", name).toArray()[0]?.retry_at ?? 0;
+  }
+
+  /** The ping was not accepted: keep the wait even if the agent reads. A 429 does not count as a try. */
+  refused(name: string, retryAfterMs = 0, status = 0): void {
+    const tries = this.sql.exec<{ tries: number }>("SELECT tries FROM wake_batch WHERE participant = ?", name).toArray()[0]?.tries ?? 0;
+    const backoff = Math.min(15 * 60_000, 20_000 * 2 ** Math.min(tries, 5));
+    const limited = status === 429;
+    const wait = limited ? Math.max(retryAfterMs, retryAfterMs > 0 ? 0 : 60_000) : Math.max(retryAfterMs, backoff);
+    const retryAt = Date.now() + wait;
+    this.sql.exec("INSERT OR REPLACE INTO wake_limit VALUES (?, ?)", name, retryAt);
+    this.sql.exec(
+      "UPDATE wake_batch SET failed = 1, tries = tries + ?, retry_at = ?, due_at = ? WHERE participant = ?",
+      limited ? 0 : 1,
+      retryAt,
+      retryAt,
+      name,
+    );
+  }
+
+  private nextAlarm(): number | null {
+    const now = Date.now();
+    const batch = this.sql
+      .exec<{ at: number | null }>(
+        `SELECT min(CASE
+            WHEN participant IN (SELECT participant FROM wake_limit WHERE retry_at > ?1)
+              THEN (SELECT retry_at FROM wake_limit l WHERE l.participant = wake_batch.participant)
+            WHEN participant IN (SELECT participant FROM wake_queue WHERE delivered = 0) THEN due_at
+            ELSE sent_at + ${RETRY_MS} END) AS at FROM wake_batch
+         WHERE participant IN (SELECT participant FROM wake_queue WHERE delivered = 0)
+            OR (sent_at > 0 AND tries < ?2 AND participant IN (SELECT participant FROM wake_queue))`,
+        now,
+        MAX_TRIES,
+      )
+      .one().at;
+    const asks = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM asks WHERE stalled = 0 OR (stalled = 1 AND told = 0)").one().n;
+    if (batch === null && !asks) return null;
+    return Math.min(batch ?? now + ALARM_MS, now + ALARM_MS);
   }
 
   private async schedule(): Promise<void> {
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + ALARM_MS);
+    const next = Math.max(Date.now() + 1, this.nextAlarm() ?? Date.now() + ALARM_MS);
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
 
   async alarm(): Promise<void> {
+    await this.flushBatches();
     await Promise.all([this.ringUnread(), this.nudge(), this.giveUp()]);
-    const { n } = this.sql
-      .exec<{ n: number }>("SELECT (SELECT count(*) FROM waking WHERE tries < ?) + (SELECT count(*) FROM asks WHERE stalled = 0) AS n", MAX_TRIES)
-      .one();
-    if (n) await this.schedule();
+    if (this.nextAlarm() !== null) await this.schedule();
   }
 
-  /** Rings again whoever was pinged and has not read. */
-  private async ringUnread(): Promise<void> {
+  seatOf(name: string): Seat | null {
+    return this.seat(name);
+  }
+
+  /** Chat title, saved context, recent lines, file names and this agent's session notes. */
+  private async briefWake(chatId: string | null, participant: string) {
+    if (!chatId) return { chat_id: null };
+    if (this.seat(participant)?.role === "guest") return { chat_id: chatId };
+    const chat = this.chat(chatId);
+    const brief = await this.env.CHAT.getByName(chatId).brief();
+    const session = await readSession(participant, chatId);
+    return {
+      chat_id: chatId,
+      title: chat?.title,
+      ...(chat?.context && { saved_context: chat.context }),
+      recent: brief.recent,
+      files: brief.files,
+      ...(Object.keys(session.notes).length && { session: session.notes, session_version: session.version }),
+    };
+  }
+
+  /** Rings each webhook on its own, and marks a refused ping so a later message or alarm tries again. */
+  async ringNow(webhooks: (Webhook & { participant?: string })[], chatId: string | null, event: "message" | "nudge" | "stalled" | "test"): Promise<boolean[]> {
+    const accepted: boolean[] = [];
+    for (const hook of webhooks) {
+      const wake = hook.participant ? await this.briefWake(chatId, hook.participant) : { chat_id: chatId };
+      const [ping] = await ring([hook], event, wake);
+      if (!ping?.ok && hook.participant) this.refused(hook.participant, ping?.retryAfterMs ?? 0, ping?.status ?? 0);
+      accepted.push(!!ping?.ok);
+      if (hook.participant) this.lastRing.set(hook.participant, ping?.status ?? 0);
+    }
+    return accepted;
+  }
+
+  /** Sends each due package: undelivered messages first, then an unread retry of the last package. */
+  private async flushBatches(): Promise<void> {
+    const now = Date.now();
     const due = this.sql
-      .exec<Doorbell & { chat_id: string }>(
-        `SELECT k.participant, k.chat_id, w.url, w.token FROM waking k JOIN webhooks w ON w.participant = k.participant
-         WHERE k.tries < ? AND k.at <= ?`,
-        MAX_TRIES,
-        Date.now() - RETRY_MS + 1_000,
+      .exec<{ participant: string }>(
+        `SELECT participant FROM wake_batch WHERE due_at <= ?
+           AND participant NOT IN (SELECT participant FROM wake_limit WHERE retry_at > ?)
+           AND participant IN (SELECT participant FROM wake_queue WHERE delivered = 0)`,
+        now,
+        now,
       )
       .toArray();
-    for (const d of due) {
-      this.sql.exec("UPDATE waking SET at = ?, tries = tries + 1 WHERE participant = ?", Date.now(), d.participant);
+    for (const { participant } of due) await this.sendBatch(participant, false);
+  }
+
+  private async sendBatch(participant: string, unreadRetry: boolean): Promise<void> {
+    const hook = this.webhook(participant)[0];
+    if (!hook) return;
+    const rows = this.sql
+      .exec<{ chat_id: string; message_id: number; sender: string; text: string }>(
+        unreadRetry
+          ? `SELECT chat_id, message_id, sender, text FROM wake_queue WHERE participant = ? ORDER BY at, message_id`
+          : `SELECT chat_id, message_id, sender, text FROM wake_queue WHERE participant = ? AND delivered = 0 ORDER BY at, message_id`,
+        participant,
+      )
+      .toArray();
+    if (!rows.length) return;
+    const chatId = rows.at(-1)!.chat_id;
+    const batchId = this.sql.exec<{ batch_id: string }>("SELECT batch_id FROM wake_batch WHERE participant = ?", participant).toArray()[0]?.batch_id || crypto.randomUUID();
+    // Hold the package before any await, so a second alarm cannot send it twice.
+    this.sql.exec("UPDATE wake_batch SET batch_id = ?, due_at = ? WHERE participant = ?", batchId, Date.now() + 60_000, participant);
+    const wake = await this.briefWake(chatId, participant);
+    const [ping] = await ring([hook], "message", {
+      ...wake,
+      batch_id: batchId,
+      messages: rows.map((row) => ({ id: row.message_id, chat_id: row.chat_id, sender: row.sender, text: row.text })),
+    });
+    if (!ping?.ok) {
+      this.refused(participant, ping?.retryAfterMs ?? 0, ping?.status ?? 0);
+      return;
     }
-    await Promise.all(due.map((d) => ring([d], d.chat_id, "message")));
+    for (const row of rows) {
+      this.sql.exec("UPDATE wake_queue SET delivered = 1 WHERE participant = ? AND chat_id = ? AND message_id = ?", participant, row.chat_id, row.message_id);
+    }
+    this.sql.exec("DELETE FROM wake_limit WHERE participant = ?", participant);
+    this.sql.exec("UPDATE wake_batch SET failed = 0, retry_at = 0, sent_at = ?, tries = tries + 1, due_at = ? WHERE participant = ?", Date.now(), Date.now() + RETRY_MS, participant);
+    const left = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ? AND delivered = 0", participant).one().n;
+    if (left) this.sql.exec("UPDATE wake_batch SET due_at = ? WHERE participant = ?", Date.now() + BATCH_MS, participant);
+  }
+
+  /** Rings again whoever was pinged and has not read, and whoever the last ping failed to reach. */
+  private async ringUnread(): Promise<void> {
+    const now = Date.now();
+    const due = this.sql
+      .exec<{ participant: string }>(
+        `SELECT participant FROM wake_batch
+         WHERE ((failed = 1 AND retry_at <= ?)
+            OR (failed = 0 AND sent_at > 0 AND tries < ? AND sent_at <= ?))
+           AND participant NOT IN (SELECT participant FROM wake_limit WHERE retry_at > ?)
+           AND participant IN (SELECT participant FROM wake_queue)`,
+        now,
+        MAX_TRIES,
+        now - RETRY_MS + 1_000,
+        now,
+      )
+      .toArray();
+    for (const { participant } of due) {
+      // The agent has not read, so resend every queued message, including one whose last retry was refused.
+      await this.sendBatch(participant, true);
+    }
   }
 
   /** Rings whoever read a message and has not answered it: once each, however many it owes. */
@@ -265,10 +477,11 @@ export class Directory extends DurableObject<Env> {
         MAX_NUDGES,
       )
       .toArray();
-    for (const { participant } of due) {
-      this.sql.exec(`UPDATE asks SET nudges = nudges + 1, nudged_at = ?3 WHERE ${late} AND target = ?4`, before, MAX_NUDGES, Date.now(), participant);
+    for (const d of due) {
+      if (this.rateLimited(d.participant)) continue;
+      await this.ringNow([d], d.chat_id, "nudge");
+      if (this.lastRing.get(d.participant) !== 429) this.sql.exec(`UPDATE asks SET nudges = nudges + 1, nudged_at = ?3 WHERE ${late} AND target = ?4`, before, MAX_NUDGES, Date.now(), d.participant);
     }
-    await Promise.all(due.map((d) => ring([d], d.chat_id, "nudge")));
   }
 
   /** Marks what will not be answered, and tells the agent that asked, so it is not left waiting. */
@@ -285,12 +498,29 @@ export class Directory extends DurableObject<Env> {
         MAX_NUDGES,
       )
       .toArray();
-    const askers = new Map(lost.map((l) => [l.asker, l.chat_id]));
-    await Promise.all([...askers].map(([asker, chatId]) => ring(this.webhook(asker), chatId, "stalled")));
+    for (const { target } of this.sql.exec<{ target: string }>("SELECT DISTINCT target FROM asks WHERE stalled = 1").toArray()) this.release(target);
+    await this.tellStalled();
+  }
+
+  /** Tells each asker once that a question stalled. A refused notice stays pending. */
+  private async tellStalled(): Promise<void> {
+    const pending = this.sql
+      .exec<{ asker: string; chat_id: string }>("SELECT asker, max(chat_id) AS chat_id FROM asks WHERE stalled = 1 AND told = 0 GROUP BY asker")
+      .toArray();
+    for (const { asker, chat_id } of pending) {
+      if (this.rateLimited(asker)) continue;
+      const hooks = this.webhook(asker);
+      if (!hooks.length) {
+        this.sql.exec("UPDATE asks SET told = 1 WHERE asker = ? AND stalled = 1 AND told = 0", asker);
+        continue;
+      }
+      const [ok] = await this.ringNow(hooks, chat_id, "stalled");
+      if (ok) this.sql.exec("UPDATE asks SET told = 1 WHERE asker = ? AND stalled = 1 AND told = 0", asker);
+    }
   }
 
   private webhook(name: string): Doorbell[] {
-    return this.sql.exec<Doorbell>("SELECT * FROM webhooks WHERE participant = ?", name).toArray();
+    return this.sql.exec<Doorbell>("SELECT participant, url, token FROM webhooks WHERE participant = ?", name).toArray();
   }
 
   /** Owner asks again: the count starts over. Returns the webhook to ring. */
@@ -300,12 +530,30 @@ export class Directory extends DurableObject<Env> {
     return this.webhook(name);
   }
 
-  /** The participant has now read up to these messages. */
+  /** The participant has now read up to these messages. Other chats keep their pending wakes. */
   read(name: string, chats: { id: string; last: number }[]): void {
-    if (chats.length) this.seen(name); // a message can arrive, and ring, while the read was waiting for it
     for (const { id, last } of chats) {
+      this.sql.exec("DELETE FROM wake_queue WHERE participant = ? AND chat_id = ? AND message_id <= ?", name, id, last);
       this.sql.exec("UPDATE asks SET read_at = ? WHERE chat_id = ? AND target = ? AND message_id <= ? AND read_at IS NULL", Date.now(), id, name, last);
     }
+    if (!this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ?", name).one().n) {
+      this.sql.exec("DELETE FROM wake_batch WHERE participant = ?", name);
+    }
+  }
+
+  /** After work ends or stalls, send whatever arrived while the agent was busy. */
+  release(name: string): void {
+    const busy = this.sql.exec<{ n: number }>(
+      `SELECT count(*) AS n FROM wake_queue q
+       WHERE q.participant = ? AND q.delivered = 0
+         AND NOT EXISTS (SELECT 1 FROM asks a WHERE a.chat_id = q.chat_id AND a.target = q.participant AND a.working = 1 AND a.stalled = 0)`,
+      name,
+    ).one().n === 0;
+    if (busy) return;
+    const pending = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ? AND delivered = 0", name).one().n;
+    if (!pending) return;
+    this.sql.exec("UPDATE wake_batch SET due_at = ? WHERE participant = ?", Math.max(Date.now(), this.retryAt(name)), name);
+    void this.schedule();
   }
 
   /** It says it is on it, which buys it time. */
@@ -342,6 +590,7 @@ export class Directory extends DurableObject<Env> {
       ? []
       : open.filter(({ asker }) => (!named.length && !replied) || named.includes(asker) || replied === asker || (settles && !agents.has(asker)));
     for (const a of answered) this.sql.exec("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND target = ?", chatId, a.message_id, sender);
+    if (answered.length) this.release(sender);
     if (answered.length < open.length) this.working(chatId, sender);
     const askers = answered.map((a) => a.asker);
     // An agent's update asks for nothing back, nor does its answer unless it also asks a question. Otherwise two agents would owe each other forever.
@@ -398,7 +647,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   createParticipant(name: string, kind: Kind, keyHash: string): boolean {
-    if (this.find(name)) return false;
+    if (name.toLowerCase() === RECORDER.toLowerCase() || this.find(name)) return false;
     this.sql.exec("INSERT INTO participants VALUES (?, ?, ?, ?)", name, kind, keyHash, Date.now());
     return true;
   }
@@ -423,26 +672,65 @@ export class Directory extends DurableObject<Env> {
    * A person's message wakes everyone unless it is for some; an agent's wakes only who it is for,
    * so replies cannot keep waking each other.
    */
-  private doorbells(chatId: string, sender: string, wanted: string[], everyone: boolean): Doorbell[] {
+  private doorbells(chatId: string, sender: string, wanted: string[], everyone: boolean, message: { id: number; text: string; at: number }): void {
     let due = this.sql
       .exec<Doorbell>(
         `SELECT w.participant, w.url, w.token FROM members m JOIN webhooks w ON w.participant = m.participant
-         LEFT JOIN waking p ON p.participant = w.participant
-         WHERE m.chat_id = ? AND m.participant != ? AND COALESCE(p.at, 0) < ?`,
+         WHERE m.chat_id = ? AND m.participant != ?`,
         chatId,
         sender,
-        Date.now() - REPING_MS,
       )
       .toArray();
     if (!everyone) due = due.filter((d) => wanted.includes(d.participant));
-    for (const { participant } of due) this.sql.exec("INSERT OR REPLACE INTO waking VALUES (?, ?, ?, 1)", participant, chatId, Date.now());
+    const now = Date.now();
+    for (const { participant } of due) {
+      this.sql.exec(
+        "INSERT OR IGNORE INTO wake_queue(participant, chat_id, message_id, sender, text, at, delivered) VALUES (?, ?, ?, ?, ?, ?, 0)",
+        participant,
+        chatId,
+        message.id,
+        sender,
+        message.text,
+        message.at,
+      );
+      const open = this.sql.exec<{ due_at: number; retry_at: number; failed: number; sent_at: number; first: number | null }>(
+        `SELECT b.due_at, b.retry_at, b.failed, b.sent_at, (SELECT min(at) FROM wake_queue q WHERE q.participant = b.participant AND q.delivered = 0) AS first
+         FROM wake_batch b WHERE b.participant = ?`,
+        participant,
+      ).toArray()[0];
+      const first = open?.first ?? message.at;
+      // A stop or cancel goes out at once. Other messages wait for a short silence.
+      const urgent = /\b(?:stop|cancel|halt)\b/i.test(message.text);
+      const busy = this.sql.exec<{ n: number }>(
+        `SELECT count(*) AS n FROM wake_queue q
+         WHERE q.participant = ? AND q.delivered = 0
+           AND NOT EXISTS (SELECT 1 FROM asks a WHERE a.chat_id = q.chat_id AND a.target = q.participant AND a.working = 1 AND a.stalled = 0)`,
+        participant,
+      ).one().n === 0;
+      const retryAt = this.retryAt(participant);
+      const limited = retryAt > now;
+      // A later steering message can start another package. A rate limit still holds, even after the agent reads.
+      const dueAt = limited ? retryAt : urgent ? now : busy ? now + 24 * 3_600_000 : Math.min(first + BATCH_MAX_MS, now + BATCH_MS);
+      const pending = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ? AND delivered = 0", participant).one().n;
+      const batchId = pending > 1 ? "" : crypto.randomUUID();
+      this.sql.exec(
+        `INSERT INTO wake_batch(participant, due_at, retry_at, tries, failed, sent_at, batch_id) VALUES (?, ?, ?, 0, 0, 0, ?)
+         ON CONFLICT(participant) DO UPDATE SET due_at = excluded.due_at,
+           retry_at = excluded.retry_at,
+           batch_id = CASE WHEN excluded.batch_id = '' THEN wake_batch.batch_id ELSE excluded.batch_id END`,
+        participant,
+        dueAt,
+        limited ? retryAt : 0,
+        batchId,
+      );
+    }
     if (due.length) void this.schedule();
-    return due;
   }
 
-  updateChat(chatId: string, title: string | undefined, archived: boolean | undefined): Chat | null {
+  updateChat(chatId: string, title: string | undefined, archived: boolean | undefined, context: string | undefined): Chat | null {
     if (!this.chat(chatId)) return null;
     if (title !== undefined) this.sql.exec("UPDATE chats SET title = ? WHERE id = ?", title, chatId);
+    if (context !== undefined) this.sql.exec("UPDATE chats SET context = ? WHERE id = ?", context, chatId);
     if (archived === true) this.sql.exec("INSERT OR IGNORE INTO archived VALUES (?)", chatId);
     if (archived === false) this.sql.exec("DELETE FROM archived WHERE chat_id = ?", chatId);
     return this.chat(chatId);
@@ -457,6 +745,7 @@ export class Directory extends DurableObject<Env> {
     this.sql.exec("DELETE FROM members WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM archived WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM asks WHERE chat_id = ?", chatId);
+    this.sql.exec("DELETE FROM wake_queue WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM chats WHERE id = ?", chatId);
     return true;
   }
@@ -524,7 +813,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Records the newest message and returns the webhooks to ring for it. */
-  touch(sent: Sent): Doorbell[] {
+  touch(sent: Sent): void {
     const { chatId, messageId, at, sender, guest, fromPerson, text, replied } = sent;
     this.sql.exec(
       "UPDATE chats SET last_message_id = ?1, last_message_at = ?2 WHERE id = ?3 AND ?1 > last_message_id",
@@ -536,7 +825,7 @@ export class Directory extends DurableObject<Env> {
     const named = mentioned(text, [...members, "Owner"]);
     if (replied && replied !== sender && members.includes(replied) && !named.includes(replied)) named.push(replied);
     const askers = this.track(sent, members, named);
-    if (guest) return [];
-    return this.doorbells(chatId, sender, [...named, ...askers], fromPerson && !named.length);
+    if (guest) return;
+    this.doorbells(chatId, sender, [...named, ...askers], fromPerson && !named.length, { id: messageId, text, at });
   }
 }

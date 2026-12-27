@@ -65,6 +65,17 @@ describe("api", () => {
     expect(participants.find((p) => p.name === name)).toMatchObject({ label: "Grok Bot" });
   });
 
+  it("deletes a participant, revokes the key and keeps the chat", async () => {
+    const a = await participant();
+    const chat = await open(a.key);
+    expect((await send(chat.id, a.key, "kept")).status).toBe(201);
+    expect((await call(`/api/participants/${a.name}`, ADMIN, { method: "DELETE" })).status).toBe(200);
+    expect((await call("/api/chats", a.key)).status).toBe(401);
+    const { participants } = await (await call("/api/participants", ADMIN)).json<{ participants: { name: string }[] }>();
+    expect(participants.map((p) => p.name)).not.toContain(a.name);
+    expect((await read(chat.id, ADMIN)).messages).toMatchObject([{ sender: a.name, text: "kept" }]);
+  });
+
   it("replaces a key", async () => {
     const a = await participant();
     const response = await call(`/api/participants/${a.name}/key`, ADMIN, { method: "POST" });
@@ -81,7 +92,7 @@ describe("api", () => {
     const page = await read(chat.id, a.key, "?after=1&limit=2");
     expect(page.messages.map((m) => m.text)).toEqual(["2", "3"]);
     expect(page.last_id).toBe(3);
-    expect(await read(chat.id, a.key, "?after=4")).toEqual({ messages: [], last_id: 4 });
+    expect(await read(chat.id, a.key, "?after=4")).toMatchObject({ messages: [], last_id: 4, title: "t" });
   });
 
   it("holds a read until a message arrives or the wait ends", async () => {

@@ -23,9 +23,18 @@ describe("invited sessions", () => {
     const opened = await call("/api/chats", a.key, { method: "POST", json: { title: "x", participants: [s.name] } });
     expect(await code(opened)).toBe("unknown_participant");
 
-    expect((await call(`/api/participants/${a.name}`, ADMIN, { method: "DELETE" })).status).toBe(404);
     expect((await call(`/api/participants/${s.name}`, ADMIN, { method: "DELETE" })).status).toBe(200);
     expect((await send(chat.id, s.key, "again")).status).toBe(401);
+  });
+
+  it("does not show a guest the saved chat context", async () => {
+    const chat = await open(ADMIN);
+    expect((await call(`/api/chats/${chat.id}`, ADMIN, { method: "PATCH", json: { context: "Private drive link" } })).status).toBe(200);
+    const g = await seat(chat.id, "guest");
+    const page = await (await call(`/api/chats/${chat.id}/messages`, g.key)).json<{ saved_context?: string }>();
+    expect(page.saved_context).toBeUndefined();
+    expect((await call("/api/chats", g.key)).status).toBe(403);
+    expect((await call("/api/inbox", g.key)).status).toBe(403);
   });
 
   it("show a guest only Owner's messages, its own, and ones that name it", async () => {
@@ -83,6 +92,9 @@ describe("managing chats", () => {
 describe("transcripts", () => {
   it("are written by the recorder key and read by Owner and agents", async () => {
     const { key } = await (await call("/api/recorder", ADMIN, { method: "POST" })).json<{ key: string }>();
+    const { participants } = await (await call("/api/participants", ADMIN)).json<{ participants: { name: string }[] }>();
+    expect(participants.map((p) => p.name)).not.toContain("Recorder");
+    expect((await call("/api/participants", ADMIN, { method: "POST", json: { name: "Recorder", kind: "agent" } })).status).toBe(409);
     const post = (json: object) => call("/api/transcript", key, { method: "POST", json });
     await post({ session_id: "c1", hook_event_name: "UserPromptSubmit", prompt: `use adm_${"a".repeat(64)}`, cwd: "/x/my-app" });
     await post({ session_id: "c1", hook_event_name: "Stop", last_assistant_message: "Done." });

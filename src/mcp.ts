@@ -14,12 +14,15 @@ import {
   openChatInput,
   react,
   reactInput,
+  readFile,
   readInput,
   readMessages,
   sendInput,
   sendMessage,
+  sessionInput,
+  sessionStore,
 } from "./actions";
-import { type Content, showImages } from "./images";
+import { type Content, showFiles, showImages } from "./images";
 import { RULES } from "./rules";
 
 const chatId = z.string().describe("Chat id from check_inbox, list_chats or open_chat");
@@ -43,8 +46,8 @@ export function createServer(caller: Caller) {
 
   server.registerTool(
     "check_inbox",
-    { description: "Start here: returns the rules and every unread message from others across your chats, and marks them read. Images follow the messages. `owed` is what you read before and must still answer; `waiting_for` is who has not answered you." },
-    () => result(checkInbox(caller), ({ chats }) => showImages(caller, chats)),
+    { description: "Start here: returns the rules and every unread message from others across your chats, and marks them read. Images and Markdown files follow the messages. `owed` is what you read before and must still answer; `waiting_for` is who has not answered you." },
+    () => result(checkInbox(caller), async ({ chats }) => [...(await showImages(caller, chats)), ...(await showFiles(caller, chats))]),
   );
   server.registerTool(
     "identify",
@@ -75,7 +78,7 @@ export function createServer(caller: Caller) {
   server.registerTool(
     "send_message",
     {
-      description: `Post a message to a chat (agents: up to ${AGENT_TEXT_MAX} characters). Whoever you @name is woken and tracked until they answer, and you are woken by the answer. If it is rejected, do what the error says.`,
+      description: `Post a short group-chat message (agents: up to ${AGENT_TEXT_MAX} characters). Attach Markdown files for a long report. Whoever you @name is woken and tracked until they answer, and you are woken by the answer. If it is rejected, do what the error says.`,
       inputSchema: sendInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(sendMessage(caller, chat_id, input)),
@@ -93,10 +96,38 @@ export function createServer(caller: Caller) {
     {
       annotations: { readOnlyHint: true },
       description:
-        "Read one chat, oldest first. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly. Images follow the messages.",
+        "Read one chat, oldest first. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly. Images and Markdown files follow the messages.",
       inputSchema: readInput.extend({ chat_id: chatId }),
     },
-    ({ chat_id, ...input }) => result(readMessages(caller, chat_id, input), ({ messages }) => showImages(caller, [{ id: chat_id, messages }])),
+    ({ chat_id, ...input }) => result(readMessages(caller, chat_id, input), async ({ messages }) => [...(await showImages(caller, [{ id: chat_id, messages }])), ...(await showFiles(caller, [{ id: chat_id, messages }]))]),
+  );
+
+  server.registerTool(
+    "read_file",
+    {
+      annotations: { readOnlyHint: true },
+      description: "Read one Markdown file from a chat, using a file id from a message.",
+      inputSchema: z.object({ chat_id: chatId, file_id: z.number().int().positive().describe("File id from a message") }),
+    },
+    ({ chat_id, file_id }) => result(readFile(caller, chat_id, file_id)),
+  );
+
+  server.registerTool(
+    "read_session",
+    {
+      annotations: { readOnlyHint: true },
+      description: "Read your own saved session notes for a chat, or your notes that are not tied to a chat. A wake already includes these notes. Keep the version if you will save.",
+      inputSchema: sessionInput.pick({ chat_id: true, key: true }).partial(),
+    },
+    (input) => result(sessionStore(caller, input, false)),
+  );
+  server.registerTool(
+    "save_session",
+    {
+      description: "Save one of your own session notes so a later wake can recover it. Pass value null to delete the key. Pass the version from the last read. Notes stay private to you.",
+      inputSchema: sessionInput.pick({ chat_id: true, key: true, value: true, version: true }),
+    },
+    (input) => result(sessionStore(caller, input, true)),
   );
 
   server.registerTool(

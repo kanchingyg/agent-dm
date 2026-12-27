@@ -27,7 +27,7 @@ describe("mcp", () => {
     const a = await participant();
     for (const [path, key] of [["/mcp", a.key], [`/mcp/${a.key}`, undefined]] as const) {
       const { tools } = await rpc(path, key, "tools/list");
-      expect(tools!.map((t) => t.name).sort()).toEqual(["check_inbox", "identify", "list_chats", "list_participants", "list_transcripts", "open_chat", "react", "read_messages", "read_transcript", "send_message"]);
+      expect(tools!.map((t) => t.name).sort()).toEqual(["check_inbox", "identify", "list_chats", "list_participants", "list_transcripts", "open_chat", "react", "read_file", "read_messages", "read_session", "read_transcript", "save_session", "send_message"]);
     }
     const init = await rpc("/mcp", a.key, "initialize", {
       protocolVersion: "2025-06-18",
@@ -49,8 +49,9 @@ describe("mcp", () => {
       open_chat: { required: ["title"], optional: ["participants"] },
       read_messages: { required: ["chat_id"], optional: ["after", "limit", "wait"] },
       read_transcript: { required: ["session"] },
-      send_message: { required: ["chat_id", "text"] },
+      send_message: { required: ["chat_id", "text"], optional: ["files"] },
       react: { required: ["chat_id", "message_id", "emoji"] },
+      read_file: { required: ["chat_id", "file_id"] },
     };
     const a = await participant();
     const { tools } = await rpc("/mcp", a.key, "tools/list");

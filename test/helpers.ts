@@ -1,4 +1,5 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { expect } from "vitest";
 
 export const ADMIN = "test-admin-key";
@@ -33,3 +34,16 @@ export const read = async (id: string, key: string, query = "") =>
   (await call(`/api/chats/${id}/messages${query}`, key)).json<Read>();
 export const chats = async (key: string) => (await (await call("/api/chats", key)).json<{ chats: Chat[] }>()).chats;
 export const code = async (response: Response) => (await response.json<Failure>()).error.code;
+
+/** Sends every wake package whose short batch window is still open. */
+export async function flushWakes() {
+  const directory = env.DIRECTORY.getByName("directory");
+  await runInDurableObject(directory, async (instance, state) => {
+    state.storage.sql.exec(
+      "UPDATE wake_batch SET due_at = 0 WHERE due_at <= ? AND participant NOT IN (SELECT participant FROM wake_limit WHERE retry_at > ?)",
+      Date.now() + 10_000,
+      Date.now(),
+    );
+    await (instance as { alarm(): Promise<void> }).alarm();
+  });
+}

@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mentioned } from "../src/mentions";
-import { ADMIN, call, open, participant, read, send } from "./helpers";
+import { ADMIN, call, flushWakes, open, participant, read, send } from "./helpers";
 
 type Ask = { message_id: number; asker: string; target: string; state: string };
 type Person = { name: string; key: string };
@@ -59,11 +59,13 @@ describe("asks", () => {
     expect(rings(a)).toEqual([]);
     await send(chat.id, b.key, "ANSWER: yes");
     expect(await states(chat.id)).toEqual([]);
-    await vi.waitFor(() => expect(rings(a)).toEqual(["message"]));
+    await flushWakes();
+    expect(rings(a)).toEqual(["message"]);
   });
 
   it("nudge an agent that read and went quiet, show it what it owes, then tell who asked", async () => {
     await send(chat.id, a.key, `QUESTION: @${b.name} ready?`);
+    await flushWakes();
     await inbox(b.key);
     spy.mockClear();
     await later(6, b);

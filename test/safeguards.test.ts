@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { ADMIN, call, code, type Failure, open, participant, read, type Read, send } from "./helpers";
+import { redactWakeBody, retryAfterMs } from "../src/doorbell";
+import { ADMIN, call, code, type Failure, flushWakes, open, participant, read, type Read, send } from "./helpers";
 
 type Inbox = { rules: string; chats: { id: string; messages: Read["messages"]; more: boolean }[] };
 const inbox = async (key: string) => (await call("/api/inbox", key)).json<Inbox>();
@@ -85,7 +86,7 @@ describe("safeguards", () => {
     expect((await send(chat.id, a.key, "ok")).status).toBe(201);
   });
 
-  it("pings the other members once until they read, with no message text", async () => {
+  it("pings the other members once until they read, with chat context and no secret fields", async () => {
     const { a, b, chat } = await pair();
     const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
     const hook = { url: "https://hooks.example.com/wake", token: "secret" };
@@ -96,20 +97,26 @@ describe("safeguards", () => {
     spy.mockClear();
     await send(chat.id, a.key, "no name, wakes nobody");
     await send(chat.id, a.key, `@${b.name} private words`);
-    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(1);
     const [url, init] = spy.mock.calls[0]!;
     expect([url, init!.redirect]).toEqual([hook.url, "manual"]);
     const ping = JSON.parse(init!.body as string);
-    expect(ping).toMatchObject({ event: "message", chat_id: chat.id, context: ping.text });
-    expect(init!.body).not.toContain("private words");
+    expect(ping).toMatchObject({ event: "message", chat_id: chat.id, context: ping.text, title: "t" });
+    expect(ping.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} private words`]);
+    expect(ping.recent.some((line: { text: string }) => line.text.includes("private words"))).toBe(true);
+    expect(ping.read_first).toContain("read_messages");
+    expect(JSON.stringify(ping)).not.toContain("secret");
 
     const { participants } = await (await call("/api/participants", ADMIN)).json<{ participants: object[] }>();
     expect(participants).toContainEqual(expect.objectContaining({ name: b.name, pinged: true }));
-    await send(chat.id, ADMIN, "second"); // b has not read yet, a has nothing pending
-    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+    await send(chat.id, ADMIN, "second"); // a later Owner message starts another package, including for b who has not read
+    await flushWakes();
+    expect(spy.mock.calls.filter(([url]) => String(url).includes("wake"))).toHaveLength(3);
     await inbox(b.key);
     await send(chat.id, ADMIN, "third");
-    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(3));
+    await flushWakes();
+    expect(spy.mock.calls.filter(([url]) => String(url).includes("wake"))).toHaveLength(5);
     spy.mockRestore();
   });
 
@@ -119,11 +126,17 @@ describe("safeguards", () => {
     await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: "https://hooks.example.com/wake", token: "secret" } });
     spy.mockClear();
     await send(chat.id, a.key, `@${b.name} one`);
-    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
-    await vi.waitFor(async () => {
-      await send(chat.id, ADMIN, "again");
-      expect(spy.mock.calls.length).toBeGreaterThan(1);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(1);
+    await send(chat.id, ADMIN, "again");
+    await runInDurableObject(env.DIRECTORY.getByName("directory"), async (instance, state) => {
+      state.storage.sql.exec("DELETE FROM wake_limit WHERE participant = ?", b.name);
+      state.storage.sql.exec("UPDATE wake_batch SET due_at = 0, retry_at = 0 WHERE participant = ?", b.name);
+      await (instance as { alarm(): Promise<void> }).alarm();
     });
+    expect(spy.mock.calls.length).toBeGreaterThan(1);
+    const retry = JSON.parse(spy.mock.calls.at(-1)![1]!.body as string);
+    expect(retry.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} one`, "again"]);
     spy.mockRestore();
   });
 
@@ -222,14 +235,38 @@ describe("safeguards", () => {
     spy.mockClear();
     await send(chat.id, a.key, `@${b.name} hello`);
     const directory = env.DIRECTORY.getByName("directory");
+    await flushWakes();
+    expect(spy.mock.calls.filter(([url]) => String(url).includes(b.name))).toHaveLength(1);
     for (let i = 0; i < 4; i++) {
       await runInDurableObject(directory, async (instance, state) => {
-        state.storage.sql.exec("UPDATE waking SET at = 1 WHERE participant = ?", b.name);
+        state.storage.sql.exec("UPDATE wake_batch SET sent_at = 1 WHERE participant = ?", b.name);
         await (instance as { alarm(): Promise<void> }).alarm();
       });
     }
     expect(spy.mock.calls.filter(([url]) => String(url).includes(b.name))).toHaveLength(3); // others left unread ring too
     await read(chat.id, b.key);
+    spy.mockRestore();
+  });
+
+  it("resends an unread wake with steering that arrived after the first package", async () => {
+    const { b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "t" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} first`);
+    await flushWakes();
+    await send(chat.id, ADMIN, `@${b.name} also check the table`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(2);
+    const steer = JSON.parse(spy.mock.calls[1]![1]!.body as string);
+    expect(steer.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} also check the table`]);
+    await runInDurableObject(env.DIRECTORY.getByName("directory"), async (instance, state) => {
+      state.storage.sql.exec("UPDATE wake_batch SET sent_at = 1 WHERE participant = ?", b.name);
+      await (instance as { alarm(): Promise<void> }).alarm();
+    });
+    expect(spy).toHaveBeenCalledTimes(3);
+    const retry = JSON.parse(spy.mock.calls[2]![1]!.body as string);
+    expect(retry.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} first`, `@${b.name} also check the table`]);
     spy.mockRestore();
   });
 
@@ -241,6 +278,218 @@ describe("safeguards", () => {
     await read(chat.id, b.key);
     expect((await seen(ADMIN))?.[b.name]).toBeGreaterThan(0);
     expect(await seen(a.key)).toBeUndefined();
+  });
+
+  it("does not treat a refused retry as a delivered ping", async () => {
+    const { b, chat } = await pair();
+    let status = 200;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("no", { status, headers: status === 429 ? { "Retry-After": "120" } : {} }));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, "first");
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(1);
+    await read(chat.id, b.key);
+
+    status = 429;
+    await send(chat.id, ADMIN, `@${b.name} message 114`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(2);
+    const directory = env.DIRECTORY.getByName("directory");
+    const alarm = () => runInDurableObject(directory, (instance) => (instance as { alarm(): Promise<void> }).alarm());
+    const tries = () => runInDurableObject(directory, (_instance, state) => state.storage.sql.exec<{ tries: number; retry_at: number }>("SELECT tries, retry_at FROM wake_batch WHERE participant = ?", b.name).one());
+    expect((await tries()).tries).toBe(0);
+    expect((await tries()).retry_at).toBeGreaterThan(Date.now() + 60_000);
+    await alarm();
+    expect(spy).toHaveBeenCalledTimes(2);
+    const { participants } = await (await call("/api/participants", ADMIN)).json<{ participants: { name: string; wake_failed?: boolean; pinged?: boolean; wake_retry_at?: string }[] }>();
+    expect(participants).toContainEqual(expect.objectContaining({ name: b.name, pinged: true, wake_failed: true }));
+    expect(participants.find((person) => person.name === b.name)?.wake_retry_at).toBeTruthy();
+
+    await send(chat.id, ADMIN, `@${b.name} message 115`);
+    await flushWakes();
+    await alarm();
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    status = 200;
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM wake_limit WHERE participant = ?", b.name);
+      state.storage.sql.exec("UPDATE wake_batch SET due_at = 0, retry_at = 0 WHERE participant = ?", b.name);
+    });
+    await alarm();
+    expect(spy.mock.calls.length).toBeGreaterThan(2);
+    const retry = JSON.parse(spy.mock.calls.at(-1)![1]!.body as string);
+    expect(retry.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} message 114`, `@${b.name} message 115`]);
+    spy.mockRestore();
+  });
+
+  it("keeps Retry-After after the agent reads, so a later message or nudge does not fire early", async () => {
+    const { b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("no", { status: 429, headers: { "Retry-After": "120" } }));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} limited`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(1);
+    await read(chat.id, b.key);
+    await send(chat.id, ADMIN, `@${b.name} after read`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect((await call(`/api/chats/${chat.id}/nudge`, ADMIN, { method: "POST", json: { name: b.name } })).status).toBe(200);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect((await (await call("/api/participants", ADMIN)).json<{ participants: { name: string; wake_retry_at?: string }[] }>()).participants.find((person) => person.name === b.name)?.wake_retry_at).toBeTruthy();
+    spy.mockRestore();
+  });
+
+  it("retries an unread package after that retry itself was refused", async () => {
+    const { b, chat } = await pair();
+    let status = 200;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("no", { status, headers: status === 429 ? { "Retry-After": "30" } : {} }));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} hello`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(1);
+    status = 429;
+    const directory = env.DIRECTORY.getByName("directory");
+    await runInDurableObject(directory, async (instance, state) => {
+      state.storage.sql.exec("UPDATE wake_batch SET sent_at = 1 WHERE participant = ?", b.name);
+      await (instance as { alarm(): Promise<void> }).alarm();
+    });
+    expect(spy).toHaveBeenCalledTimes(2);
+    status = 200;
+    await runInDurableObject(directory, async (instance, state) => {
+      state.storage.sql.exec("DELETE FROM wake_limit WHERE participant = ?", b.name);
+      state.storage.sql.exec("UPDATE wake_batch SET due_at = 0, retry_at = 0 WHERE participant = ?", b.name);
+      await (instance as { alarm(): Promise<void> }).alarm();
+    });
+    expect(spy.mock.calls.length).toBeGreaterThan(2);
+    const retry = JSON.parse(spy.mock.calls.at(-1)![1]!.body as string);
+    expect(retry.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} hello`]);
+    spy.mockRestore();
+  });
+
+  it("reads Retry-After as seconds", () => {
+    expect(retryAfterMs("120")).toBe(120_000);
+    expect(retryAfterMs(null)).toBe(0);
+  });
+
+  it("redacts secrets from a refused webhook body", () => {
+    expect(redactWakeBody("Bearer abc.def quota Bearer tok_secret")).toContain("Bearer [redacted]");
+    expect(redactWakeBody("Bearer abc.def")).not.toContain("abc.def");
+  });
+
+  it("keeps each agent's session notes apart and returns them on the next inbox", async () => {
+    const { a, b, chat } = await pair();
+    expect((await call("/api/session", a.key, { method: "PUT", json: { chat_id: chat.id, key: "step", value: "draft the table" } })).status).toBe(200);
+    expect(await (await call(`/api/session?chat_id=${chat.id}&key=step`, a.key)).json()).toMatchObject({ session: { step: "draft the table" }, version: 1 });
+    expect(await (await call(`/api/session?chat_id=${chat.id}&key=step`, b.key)).json()).toMatchObject({ session: {}, version: 0 });
+    expect((await call("/api/session", a.key, { method: "PUT", json: { chat_id: chat.id, key: "step", value: "stale", version: 0 } })).status).toBe(409);
+    expect((await call("/api/session", b.key, { method: "PUT", json: { chat_id: chat.id, key: "step", value: "no", participant: a.name } })).status).toBe(403);
+    await send(chat.id, ADMIN, `@${a.name} continue`);
+    const inbox = await (await call("/api/inbox", a.key)).json<{ chats: { session?: Record<string, string>; read_first?: string }[] }>();
+    expect(inbox.chats[0]?.session).toEqual({ step: "draft the table" });
+    expect(inbox.chats[0]?.read_first).toContain("read_messages");
+    expect((await call("/api/session", a.key, { method: "PUT", json: { key: "step", value: "keep until deleted" } })).status).toBe(200);
+    expect((await call(`/api/participants/${a.name}`, ADMIN, { method: "DELETE" })).status).toBe(200);
+    const again = await call("/api/participants", ADMIN, { method: "POST", json: { name: a.name, kind: "agent" } });
+    const { key } = await again.json<{ key: string }>();
+    expect(await (await call("/api/session?key=step", key)).json()).toMatchObject({ session: {} });
+  });
+
+  it("lets Owner save chat context that a wake includes", async () => {
+    const { b, chat } = await pair();
+    expect((await call(`/api/chats/${chat.id}`, ADMIN, { method: "PATCH", json: { context: "Ship the reader. https://drive.example/doc" } })).status).toBe(200);
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: "https://hooks.example.com/wake", token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} go`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalled();
+    const ping = JSON.parse((spy.mock.calls[0]![1] as RequestInit).body as string);
+    expect(ping.saved_context).toBe("Ship the reader. https://drive.example/doc");
+    expect(ping.messages).toMatchObject([{ text: `@${b.name} go` }]);
+    spy.mockRestore();
+  });
+
+  it("packs rapid messages into one ordered wake and still sends a later steering message", async () => {
+    const { b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} first`);
+    await send(chat.id, ADMIN, `@${b.name} second`);
+    await send(chat.id, ADMIN, `@${b.name} third`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(1);
+    const packed = JSON.parse(spy.mock.calls[0]![1]!.body as string);
+    expect(packed.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} first`, `@${b.name} second`, `@${b.name} third`]);
+
+    await send(chat.id, ADMIN, `@${b.name} stop and do this instead`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(2);
+    const steer = JSON.parse(spy.mock.calls[1]![1]!.body as string);
+    expect(steer.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} stop and do this instead`]);
+    expect(steer.batch_id).toBeTruthy();
+    expect(steer.batch_id).not.toBe(packed.batch_id);
+    spy.mockRestore();
+  });
+
+  it("sends a stop command without waiting for the batch window", async () => {
+    const { b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} stop`);
+    await runInDurableObject(env.DIRECTORY.getByName("directory"), (instance) => (instance as { alarm(): Promise<void> }).alarm());
+    expect(spy).toHaveBeenCalledTimes(1);
+    const ping = JSON.parse(spy.mock.calls[0]![1]!.body as string);
+    expect(ping.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} stop`]);
+    spy.mockRestore();
+  });
+
+  it("holds a steering message while the agent is working, then wakes once the work ends", async () => {
+    const { b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} start`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(1);
+    await call("/api/inbox", b.key);
+    await send(chat.id, b.key, "FYI: on it");
+    await send(chat.id, ADMIN, `@${b.name} also check the table`);
+    await runInDurableObject(env.DIRECTORY.getByName("directory"), (instance) => (instance as { alarm(): Promise<void> }).alarm());
+    expect(spy).toHaveBeenCalledTimes(1);
+    const later = await read(chat.id, b.key);
+    expect(later.messages.map((message) => message.text)).toContain(`@${b.name} also check the table`);
+    await send(chat.id, b.key, "ANSWER: checked");
+    await send(chat.id, ADMIN, `@${b.name} one more thing`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(2);
+    spy.mockRestore();
+  });
+
+  it("keeps a message that arrives while a failed package is waiting to retry", async () => {
+    const { b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("no", { status: 429, headers: { "Retry-After": "30" } }));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} message 114`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(1);
+    await send(chat.id, ADMIN, `@${b.name} message 115`);
+    await flushWakes();
+    expect(spy).toHaveBeenCalledTimes(1);
+    const directory = env.DIRECTORY.getByName("directory");
+    await runInDurableObject(directory, async (instance, state) => {
+      state.storage.sql.exec("DELETE FROM wake_limit WHERE participant = ?", b.name);
+      state.storage.sql.exec("UPDATE wake_batch SET due_at = 0, retry_at = 0 WHERE participant = ?", b.name);
+      await (instance as { alarm(): Promise<void> }).alarm();
+    });
+    const retry = JSON.parse(spy.mock.calls.at(-1)![1]!.body as string);
+    expect(retry.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} message 114`, `@${b.name} message 115`]);
+    spy.mockRestore();
   });
 
   it("caps the chats an agent opens per hour, not a human", async () => {

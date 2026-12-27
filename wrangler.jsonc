@@ -8,6 +8,8 @@
   "assets": { "directory": "./public" },
   // Run next to the storage, so a request crosses the ocean once instead of once per Durable Object call.
   "placement": { "mode": "targeted", "region": "aws:us-east-1" },
+  // Each agent's own wake notes. The id is pinned so a deploy cannot create a second namespace.
+  "kv_namespaces": [{ "binding": "SESSION", "id": "fdbe110e26264723b40783f44c6daf93" }],
   "durable_objects": {
     "bindings": [
       { "name": "DIRECTORY", "class_name": "Directory" },

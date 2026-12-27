@@ -6,7 +6,7 @@ export type SenderKind = Kind | "guest";
 
 /** Who reacted with each emoji. */
 export type Reactions = Record<string, string[]>;
-/** `images` holds ids. Optional fields are left out when empty. */
+/** `images` and `files` hold ids. Optional fields are left out when empty. */
 export type Message = {
   id: number;
   sender: string;
@@ -15,8 +15,10 @@ export type Message = {
   created_at: string;
   reply_to?: number;
   images?: number[];
+  files?: { id: number; name: string }[];
   reactions?: Reactions;
 };
+export type Note = { name: string; text: string };
 type MessageRow = Pick<Message, "id" | "sender" | "sender_kind" | "text"> & { created_at: number; reply_to: number | null };
 /** What changes after a message is sent: the newest one each participant has read, and reactions by message. */
 export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions> };
@@ -53,7 +55,10 @@ export class Chat extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS cursors(participant TEXT PRIMARY KEY COLLATE NOCASE, last_read INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS images(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, data BLOB NOT NULL);
       CREATE INDEX IF NOT EXISTS images_by_message ON images(message_id);
+      CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS files_by_message ON files(message_id);
       CREATE TABLE IF NOT EXISTS reactions(message_id INTEGER NOT NULL, who TEXT NOT NULL COLLATE NOCASE, emoji TEXT NOT NULL, PRIMARY KEY(message_id, who)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
     `);
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(messages)").toArray();
     if (!columns.some((c) => c.name === "reply_to")) this.sql.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
@@ -65,13 +70,13 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** No await anywhere in here, so the checks and the insert cannot interleave with another send. */
-  send(sender: string, kind: SenderKind, text: string, images: ArrayBuffer[] = [], replyTo: number | null = null): SendResult {
+  send(sender: string, kind: SenderKind, text: string, images: ArrayBuffer[] = [], replyTo: number | null = null, files: Note[] = []): SendResult {
     const replied = replyTo === null ? null : this.sender(replyTo);
     if (replyTo !== null && replied === null) return { error: "no_such_message" };
     if (kind !== "human") {
       // An agent retrying the chat's newest message gets it back instead of posting twice.
       const newest = this.sql.exec<MessageRow>("SELECT * FROM messages ORDER BY id DESC LIMIT 1").toArray()[0];
-      if (newest?.sender === sender && newest.text === text) return { message: toMessage(newest), replied };
+      if (newest?.sender === sender && newest.text === text && this.sameFiles(newest.id, files)) return { message: this.complete([newest])[0]!, replied };
 
       const { messages } = this.unread(sender, kind === "guest");
       if (messages.length) return { error: "unread_messages", messages };
@@ -94,6 +99,7 @@ export class Chat extends DurableObject<Env> {
       )
       .one();
     for (const data of images) this.sql.exec("INSERT INTO images(message_id, data) VALUES (?, ?)", row.id, data);
+    for (const file of files) this.sql.exec("INSERT INTO files(message_id, name, data) VALUES (?, ?, ?)", row.id, file.name, file.text);
     this.markRead(sender, row.id);
     for (const wake of this.waiters) wake();
     return { message: this.complete([row])[0]!, replied };
@@ -163,6 +169,20 @@ export class Chat extends DurableObject<Env> {
     return this.complete(rows.toArray());
   }
 
+  /** Last lines and Markdown file names, without marking anything read. */
+  brief(limit = 8, guest: string | null = null): { recent: { id: number; sender: string; text: string }[]; files: { id: number; name: string }[] } {
+    const recent = this.page(undefined, limit, guest).map(({ id, sender, text }) => ({ id, sender, text: text.slice(0, 400) }));
+    const files = guest
+      ? this.sql
+          .exec<{ id: number; name: string }>(
+            `SELECT f.id, f.name FROM files f JOIN messages m ON m.id = f.message_id WHERE ${GUEST_SEES} ORDER BY f.id DESC LIMIT 12`,
+            guest,
+          )
+          .toArray()
+      : this.sql.exec<{ id: number; name: string }>("SELECT id, name FROM files ORDER BY id DESC LIMIT 12").toArray();
+    return { recent, files };
+  }
+
   private sender(id: number): string | null {
     return this.sql.exec<{ sender: string }>("SELECT sender FROM messages WHERE id = ?", id).toArray()[0]?.sender ?? null;
   }
@@ -211,6 +231,15 @@ export class Chat extends DurableObject<Env> {
       const message = byId.get(message_id);
       if (message) (message.images ??= []).push(id);
     }
+    const files = this.sql.exec<{ id: number; message_id: number; name: string }>(
+      "SELECT id, message_id, name FROM files WHERE message_id BETWEEN ? AND ? ORDER BY id",
+      first,
+      last,
+    );
+    for (const { id, message_id, name } of files) {
+      const message = byId.get(message_id);
+      if (message) (message.files ??= []).push({ id, name });
+    }
     if (guest) return messages;
     const reactions = this.reactions(first, last);
     for (const m of messages) if (reactions[m.id]) m.reactions = reactions[m.id];
@@ -224,5 +253,40 @@ export class Chat extends DurableObject<Env> {
     if (guest === null) return row.data;
     const seen = this.sql.exec(`SELECT 1 FROM messages WHERE ${GUEST_SEES} AND id = ?2`, guest, row.message_id).toArray();
     return seen.length ? row.data : null;
+  }
+
+  /** One Markdown file. `guest` gets it only from a message that guest may see. */
+  file(id: number, guest: string | null): { name: string; text: string } | null {
+    const row = this.sql.exec<{ message_id: number; name: string; data: string }>("SELECT message_id, name, data FROM files WHERE id = ?", id).toArray()[0];
+    if (!row) return null;
+    if (guest !== null) {
+      const seen = this.sql.exec(`SELECT 1 FROM messages WHERE ${GUEST_SEES} AND id = ?2`, guest, row.message_id).toArray();
+      if (!seen.length) return null;
+    }
+    return { name: row.name, text: row.data };
+  }
+
+  /** This participant's notes for the chat. The Durable Object is the current copy. */
+  notes(name: string): { version: number; notes: Record<string, string> } | null {
+    const row = this.sql.exec<{ version: number; data: string }>("SELECT version, data FROM notes WHERE participant = ?", name).toArray()[0];
+    return row ? { version: row.version, notes: JSON.parse(row.data) as Record<string, string> } : null;
+  }
+
+  saveNotes(name: string, notes: Record<string, string>, version?: number): { version: number } | { conflict: true; version: number } {
+    const current = this.notes(name);
+    if (version !== undefined && (current?.version ?? 0) !== version) return { conflict: true, version: current?.version ?? 0 };
+    const next = (current?.version ?? 0) + 1;
+    this.sql.exec("INSERT OR REPLACE INTO notes VALUES (?, ?, ?)", name, next, JSON.stringify(notes));
+    return { version: next };
+  }
+
+  dropNotes(name: string): void {
+    const version = (this.notes(name)?.version ?? 0) + 1;
+    this.sql.exec("INSERT OR REPLACE INTO notes VALUES (?, ?, ?)", name, version, "{}");
+  }
+
+  private sameFiles(messageId: number, files: Note[]): boolean {
+    const stored = this.sql.exec<{ name: string; data: string }>("SELECT name, data FROM files WHERE message_id = ? ORDER BY id", messageId).toArray();
+    return stored.length === files.length && stored.every((file, i) => file.name === files[i]!.name && file.data === files[i]!.text);
   }
 }

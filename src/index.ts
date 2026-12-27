@@ -21,15 +21,18 @@ import {
   openChatInput,
   react,
   reactInput,
+  readFile,
   readImage,
   readInput,
   readMessages,
+  sessionInput,
+  sessionStore,
   sendInput,
   sendMessage,
   unknownParticipants,
 } from "./actions";
-import { ring } from "./doorbell";
 import { isForm, readForm } from "./images";
+import { dropSession } from "./session";
 import { createServer } from "./mcp";
 import { hookInput, record } from "./transcripts";
 import { transcribe } from "./transcribe";
@@ -116,7 +119,7 @@ function seatGate(request: Request, url: URL, caller: Caller) {
   const allowed =
     seat.role === "recorder"
       ? route === "POST /api/transcript"
-      : route === `GET ${chat}/messages` || route === `POST ${chat}/messages` || route.startsWith(`GET ${chat}/images/`);
+      : route === `GET ${chat}/messages` || route === `POST ${chat}/messages` || route.startsWith(`GET ${chat}/images/`) || route.startsWith(`GET ${chat}/files/`) || ((request.method === "GET" || request.method === "PUT") && url.pathname === "/api/session");
   if (!allowed) throw seatOnly();
 }
 
@@ -155,7 +158,10 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
   const seat = /^\/api\/participants\/([^/]+)$/.exec(url.pathname);
   if (seat && request.method === "DELETE") {
     ownerOnly(caller);
-    if (!(await directory().removeSeat(decode(seat[1]!)))) throw notFound();
+    const name = decode(seat[1]!);
+    const chats = (await directory().listChats(name)).map((chat) => chat.id);
+    if (!(await directory().removeParticipant(name))) throw notFound();
+    await dropSession(name, chats);
     return json({ ok: true });
   }
 
@@ -195,6 +201,10 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     }
   }
   if (route === "GET /api/inbox") return json(await checkInbox(caller));
+  if (url.pathname === "/api/session" && (request.method === "GET" || request.method === "PUT")) {
+    const input = request.method === "GET" ? parse(sessionInput, Object.fromEntries(url.searchParams)) : await body(request, sessionInput);
+    return json(await sessionStore(caller, input, request.method === "PUT"));
+  }
   if (route === "GET /api/chats") return json(await listChats(caller));
   if (route === "POST /api/chats") return json(await openChat(caller, await body(request, openChatInput)), 201);
 
@@ -210,6 +220,19 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     // An image never changes, so the browser keeps it for a day.
     return new Response(data, {
       headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400, immutable", "X-Content-Type-Options": "nosniff", Vary: "Authorization" },
+    });
+  }
+  const note = /^\/api\/chats\/([^/]+)\/files\/(\d{1,15})$/.exec(url.pathname);
+  if (note && request.method === "GET") {
+    const file = await readFile(caller, decode(note[1]!), Number(note[2]));
+    return new Response(file.text, {
+      headers: {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Disposition": `inline; filename="${file.name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+        "Cache-Control": "private, max-age=86400, immutable",
+        "X-Content-Type-Options": "nosniff",
+        Vary: "Authorization",
+      },
     });
   }
   const reaction = /^\/api\/chats\/([^/]+)\/messages\/(\d{1,15})\/reaction$/.exec(url.pathname);
@@ -231,8 +254,8 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     if (chat[2] === "messages" && request.method === "POST") {
       if (!isForm(request)) return json(await sendMessage(caller, chatId, await body(request, sendInput)), 201);
       ownerOnly(caller);
-      const { images, ...caption } = await readForm(request);
-      return json(await sendMessage(caller, chatId, parse(captionInput, caption), images), 201);
+      const { images, files, ...caption } = await readForm(request);
+      return json(await sendMessage(caller, chatId, parse(captionInput, caption), images, files), 201);
     }
     if (chat[2] === "participants" && request.method === "POST") {
       ownerOnly(caller);
@@ -254,6 +277,7 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
       const key = newKey();
       const created =
         !isOwnerName(participant.name) &&
+        participant.name.toLowerCase() !== "recorder" &&
         (await directory().createParticipant(participant.name, participant.kind, hex(await sha256(key))));
       if (!created) throw new ApiError(409, "name_taken", "That name is taken, so choose another.");
       if (label) await directory().identify(participant.name, label);
@@ -276,7 +300,7 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     const value = request.method === "PUT" ? await body(request, webhookInput) : null;
     if (!(await directory().setWebhook(decode(webhook[1]!), value))) throw notFound();
     // A test ping on save shows a wrong URL or key straight away.
-    return json({ ok: true, ...(value && { delivered: (await ring([value], null, "test"))[0] }) });
+    return json({ ok: true, ...(value && { delivered: (await directory().ringNow([value], null, "test"))[0] }) });
   }
 
   throw notFound();

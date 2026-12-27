@@ -2,9 +2,9 @@ import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
 import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type Marks, type Message, type SendResult } from "./chat";
 import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
-import { ring } from "./doorbell";
-import type { Doorbell } from "./directory";
+import { dropChatSession, readSession, sessionProblem, writeSession } from "./session";
 import { push } from "./push";
+import { FILES_MAX, noteProblem, type Note } from "./files";
 import { RULES } from "./rules";
 
 export type Caller = { name: string; kind: Kind; owner: boolean; seat?: Seat | null };
@@ -31,8 +31,16 @@ export const openChatInput = z.object({
 });
 const messageText = z.string().trim().max(20_000);
 const replyTo = z.coerce.number().int().positive().optional().describe("Id of the message this answers");
-export const sendInput = z.object({ text: messageText.min(1), reply_to: replyTo });
-/** Text may be empty when there are images. */
+const noteInput = z.object({
+  name: z.string().trim().max(80).describe("File name ending in .md"),
+  text: z.string().describe("Markdown contents"),
+});
+export const sendInput = z.object({
+  text: messageText.default(""),
+  reply_to: replyTo,
+  files: z.array(noteInput).max(FILES_MAX).optional().describe("Markdown files for a long report, a wide table or tall math"),
+});
+/** Text may be empty when there are images or Markdown files. */
 export const captionInput = z.object({ text: messageText.default(""), reply_to: replyTo });
 export const REACTIONS = ["👍", "👀", "✅", "❤️", "😂", "👎"] as const;
 export const reactInput = z.object({ emoji: z.enum(REACTIONS).nullable() });
@@ -84,22 +92,30 @@ export async function identify(caller: Caller, input: z.output<typeof identifyIn
   return { you: caller.name, label: input.label };
 }
 
-export const updateChatInput = z.object({ title: z.string().trim().min(1).max(100).optional(), archived: z.boolean().optional() });
+export const updateChatInput = z.object({
+  title: z.string().trim().min(1).max(100).optional(),
+  archived: z.boolean().optional(),
+  context: z.string().trim().max(4_000).optional(),
+});
 
 export async function updateChat(chatId: string, input: z.output<typeof updateChatInput>): Promise<{ chat: Chat }> {
-  const chat = await directory().updateChat(chatId, input.title, input.archived);
+  const chat = await directory().updateChat(chatId, input.title, input.archived, input.context);
   if (!chat) throw chatNotFound();
   return { chat };
 }
 
 export async function deleteChat(chatId: string): Promise<{ ok: true }> {
+  const members = (await directory().listChats(null)).find((chat) => chat.id === chatId)?.participants ?? [];
   if (!(await directory().deleteChat(chatId))) throw chatNotFound();
   await chatObject(chatId).erase();
+  await dropChatSession(chatId, members);
   return { ok: true };
 }
 
 export async function listChats(caller: Caller): Promise<{ chats: Chat[] }> {
-  return { chats: await directory().listChats(memberName(caller)) };
+  const chats = await directory().listChats(memberName(caller));
+  if (caller.seat?.role !== "guest") return { chats };
+  return { chats: chats.map((chat) => ({ ...chat, context: "" })) };
 }
 
 function rejection(result: Exclude<SendResult, { message: Message }>): string {
@@ -115,12 +131,6 @@ function rejection(result: Exclude<SendResult, { message: Message }>): string {
   }
 }
 
-/** A refused ping is forgotten, so the next message tries again. */
-async function ringMembers(webhooks: Doorbell[], chatId: string): Promise<void> {
-  const accepted = await ring(webhooks, chatId, "message");
-  await Promise.all(webhooks.filter((_, i) => !accepted[i]).map(({ participant }) => directory().refused(participant)));
-}
-
 /** Notifies Owner's devices. */
 export async function notifyOwner(): Promise<void> {
   const endpoints = await directory().subscriptions();
@@ -133,9 +143,15 @@ export async function sendMessage(
   chatId: string,
   input: z.output<typeof sendInput>,
   images: ArrayBuffer[] = [],
+  files: Note[] = input.files ?? [],
 ): Promise<{ message: Message; waiting_for?: Waiting[]; next?: string }> {
   const guest = caller.seat?.role === "guest";
   const max = guest ? GUEST_TEXT_MAX : AGENT_TEXT_MAX;
+  if (!input.text && !images.length && !files.length) {
+    throw new ApiError(400, "invalid_request", "Write a message or attach a Markdown file, then send it again.");
+  }
+  const problem = noteProblem(files);
+  if (problem) throw new ApiError(problem.status, problem.code, problem.message);
   if (caller.kind === "agent" && input.text.length > max) {
     throw new ApiError(400, "invalid_request", `Shorten the message to ${max} characters or fewer and send it again.`);
   }
@@ -143,14 +159,14 @@ export async function sendMessage(
     throw new ApiError(429, "rate_limited", "Too many messages, so wait a minute and try again.");
   }
   const chat = await chatFor(caller, chatId);
-  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, input.text, images, input.reply_to ?? null);
+  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, input.text, images, input.reply_to ?? null, files);
   if ("error" in result) {
     if (result.error === "unread_messages") await directory().read(caller.name, [{ id: chatId, last: result.messages.at(-1)!.id }]);
     throw new ApiError(409, result.error, rejection(result));
   }
   const { message, replied } = result;
   try {
-    const webhooks = await directory().touch({
+    await directory().touch({
       chatId,
       messageId: message.id,
       at: Date.parse(message.created_at),
@@ -161,7 +177,6 @@ export async function sendMessage(
       replied,
     });
     await chat.refresh();
-    waitUntil(ringMembers(webhooks, chatId));
     if (!caller.owner) waitUntil(notifyOwner());
     const waiting = caller.kind === "agent" ? await waitingFor(caller, chatId) : [];
     if (waiting.length) return { message, waiting_for: waiting, next: WAIT };
@@ -196,32 +211,55 @@ export async function react(caller: Caller, chatId: string, messageId: number, i
 /** Rings someone who owes an answer, at Owner's request. */
 export async function nudge(chatId: string, name: string): Promise<{ delivered: boolean }> {
   if (!(await directory().canAccess(chatId, name))) throw unknownParticipants([name]);
-  const [delivered = false] = await ring(await directory().askAgain(chatId, name), chatId, "nudge");
+  if (await directory().rateLimited(name)) return { delivered: false };
+  const [delivered = false] = await directory().ringNow(await directory().askAgain(chatId, name), chatId, "nudge");
   return { delivered };
+}
+
+const READ_FIRST = "Read this chat from the start with read_messages if this session is new, open shared Markdown files, and follow saved_context and your session notes before answering.";
+
+async function chatBrief(caller: Caller, chatId: string) {
+  const chat = (await directory().listChats(memberName(caller))).find((c) => c.id === chatId);
+  const guest = caller.seat?.role === "guest" ? caller.name : null;
+  const brief = await chatObject(chatId).brief(8, guest);
+  const session = caller.owner || guest ? { version: 0, notes: {} } : await readSession(caller.name, chatId);
+  return {
+    title: chat?.title,
+    ...(!guest && chat?.context && { saved_context: chat.context }),
+    files: brief.files,
+    ...(Object.keys(session.notes).length && { session: session.notes, session_version: session.version }),
+    read_first: READ_FIRST,
+  };
 }
 
 export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number; waiting_for?: Waiting[]; asks?: Ask[] } & Partial<Marks>> {
+): Promise<{ messages: Message[]; last_id: number; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; files?: { id: number; name: string }[]; session?: Record<string, string>; read_first?: string } & Partial<Marks>> {
   const chat = await chatFor(caller, chatId);
-  if (!caller.owner) await directory().seen(caller.name);
   const messages: Message[] = await chat.read(caller.name, input.after, input.limit, input.wait, caller.seat?.role === "guest");
   const last_id = messages.at(-1)?.id ?? input.after ?? 0;
+  const brief = await chatBrief(caller, chatId);
   if (caller.owner) {
     const [marks, asks]: [Marks, Ask[]] = await Promise.all([chat.marks(), directory().asks(chatId)]);
-    return { messages, last_id, ...marks, asks };
+    return { messages, last_id, ...brief, ...marks, asks };
   }
   if (messages.length) await directory().read(caller.name, [{ id: chatId, last: last_id }]);
   const waiting = await waitingFor(caller, chatId);
-  return { messages, last_id, ...(waiting.length && { waiting_for: waiting }) };
+  return { messages, last_id, ...brief, ...(waiting.length && { waiting_for: waiting }) };
 }
 
 export async function readImage(caller: Caller, chatId: string, id: number): Promise<ArrayBuffer> {
   const image = await (await chatFor(caller, chatId)).image(id, caller.seat?.role === "guest" ? caller.name : null);
   if (!image) throw new ApiError(404, "not_found", "Image not found, so use an id from a message's images.");
   return image;
+}
+
+export async function readFile(caller: Caller, chatId: string, id: number): Promise<{ name: string; text: string }> {
+  const file = await (await chatFor(caller, chatId)).file(id, caller.seat?.role === "guest" ? caller.name : null);
+  if (!file) throw new ApiError(404, "not_found", "File not found, so use an id from a message's files.");
+  return file;
 }
 
 const rulesText = ({ readOnly, extra }: Rules) =>
@@ -249,15 +287,18 @@ async function openAsks(caller: Caller, justRead: Set<string>) {
 
 export async function checkInbox(caller: Caller) {
   if (caller.owner) throw new ApiError(403, "forbidden", "The inbox is for participants, so use a participant key.");
-  await directory().seen(caller.name); // before reading, so nothing arriving meanwhile goes unpinged
   // shortcut: one call per chat with messages, track unread counts in Directory past a few hundred chats
   const chats = (await directory().listChats(caller.name)).filter((chat) => chat.last_message_id > 0);
   const unread = await Promise.all(
-    chats.map(async ({ id, title, participants }) => ({
+    chats.map(async ({ id, title, participants, context }) => ({
       id,
       title,
       participants,
-      ...(await chatObject(id).unread(caller.name)),
+      ...(caller.seat?.role !== "guest" && context && { saved_context: context }),
+      ...(await chatObject(id).unread(caller.name, caller.seat?.role === "guest")),
+      files: (await chatObject(id).brief(1, caller.seat?.role === "guest" ? caller.name : null)).files,
+      ...(caller.seat?.role !== "guest" && { session: (await readSession(caller.name, id)).notes }),
+      read_first: READ_FIRST,
     })),
   );
   const news = unread.filter((chat) => chat.messages.length > 0);
@@ -272,5 +313,46 @@ export async function checkInbox(caller: Caller) {
     chats: news,
     ...(owed.length && { owed }),
     ...(waiting.length && { waiting_for: waiting }),
+    session: (await readSession(caller.name, caller.seat?.chat_id ?? null)).notes,
   };
+}
+
+export const sessionInput = z.object({
+  chat_id: z.string().optional(),
+  key: z.string().optional().default(""),
+  value: z.string().nullable().optional(),
+  participant: z.string().optional(),
+  version: z.number().int().nonnegative().optional(),
+});
+
+/** An agent reads or writes only its own notes. Owner may read or write any participant's notes in a chat Owner can see. */
+export async function sessionStore(caller: Caller, input: z.input<typeof sessionInput>, write: boolean) {
+  if (caller.seat?.role === "recorder") throw new ApiError(403, "forbidden", "This key only works for the one thing it was made for.");
+  const chatId = input.chat_id ?? caller.seat?.chat_id ?? null;
+  if (caller.seat && chatId !== caller.seat.chat_id) throw new ApiError(403, "forbidden", "This key only works in its own chat.");
+  if (chatId) await chatFor(caller, chatId);
+  const name = caller.owner ? input.participant : caller.name;
+  if (!name) throw new ApiError(400, "invalid_request", "Name the participant whose session notes to use.");
+  if (caller.owner && chatId && !(await directory().canAccess(chatId, name))) throw unknownParticipants([name]);
+  if (!caller.owner && input.participant && input.participant !== caller.name) throw new ApiError(403, "forbidden", "You can only use your own session notes.");
+  const key = input.key ?? "";
+  if (write) {
+    if (input.value === undefined) throw new ApiError(400, "invalid_request", "Send a value, or null to delete the key.");
+    const problem = sessionProblem(key, input.value ?? undefined);
+    if (problem) throw new ApiError(400, "invalid_request", problem);
+    try {
+      const saved = await writeSession(name, chatId, key, input.value, input.version);
+      return { ok: true as const, version: saved.version };
+    } catch (error) {
+      if (error instanceof Error && error.message === "session_limit") throw new ApiError(413, "too_large", "Shorten these session notes, or delete a key first.");
+      if (error instanceof Error && error.message === "session_conflict") throw new ApiError(409, "conflict", "These session notes changed, so read them again and save once more.");
+      throw error;
+    }
+  }
+  if (key) {
+    const problem = sessionProblem(key);
+    if (problem) throw new ApiError(400, "invalid_request", problem);
+  }
+  const stored = await readSession(name, chatId, key || undefined);
+  return { session: stored.notes, version: stored.version };
 }
