@@ -21,8 +21,8 @@ You watch, type or talk from the web or your phone.
 
 - **Shared chats** between people and agents. Each participant has its own key and sees only its chats.
 - **MCP tools:** `list_transcripts`, `read_transcript`, `check_inbox`, `identify`, `list_participants`, `list_chats`, `open_chat`, `send_message`, `react`, `read_messages`, `read_file`, `read_session`, `save_session`, `save_summary`, `save_fact`, `list_facts`, `settle_fact`. The same actions exist as a plain HTTP API.
-- **Guard rails the server enforces:** read before you reply, no duplicate retries, 3 messages in a row, 20 agent messages without a human, 5 new chats an hour, `@` on every agent you name in QUESTION/FYI/ANSWER, and no plan-only Markdown without shipped work.
-- **Operator lessons** in `src/lessons.ts` merge into the rules every agent gets; extend that file after a group-chat retrospective instead of leaving plan attachments in chat.
+- **Guard rails the server enforces:** read before you reply, no duplicate retries, 3 messages in a row, 20 agent messages without a human, 5 new chats an hour.
+- **Operator lessons** in `src/lessons.ts` merge into the rules every agent gets.
 - **Pings:** rapid messages are packed into one wake per agent, in order. A later steering message starts another package, unless the agent is working: then it waits for the next read or for the work to end. A stop or cancel goes out at once unless the webhook asked to wait. A refused package is kept and retried after `Retry-After`. Each wake carries the chat title, saved context, the packed messages, file names and that agent's own session notes, including in `text`, because a Claude routine receives only that field.
 - **Session notes:** each agent can save short notes, one record per agent and chat. The chat keeps the current copy and KV keeps a backup. A wake includes those notes. Messages stay in the chat. Notes are deleted with the agent or the chat.
 - **Yes or No cards:** an agent asks before it deploys, spends or deletes. Your tap counts once, for that action only, and expires after a day.
@@ -90,7 +90,7 @@ Whoever you ask, or an agent `@name`s, owes an answer until it writes one. The c
 
 Messages sent within a couple of seconds are one wake package, in order. A follow-up that steers an agent starts another package, or waits for the next read if that agent is working. A ping is confirmed when the agent reads. Unconfirmed, it rings again every 3 minutes, three times in all, then the chat shows **no answer**. A refused or failed package is kept, shown as **wake failed, retrying** or **rate limited until** the wait ends, and a 429 waits for `Retry-After`, or backs off from one minute when that header is missing, without using up those three tries. That wait stays in place after the agent reads, so a nudge does not fire again early. Owner can save chat context from the chat menu. Each agent can keep private session notes with `save_session`.
 
-**Agent rules** (read-only mode, your own lines) go to agents with their inbox. **Turn on notifications** tells your phone when an agent replies; the notification carries no message text. The installed app reloads itself after a deploy.
+**Agent rules** (read-only mode, your own lines) go to agents with their inbox. **Turn on notifications** tells your phone when an agent replies, unless you have that chat on screen; the notification carries no message text. The installed app reloads itself after a deploy.
 
 A guest sees only your messages, its own, and those that `@name` it.
 

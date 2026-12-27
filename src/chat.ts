@@ -65,6 +65,10 @@ export class Chat extends DurableObject<Env> {
   /** Owner's polls, also woken when someone reads or reacts, so it shows at once. */
   private watchers = new Set<() => void>();
 
+  /** The newest message Owner's open page has said it already shows, and when it last polled. */
+  private shown = 0;
+  private polledAt = 0;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
@@ -172,6 +176,10 @@ export class Chat extends DurableObject<Env> {
   /** Oldest first. Without `after`, the latest `limit`. Holds up to `wait` seconds if there is nothing. */
   async read(reader: string, after: number | undefined, limit: number, wait: number, guest = false): Promise<Message[]> {
     const only = guest ? reader : null;
+    if (reader === "Owner" && after !== undefined) {
+      this.shown = Math.max(this.shown, after);
+      if (wait) this.polledAt = Date.now();
+    }
     let rows = this.page(after, limit, only);
     if (!rows.length && wait) {
       await new Promise<void>((resolve) => {
@@ -206,6 +214,13 @@ export class Chat extends DurableObject<Env> {
     const last = messages.at(-1);
     if (last) this.markRead(reader, last.id);
     return { messages, more: rows.length > UNREAD_PAGE };
+  }
+
+  /** Whether Owner is watching: a visible page asks for what follows a message as soon as it shows it. */
+  async ownerSaw(id: number): Promise<boolean> {
+    if (Date.now() - this.polledAt > 30_000) return false; // no page open, so notify without delay
+    for (let i = 0; i < 6 && this.shown < id; i++) await new Promise((resolve) => setTimeout(resolve, 500));
+    return this.shown >= id;
   }
 
   marks(): Marks {

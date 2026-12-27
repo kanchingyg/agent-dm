@@ -15,6 +15,10 @@ describe("markdown files", () => {
     const { message } = await sent.json<{ message: { files: { id: number; name: string }[] } }>();
     expect(message.files).toEqual([{ id: 1, name: "report.md" }]);
     expect((await post(chat.id, a.key, [note("informe final.md", "hola")])).status).toBe(201);
+    const other = await participant();
+    const named = await open(a.key, [other.name]);
+    expect((await send(named.id, a.key, `FYI: ${other.name} can read this without an @`)).status).toBe(201);
+    expect((await post(named.id, ADMIN, [note("plan.md", "# Draft")], "FYI: notes")).status).toBe(201);
     const { messages } = await read(chat.id, ADMIN);
     expect(messages[0]).toMatchObject({ text: "See the file.", files: [{ id: 1, name: "report.md" }] });
     const path = `/api/chats/${chat.id}/files/1`;

@@ -412,6 +412,13 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 /* The page shown inside the second pane: one chat, no list. */
 :root[data-solo] aside,:root[data-solo] #menu{display:none!important}
 @media (prefers-reduced-transparency:reduce){main:not(.is-home) #veil{-webkit-backdrop-filter:none;backdrop-filter:none}header,.bar,dialog,#login form{background-color:var(--panel);-webkit-backdrop-filter:none;backdrop-filter:none}}
+/* Lite: desktop GPUs that cannot afford blur (set from app.js frame sampling). Same UI, solid panels, compositor-only pulses. */
+:root.lite :is(header,.bar,dialog,#login form,main:not(.is-home) #veil),:root.lite dialog::backdrop{-webkit-backdrop-filter:none;backdrop-filter:none}
+:root.lite :is(header,.bar,dialog,#login form){background-color:var(--panel);background-image:none}
+:root.lite :is(.ask:is(.waiting,.read,.working) .avatar,.who.pinged .avatar,#mic[aria-pressed="true"]){animation-name:pulse-lite}
+@keyframes pulse-lite{50%{opacity:.5}}
+/* Rain repaints every 90 ms. Blur over it forces that canvas through the glass on every frame. */
+main.is-home :is(header,.bar,#login form){-webkit-backdrop-filter:none;backdrop-filter:none;background-color:var(--panel)}
 /* Lower-end phones pay for every blur and looping animation while the chat scrolls. */
 @media (pointer:coarse),(max-width:700px){
   header,.bar,dialog,#login form,main:not(.is-home) #veil{-webkit-backdrop-filter:none;backdrop-filter:none}
