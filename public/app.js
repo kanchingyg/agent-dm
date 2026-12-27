@@ -2211,7 +2211,8 @@ async function toggleNotify() {
     const { key } = await api("/api/push");
     const applicationServerKey = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
     const made = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
-    await api("/api/push", { method: "PUT", body: { endpoint: made.endpoint } });
+    const keys = made.toJSON().keys;
+    await api("/api/push", { method: "PUT", body: { endpoint: made.endpoint, ...(keys?.p256dh && keys?.auth && { keys }) } });
     await showNotifyState("On. A test notification is on its way.");
   } catch (err) {
     await showNotifyState("Could not turn them on: " + describe(err));

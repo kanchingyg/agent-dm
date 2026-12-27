@@ -1,7 +1,24 @@
-/** Web Push with no payload: the service worker shows a fixed notification, so no message text leaves. */
+/** Web Push. A payload carries only a notice kind, never message text. */
 const b64 = (bytes: ArrayBuffer | Uint8Array) =>
   btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64 = (value: string) => {
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (value.length % 4)) % 4);
+  return Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
+};
 const EC = { name: "ECDSA", namedCurve: "P-256" };
+const utf8 = (value: string) => new TextEncoder().encode(value);
+const concat = (...parts: Uint8Array[]) => {
+  const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+};
+
+export type Notice = "done" | "question" | "reply";
+export type PushTarget = { endpoint: string; p256dh: string | null; auth: string | null };
 
 export async function newVapid(): Promise<{ publicKey: string; privateKey: JsonWebKey }> {
   const pair = (await crypto.subtle.generateKey(EC, true, ["sign", "verify"])) as CryptoKeyPair;
@@ -11,20 +28,67 @@ export async function newVapid(): Promise<{ publicKey: string; privateKey: JsonW
   };
 }
 
+async function hmac(key: BufferSource, data: BufferSource): Promise<Uint8Array> {
+  const made = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", made, data));
+}
+
+/** One HKDF-Expand block is enough: every length here is at most 32. */
+async function hkdf(salt: BufferSource, ikm: BufferSource, info: Uint8Array, length: number): Promise<Uint8Array> {
+  return (await hmac(await hmac(salt, ikm), concat(info, Uint8Array.of(1)))).slice(0, length);
+}
+
+/** RFC 8291 aes128gcm. The service worker is the only reader of the notice kind. */
+export async function encryptPush(payload: string, p256dh: string, auth: string): Promise<Uint8Array> {
+  const uaPublic = unb64(p256dh);
+  const authSecret = unb64(auth);
+  if (uaPublic.length !== 65 || uaPublic[0] !== 4 || authSecret.length !== 16) throw new Error("bad_push_keys");
+  const pair = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])) as CryptoKeyPair;
+  const asPublic = new Uint8Array((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+  const uaKey = await crypto.subtle.importKey("raw", uaPublic, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  // Workers types name this field $public; the runtime still expects the Web Crypto name.
+  const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: uaKey } as SubtleCryptoDeriveKeyAlgorithm, pair.privateKey, 256);
+  const ikm = await hkdf(authSecret, shared, concat(utf8("WebPush: info"), Uint8Array.of(0), uaPublic, asPublic), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(salt, ikm, concat(utf8("Content-Encoding: aes128gcm"), Uint8Array.of(0)), 16);
+  const nonce = await hkdf(salt, ikm, concat(utf8("Content-Encoding: nonce"), Uint8Array.of(0)), 12);
+  const key = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["encrypt"]);
+  const plain = concat(utf8(payload), Uint8Array.of(2));
+  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, key, plain));
+  const header = new Uint8Array(86);
+  header.set(salt, 0);
+  new DataView(header.buffer).setUint32(16, 4096);
+  header[20] = 65;
+  header.set(asPublic, 21);
+  return concat(header, cipher);
+}
+
 /** Returns the endpoints that are gone for good. */
-export async function push(endpoints: string[], keys: { publicKey: string; privateKey: JsonWebKey }): Promise<string[]> {
-  if (!endpoints.length) return [];
+export async function push(targets: PushTarget[], keys: { publicKey: string; privateKey: JsonWebKey }, kind: Notice = "reply"): Promise<string[]> {
+  if (!targets.length) return [];
   const key = await crypto.subtle.importKey("jwk", keys.privateKey, EC, false, ["sign"]);
   const part = (value: object) => b64(new TextEncoder().encode(JSON.stringify(value)));
   const gone = await Promise.all(
-    endpoints.map(async (endpoint) => {
+    targets.map(async ({ endpoint, p256dh, auth }) => {
       try {
         const claims = { aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 43_200, sub: "https://github.com/kanchingyg/agent-dm" };
         const unsigned = `${part({ typ: "JWT", alg: "ES256" })}.${part(claims)}`;
         const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(unsigned));
+        const headers: Record<string, string> = { Authorization: `vapid t=${unsigned}.${b64(signature)}, k=${keys.publicKey}`, TTL: "86400", Urgency: "high" };
+        let body: Uint8Array | undefined;
+        if (p256dh && auth) {
+          try {
+            body = await encryptPush(JSON.stringify({ kind }), p256dh, auth);
+            headers["Content-Encoding"] = "aes128gcm";
+            headers["Content-Type"] = "application/octet-stream";
+          } catch {
+            body = undefined;
+          }
+        }
         const response = await fetch(endpoint, {
           method: "POST",
-          headers: { Authorization: `vapid t=${unsigned}.${b64(signature)}, k=${keys.publicKey}`, TTL: "86400", Urgency: "high" },
+          headers,
+          body,
           redirect: "manual",
           signal: AbortSignal.timeout(8_000),
         });

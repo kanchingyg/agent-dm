@@ -51,7 +51,10 @@ const voiceInput = z.object({
   key: z.string().trim().max(200).regex(/^(gsk_)?[A-Za-z0-9]{20,}$/, "paste a Mistral key, or a Groq key starting gsk_"),
 });
 const rulesInput = z.object({ readOnly: z.boolean(), extra: z.string().trim().max(1_000) });
-const pushInput = z.object({ endpoint: z.url({ protocol: /^https$/ }).max(2_000) });
+const pushInput = z.object({
+  endpoint: z.url({ protocol: /^https$/ }).max(2_000),
+  keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }).optional(),
+});
 const memberInput = z.object({ name: z.string().trim().min(1) });
 const inviteInput = z.object({ name: participantInput.shape.name, role: z.enum(["session", "guest"]) });
 
@@ -191,10 +194,10 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     ownerOnly(caller);
     if (request.method === "GET") return json({ key: (await directory().vapid()).publicKey });
     if (request.method === "PUT" || request.method === "DELETE") {
-      const { endpoint } = await body(request, pushInput);
+      const { endpoint, keys } = await body(request, pushInput);
       if (request.method === "DELETE") await directory().unsubscribe(endpoint);
       else {
-        await directory().subscribe(endpoint);
+        await directory().subscribe(endpoint, keys);
         ctx.waitUntil(notifyOwner()); // so turning it on shows at once that it works
       }
       return json({ ok: true });

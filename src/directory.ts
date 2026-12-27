@@ -39,6 +39,9 @@ type ChatRow = {
 export type Webhook = { url: string; token: string };
 export type Doorbell = Webhook & { participant: string };
 export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"]; silent?: boolean; wake_failed?: boolean; wake_retry_at?: string };
+/** Last webhook attempt for one participant. Status is the HTTP code, or 0 if the request failed. */
+export type LastRing = { status: number; at: string; retry_at: string | null };
+export type PushSub = { endpoint: string; p256dh: string | null; auth: string | null };
 
 /** Rapid messages share one wake. The wait restarts on each new message, and never exceeds the cap. */
 export const BATCH_MS = 2_000;
@@ -104,9 +107,10 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS wake_queue(participant TEXT NOT NULL COLLATE NOCASE, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, sender TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(participant, chat_id, message_id)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS wake_batch(participant TEXT PRIMARY KEY COLLATE NOCASE, due_at INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL DEFAULT 0, batch_id TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS wake_limit(participant TEXT PRIMARY KEY COLLATE NOCASE, retry_at INTEGER NOT NULL, strikes INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS last_ring(participant TEXT PRIMARY KEY COLLATE NOCASE, status INTEGER NOT NULL, at INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS asks(chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, target TEXT NOT NULL COLLATE NOCASE, asker TEXT NOT NULL COLLATE NOCASE, at INTEGER NOT NULL,
         read_at INTEGER, working INTEGER NOT NULL DEFAULT 0, nudges INTEGER NOT NULL DEFAULT 0, nudged_at INTEGER NOT NULL DEFAULT 0, stalled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id, message_id, target)) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS push(endpoint TEXT PRIMARY KEY) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS push(endpoint TEXT PRIMARY KEY, p256dh TEXT, auth TEXT) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS seats(participant TEXT PRIMARY KEY COLLATE NOCASE, chat_id TEXT NOT NULL, role TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, tool TEXT NOT NULL, place TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS entries_session ON entries(session, id);
@@ -125,6 +129,9 @@ export class Directory extends DurableObject<Env> {
     if (!batchCols.some((c) => c.name === "batch_id")) this.sql.exec("ALTER TABLE wake_batch ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''");
     const limitCols = this.sql.exec<{ name: string }>("PRAGMA table_info(wake_limit)").toArray();
     if (!limitCols.some((c) => c.name === "strikes")) this.sql.exec("ALTER TABLE wake_limit ADD COLUMN strikes INTEGER NOT NULL DEFAULT 0");
+    const pushCols = this.sql.exec<{ name: string }>("PRAGMA table_info(push)").toArray();
+    if (!pushCols.some((c) => c.name === "p256dh")) this.sql.exec("ALTER TABLE push ADD COLUMN p256dh TEXT");
+    if (!pushCols.some((c) => c.name === "auth")) this.sql.exec("ALTER TABLE push ADD COLUMN auth TEXT");
   }
 
   /** Recorder used to be a participant. Keep its key and the saved sessions, and drop the person. */
@@ -227,7 +234,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   private dropPerson(name: string) {
-    for (const table of ["seats", "members", "webhooks", "profiles", "waking", "wake_queue", "wake_batch", "wake_limit", "notes"]) {
+    for (const table of ["seats", "members", "webhooks", "profiles", "waking", "wake_queue", "wake_batch", "wake_limit", "last_ring", "notes"]) {
       this.sql.exec(`DELETE FROM ${table} WHERE participant = ?`, name);
     }
     this.sql.exec("DELETE FROM asks WHERE ? IN (target, asker)", name);
@@ -313,6 +320,25 @@ export class Directory extends DurableObject<Env> {
     return this.sql.exec<{ retry_at: number }>("SELECT retry_at FROM wake_limit WHERE participant = ?", name).toArray()[0]?.retry_at ?? 0;
   }
 
+  /** Stores the last attempt without the URL, token, or response body. */
+  private recordRing(name: string, status: number): void {
+    const retry = this.retryAt(name);
+    this.sql.exec("INSERT OR REPLACE INTO last_ring VALUES (?, ?, ?, ?)", name, status, Date.now(), retry > Date.now() ? retry : 0);
+  }
+
+  lastRings(): Record<string, LastRing> {
+    const now = Date.now();
+    const rings: Record<string, LastRing> = {};
+    for (const row of this.sql.exec<{ participant: string; status: number; at: number; retry_at: number }>("SELECT participant, status, at, retry_at FROM last_ring").toArray()) {
+      rings[row.participant] = {
+        status: row.status,
+        at: new Date(row.at).toISOString(),
+        retry_at: row.retry_at > now ? new Date(row.retry_at).toISOString() : null,
+      };
+    }
+    return rings;
+  }
+
   /** The ping was not accepted: keep the wait even if the agent reads. A 429 does not count as a try. */
   refused(name: string, retryAfterMs = 0, status = 0): void {
     const tries = this.sql.exec<{ tries: number }>("SELECT tries FROM wake_batch WHERE participant = ?", name).toArray()[0]?.tries ?? 0;
@@ -390,9 +416,13 @@ export class Directory extends DurableObject<Env> {
     for (const hook of webhooks) {
       const wake = hook.participant ? await this.briefWake(chatId, hook.participant) : { chat_id: chatId };
       const [ping] = await ring([hook], event, wake);
-      if (!ping?.ok && hook.participant) this.refused(hook.participant, ping?.retryAfterMs ?? 0, ping?.status ?? 0);
+      if (hook.participant) {
+        if (ping?.ok) this.sql.exec("DELETE FROM wake_limit WHERE participant = ?", hook.participant);
+        else this.refused(hook.participant, ping?.retryAfterMs ?? 0, ping?.status ?? 0);
+        this.lastRing.set(hook.participant, ping?.status ?? 0);
+        this.recordRing(hook.participant, ping?.status ?? 0);
+      }
       accepted.push(!!ping?.ok);
-      if (hook.participant) this.lastRing.set(hook.participant, ping?.status ?? 0);
     }
     return accepted;
   }
@@ -415,6 +445,7 @@ export class Directory extends DurableObject<Env> {
       } catch (error) {
         console.error(JSON.stringify({ event: "doorbell_failed", participant, error: String(error) }));
         this.refused(participant);
+        this.recordRing(participant, 0);
       }
     }
   }
@@ -445,12 +476,14 @@ export class Directory extends DurableObject<Env> {
     });
     if (!ping?.ok) {
       this.refused(participant, ping?.retryAfterMs ?? 0, ping?.status ?? 0);
+      this.recordRing(participant, ping?.status ?? 0);
       return;
     }
     for (const row of rows) {
       this.sql.exec("UPDATE wake_queue SET delivered = 1 WHERE participant = ? AND chat_id = ? AND message_id = ?", participant, row.chat_id, row.message_id);
     }
     this.sql.exec("DELETE FROM wake_limit WHERE participant = ?", participant);
+    this.recordRing(participant, ping.status);
     this.sql.exec("UPDATE wake_batch SET failed = 0, retry_at = 0, sent_at = ?, tries = tries + 1, due_at = ? WHERE participant = ?", Date.now(), Date.now() + RETRY_MS, participant);
     const left = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ? AND delivered = 0", participant).one().n;
     if (left) this.sql.exec("UPDATE wake_batch SET due_at = ? WHERE participant = ?", Date.now() + BATCH_MS, participant);
@@ -479,6 +512,7 @@ export class Directory extends DurableObject<Env> {
       } catch (error) {
         console.error(JSON.stringify({ event: "doorbell_failed", participant, error: String(error) }));
         this.refused(participant);
+        this.recordRing(participant, 0);
       }
     }
   }
@@ -651,12 +685,20 @@ export class Directory extends DurableObject<Env> {
     return JSON.parse(stored);
   }
 
-  subscriptions(): string[] {
-    return this.sql.exec<{ endpoint: string }>("SELECT endpoint FROM push").toArray().map((r) => r.endpoint);
+  subscriptions(): PushSub[] {
+    return this.sql.exec<PushSub>("SELECT endpoint, p256dh, auth FROM push").toArray();
   }
 
-  subscribe(endpoint: string): void {
-    this.sql.exec("INSERT OR IGNORE INTO push VALUES (?)", endpoint);
+  subscribe(endpoint: string, keys?: { p256dh: string; auth: string }): void {
+    this.sql.exec(
+      `INSERT INTO push(endpoint, p256dh, auth) VALUES (?, ?, ?)
+       ON CONFLICT(endpoint) DO UPDATE SET
+         p256dh = COALESCE(excluded.p256dh, push.p256dh),
+         auth = COALESCE(excluded.auth, push.auth)`,
+      endpoint,
+      keys?.p256dh ?? null,
+      keys?.auth ?? null,
+    );
   }
 
   unsubscribe(endpoint: string): void {

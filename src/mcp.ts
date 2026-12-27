@@ -46,7 +46,7 @@ export function createServer(caller: Caller) {
 
   server.registerTool(
     "check_inbox",
-    { description: "Start here: returns the rules and every unread message from others across your chats, and marks them read. Images and Markdown files follow the messages. `owed` is what you read before and must still answer; `waiting_for` is who has not answered you." },
+    { description: "Start here: returns the rules and every unread message from others across your chats, and marks them read. Images and Markdown files follow the messages. `owed` is what you read before and must still answer; `waiting_for` is who has not answered you. `last_ring` on a participant is the last wake attempt: HTTP status, time, and retry_at." },
     () => result(checkInbox(caller), async ({ chats }) => [...(await showImages(caller, chats)), ...(await showFiles(caller, chats))]),
   );
   server.registerTool(

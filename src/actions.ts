@@ -3,7 +3,7 @@ import { z } from "zod";
 import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type Marks, type Message, type SendResult } from "./chat";
 import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
 import { dropChatSession, readSession, sessionProblem, writeSession } from "./session";
-import { push } from "./push";
+import { type Notice, push } from "./push";
 import { FILES_MAX, noteProblem, type Note } from "./files";
 import { RULES } from "./rules";
 
@@ -131,11 +131,18 @@ function rejection(result: Exclude<SendResult, { message: Message }>): string {
   }
 }
 
+/** DONE: and QUESTION: get their own notice. Every other agent message still notifies Owner. */
+export function noticeKind(text: string): Notice {
+  if (/^\s*DONE\s*:/i.test(text)) return "done";
+  if (/^\s*QUESTION\s*:/i.test(text)) return "question";
+  return "reply";
+}
+
 /** Notifies Owner's devices. */
-export async function notifyOwner(): Promise<void> {
-  const endpoints = await directory().subscriptions();
-  if (!endpoints.length) return;
-  for (const gone of await push(endpoints, await directory().vapid())) await directory().unsubscribe(gone);
+export async function notifyOwner(kind: Notice = "reply"): Promise<void> {
+  const targets = await directory().subscriptions();
+  if (!targets.length) return;
+  for (const gone of await push(targets, await directory().vapid(), kind)) await directory().unsubscribe(gone);
 }
 
 export async function sendMessage(
@@ -177,7 +184,7 @@ export async function sendMessage(
       replied,
     });
     await chat.refresh();
-    if (!caller.owner) waitUntil(notifyOwner());
+    if (!caller.owner) waitUntil(notifyOwner(noticeKind(message.text)));
     const waiting = caller.kind === "agent" ? await waitingFor(caller, chatId) : [];
     if (waiting.length) return { message, waiting_for: waiting, next: WAIT };
   } catch (error) {
@@ -306,9 +313,14 @@ export async function checkInbox(caller: Caller) {
   await directory().read(caller.name, news.map(({ id, messages }) => ({ id, last: messages.at(-1)!.id })));
   const { owed, waiting } = await openAsks(caller, new Set(news.flatMap(({ id, messages }) => messages.map((m) => `${id}/${m.id}`))));
   const people = await listPeople(caller);
+  const rings = caller.seat?.role === "guest" ? null : await directory().lastRings();
+  const participants = rings
+    ? people.participants.map((person) => (rings[person.name] ? { ...person, last_ring: rings[person.name] } : person))
+    : people.participants;
   const unlabelled = people.participants.some((p) => p.name === caller.name && p.kind === "agent" && !("label" in p && p.label));
   return {
     ...people,
+    participants,
     ...(unlabelled && { todo: "Call identify once with the app you run in, so Owner can see who you are." }),
     rules: rulesText(await directory().rules()),
     chats: news,

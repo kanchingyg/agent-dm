@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
+import { noticeKind } from "../src/actions";
 import { refuseKind, retryAfterMs, ring, WAKE_TEXT_MAX, wakeText } from "../src/doorbell";
+import { encryptPush } from "../src/push";
 import { ADMIN, call, code, type Failure, flushWakes, open, participant, read, type Read, send } from "./helpers";
 
 type Inbox = { rules: string; chats: { id: string; messages: Read["messages"]; more: boolean }[] };
@@ -611,4 +613,132 @@ describe("safeguards", () => {
     expect(await code(response)).toBe("chat_limit");
     for (let i = 0; i < 6; i++) await open(human.key);
   });
+
+  it("shows the last wake on check_inbox without the webhook secret or body", async () => {
+    const { a, b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("token=secret-body", { status: 429, headers: { "Retry-After": "90" } }));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret-token" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} ping`);
+    await flushWakes();
+    const inboxNow = await (await call("/api/inbox", a.key)).json<{ participants: { name: string; last_ring?: { status: number; at: string; retry_at: string | null } }[] }>();
+    const ring = inboxNow.participants.find((person) => person.name === b.name)?.last_ring;
+    expect(ring).toMatchObject({ status: 429 });
+    expect(ring?.at).toBeTruthy();
+    expect(ring?.retry_at).toBeTruthy();
+    expect(JSON.stringify(inboxNow)).not.toContain("secret-token");
+    expect(JSON.stringify(inboxNow)).not.toContain("secret-body");
+    expect(JSON.stringify(inboxNow)).not.toContain("hooks.example.com");
+    spy.mockRestore();
+  });
+
+  it("tells DONE and QUESTION notices apart, and still notifies other agent messages", async () => {
+    expect(noticeKind("DONE: ready")).toBe("done");
+    expect(noticeKind("QUESTION: which branch?")).toBe("question");
+    expect(noticeKind("FYI: still working")).toBe("reply");
+    expect(noticeKind("ANSWER: yes")).toBe("reply");
+
+    const ua = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])) as CryptoKeyPair;
+    const p256dh = btoa(String.fromCharCode(...new Uint8Array((await crypto.subtle.exportKey("raw", ua.publicKey)) as ArrayBuffer))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const authBytes = crypto.getRandomValues(new Uint8Array(16));
+    const auth = btoa(String.fromCharCode(...authBytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const packed = await encryptPush(JSON.stringify({ kind: "done" }), p256dh, auth);
+    expect(await decryptNotice(packed, ua.privateKey, new Uint8Array((await crypto.subtle.exportKey("raw", ua.publicKey)) as ArrayBuffer), authBytes)).toEqual({ kind: "done" });
+
+    const endpoint = "https://push.example/owner";
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 201 }));
+    expect((await call("/api/push", ADMIN, { method: "PUT", json: { endpoint, keys: { p256dh, auth } } })).status).toBe(200);
+    await vi.waitFor(() => expect(spy.mock.calls.some(([url]) => String(url) === endpoint)).toBe(true));
+    spy.mockClear();
+    const a = await participant();
+    const chat = await open(a.key);
+    await send(chat.id, a.key, "DONE: the review branch is up");
+    await vi.waitFor(() => expect(spy.mock.calls.some(([url]) => String(url) === endpoint)).toBe(true));
+    const doneCall = spy.mock.calls.find(([url]) => String(url) === endpoint)!;
+    expect((doneCall[1] as RequestInit).headers).toMatchObject({ "Content-Encoding": "aes128gcm" });
+    const doneBody = (doneCall[1] as RequestInit).body as Uint8Array;
+    expect(await decryptNotice(doneBody, ua.privateKey, new Uint8Array((await crypto.subtle.exportKey("raw", ua.publicKey)) as ArrayBuffer), authBytes)).toEqual({ kind: "done" });
+    expect(new TextDecoder().decode(doneBody)).not.toContain("review branch");
+
+    spy.mockClear();
+    await send(chat.id, a.key, "FYI: still looking");
+    await vi.waitFor(() => expect(spy.mock.calls.some(([url]) => String(url) === endpoint)).toBe(true));
+    const replyCall = spy.mock.calls.find(([url]) => String(url) === endpoint)!;
+    expect(await decryptNotice((replyCall[1] as RequestInit).body as Uint8Array, ua.privateKey, new Uint8Array((await crypto.subtle.exportKey("raw", ua.publicKey)) as ArrayBuffer), authBytes)).toEqual({ kind: "reply" });
+    spy.mockRestore();
+    await call("/api/push", ADMIN, { method: "DELETE", json: { endpoint } });
+  });
+
+  it("clears a finished 429 wait when a later wake is accepted, and keeps a wait that is still open", async () => {
+    const { b, chat } = await pair();
+    let status = 200;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(status === 200 ? "ok" : "no", { status }));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret" } });
+    spy.mockClear();
+    status = 429;
+    await send(chat.id, ADMIN, `@${b.name} first`);
+    await flushWakes();
+    const directory = env.DIRECTORY.getByName("directory");
+    const limit = () =>
+      runInDurableObject(directory, (_instance, state) =>
+        state.storage.sql.exec<{ retry_at: number; strikes: number }>("SELECT retry_at, strikes FROM wake_limit WHERE participant = ?", b.name).toArray()[0],
+      );
+    expect((await limit())?.strikes).toBe(1);
+    expect((await call(`/api/chats/${chat.id}/nudge`, ADMIN, { method: "POST", json: { name: b.name } })).status).toBe(200);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect((await limit())?.strikes).toBe(1);
+
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE wake_limit SET retry_at = 0 WHERE participant = ?", b.name);
+      state.storage.sql.exec("UPDATE wake_batch SET due_at = 0, retry_at = 0 WHERE participant = ?", b.name);
+    });
+    await flushWakes();
+    expect((await limit())?.strikes).toBe(2);
+
+    status = 200;
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("UPDATE wake_limit SET retry_at = 0 WHERE participant = ?", b.name);
+    });
+    expect((await call(`/api/chats/${chat.id}/nudge`, ADMIN, { method: "POST", json: { name: b.name } })).status).toBe(200);
+    expect(await limit()).toBeUndefined();
+
+    status = 429;
+    await send(chat.id, ADMIN, `@${b.name} again`);
+    await flushWakes();
+    const again = await limit();
+    expect(again?.strikes).toBe(1);
+    expect(again!.retry_at).toBeGreaterThan(Date.now() + 30_000);
+    expect(again!.retry_at).toBeLessThan(Date.now() + 90_000);
+    spy.mockRestore();
+  });
 });
+
+async function decryptNotice(packed: Uint8Array, privateKey: CryptoKey, uaPublic: Uint8Array, auth: Uint8Array) {
+  const salt = packed.slice(0, 16);
+  const asPublic = packed.slice(21, 86);
+  const asKey = await crypto.subtle.importKey("raw", asPublic, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: asKey } as SubtleCryptoDeriveKeyAlgorithm, privateKey, 256);
+  const utf8 = (value: string) => new TextEncoder().encode(value);
+  const concat = (...parts: Uint8Array[]) => {
+    const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      out.set(part, at);
+      at += part.length;
+    }
+    return out;
+  };
+  const hmac = async (key: BufferSource, data: BufferSource) => {
+    const made = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return new Uint8Array(await crypto.subtle.sign("HMAC", made, data));
+  };
+  const hkdf = async (saltBytes: BufferSource, ikm: BufferSource, info: Uint8Array, length: number) =>
+    (await hmac(await hmac(saltBytes, ikm), concat(info, Uint8Array.of(1)))).slice(0, length);
+  const ikm = await hkdf(auth, shared, concat(utf8("WebPush: info"), Uint8Array.of(0), uaPublic, asPublic), 32);
+  const cek = await hkdf(salt, ikm, concat(utf8("Content-Encoding: aes128gcm"), Uint8Array.of(0)), 16);
+  const nonce = await hkdf(salt, ikm, concat(utf8("Content-Encoding: nonce"), Uint8Array.of(0)), 12);
+  const key = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["decrypt"]);
+  const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce }, key, packed.slice(86)));
+  expect(plain.at(-1)).toBe(2);
+  return JSON.parse(new TextDecoder().decode(plain.slice(0, -1)));
+}
