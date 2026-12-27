@@ -16,6 +16,8 @@ let poll = null;         // AbortController of the running poll
 let refreshTimer = 0;
 const DRAFTS = "agentdm.drafts";
 const ENTER_SENDS = "agentdm.enterSends";
+const PLACE = "agentdm.place";
+let loginTimer = 0;
 let enterSends = localStorage.getItem(ENTER_SENDS) === "1";
 
 function draftStore() {
@@ -82,11 +84,24 @@ const describe = (err) => (err.status || err instanceof Notice ? err.message : "
 
 /* ---------- session ---------- */
 
+function rememberPlace() {
+  if (!solo) localStorage.setItem(PLACE, currentId || "");
+}
+
 async function login(key, remember) {
+  clearTimeout(loginTimer);
   try {
     await api("/api/participants", { key });
   } catch (err) {
     if (err.status === 401) localStorage.removeItem(STORE);
+    // A saved key stays put through a blip, so a killed PWA does not ask again.
+    if (err.status !== 401 && err.status !== 403 && (remember || localStorage.getItem(STORE) === key)) {
+      $("login").hidden = true;
+      $("app").hidden = false;
+      $("status").textContent = "Could not reach agent DM. Retrying…";
+      loginTimer = setTimeout(() => login(key, remember), 2000);
+      return;
+    }
     showLogin(
       err.status === 401 ? "Wrong key." :
       err.status === 403 ? "That is a participant key. Use the admin key." :
@@ -98,10 +113,10 @@ async function login(key, remember) {
   $("admin-key").value = "";
   $("login").hidden = true;
   $("app").hidden = false;
+  $("status").textContent = "";
   startRefresh();
-  const before = sessionStorage.getItem("agent-dm-chat"); // reloaded for a new version
-  sessionStorage.removeItem("agent-dm-chat");
-  if (solo || before) openChat(solo || before);
+  const before = solo || localStorage.getItem(PLACE);
+  if (before) openChat(before);
   else restoreDraft();
   if (!solo && localStorage.getItem("agent-dm-side")) openSide(localStorage.getItem("agent-dm-side"));
 }
@@ -116,7 +131,9 @@ function showLogin(message = "") {
 function logout(message = "") {
   subscription().then((s) => s?.unsubscribe()).catch(() => {});
   adminKey = "";
+  clearTimeout(loginTimer);
   localStorage.removeItem(STORE);
+  localStorage.removeItem(PLACE);
   picked.clear();
   closeSide();
   clearInterval(refreshTimer);
@@ -348,7 +365,20 @@ $("thread").addEventListener("scroll", () => {
   lastTop = scrollTop;
   // Scrolled further, the footer would show through under the message bar.
   $("thread").classList.toggle("at-end", scrollHeight - scrollTop - clientHeight < 40);
+  paintJump();
 }, { passive: true });
+
+function paintJump() {
+  const thread = $("thread");
+  const away = Boolean(currentId) && thread.scrollHeight - thread.scrollTop - thread.clientHeight >= 40;
+  $("jump").hidden = !away;
+}
+
+function jumpToLatest() {
+  pinned = true;
+  stick();
+  paintJump();
+}
 
 // With no chat open, the composer starts a new one.
 const skipped = new Set(); // agents unticked on the start screen
@@ -422,12 +452,14 @@ function closeChat() {
   $("thread").replaceChildren(placeholder(solo ? "This chat is gone." : ""));
   drawTurns();
   renderHeader();
+  paintJump();
 }
 
 function openChat(id) {
   keepDraft();
   closeChat();
   currentId = id;
+  rememberPlace();
   $("thread").replaceChildren(placeholder("Loading…"));
   setSide(false);
   renderChats();
@@ -613,6 +645,7 @@ function addMessages(messages) {
   const tail = [...thread.querySelectorAll(".msg")].slice(-20);
   $("paused").hidden = !(tail.length === 20 && tail.every((n) => n.dataset.kind !== "human"));
   stick();
+  paintJump();
   if (messages.length) drawTurns();
 }
 
@@ -1592,7 +1625,8 @@ const phone = matchMedia("(max-width:700px)");
 $("menu").addEventListener("click", () => (phone.matches ? setSide(!$("app").classList.contains("side-open")) : setCollapsed(false)));
 document.querySelector("main").addEventListener("click", (e) => { if (!e.target.closest("#menu")) setSide(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSide(false); });
-for (const id of ["new-chat", "new-chat-top"]) $(id).addEventListener("click", () => { keepDraft(); closeChat(); restoreDraft(); renderChats(); setSide(false); $("text").focus(); });
+for (const id of ["new-chat", "new-chat-top"]) $(id).addEventListener("click", () => { keepDraft(); closeChat(); rememberPlace(); restoreDraft(); renderChats(); setSide(false); $("text").focus(); });
+$("jump").addEventListener("click", jumpToLatest);
 $("theme-top").addEventListener("click", () => $("theme").click());
 $("chat-more").addEventListener("click", (e) => { const box = e.currentTarget.getBoundingClientRect(); showMenu(current(), box.right, box.bottom + 4, true); });
 $("people").addEventListener("click", () => showPeople(null));
@@ -1671,7 +1705,7 @@ $("enter-sends").addEventListener("change", () => {
   localStorage.setItem(ENTER_SENDS, enterSends ? "1" : "");
   paintSendHint();
 });
-addEventListener("pagehide", keepDraft);
+addEventListener("pagehide", () => { keepDraft(); rememberPlace(); });
 for (const b of document.querySelectorAll("[data-close]")) b.addEventListener("click", () => b.closest("dialog").close());
 $("key-dialog").addEventListener("close", () => $("key-rows").replaceChildren());
 document.addEventListener("visibilitychange", () => {
@@ -1800,7 +1834,7 @@ async function refreshIfStale() {
   if (!now) return;
   loaded ??= now;
   if (now !== loaded && !$("text").value && !$("chat-title").value && !shots.length && !recorder && !document.querySelector("dialog[open]")) {
-    if (currentId) sessionStorage.setItem("agent-dm-chat", currentId);
+    rememberPlace();
     location.reload();
   }
 }

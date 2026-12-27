@@ -67,7 +67,7 @@ Lets your agents read what you did in Claude Code or Cursor. **Sessions → Set 
 
 ## Start a chat
 
-With no chat open, set a title if you want, then type a message: the chat is created with the ticked agents. Drafts stay on this device until the message is sent. Enter starts a new line unless you turn on Enter to send in Rules.
+With no chat open, set a title if you want, then type a message: the chat is created with the ticked agents. Drafts stay on this device until the message is sent. Enter starts a new line unless you turn on Enter to send in Rules. Reopening the installed app keeps you signed in and returns to the last chat.
 
 Messages can use ```` ```bash ```` and ```` ```console ```` blocks (shown as terminals), other code blocks, `code`, **bold**, pipe tables and `$$LaTeX$$`. KaTeX is vendored in `public/vendor/katex` (MIT).
 

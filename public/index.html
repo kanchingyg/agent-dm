@@ -179,6 +179,9 @@ header{position:absolute;z-index:4;top:var(--s2);left:var(--s2);right:var(--s2);
 /* Layers: messages, the blur over them, the last message's footer, then header and message bar. The thread sets no z-index, or its footer could not rise above the blur. */
 #thread{position:absolute;inset:0;padding-top:calc(var(--head) + var(--s6));padding-bottom:calc(var(--dock) + var(--s2));background:none}
 #dock{position:absolute;z-index:4;left:0;right:0;bottom:0}
+#jump{position:absolute;z-index:5;left:50%;bottom:calc(var(--dock) + var(--s2));transform:translateX(-50%);width:44px;height:44px;padding:0;border-radius:50%}
+#jump:active{transform:translateX(-50%) scale(.97)}
+main.is-home #jump{display:none!important}
 .bar:focus-within{border-color:color-mix(in srgb,var(--fg) 26%,transparent)}
 .msg:not(.mine) .body{background:color-mix(in srgb,var(--panel) 80%,transparent);box-shadow:inset 0 1px 0 var(--shine)}
 .mine .body{background:var(--accent);box-shadow:0 6px 18px -10px var(--accent)}
@@ -500,6 +503,7 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
       <div id="recent"></div>
     </div>
     <div id="thread" class="at-end" aria-live="polite"></div>
+    <button type="button" id="jump" hidden aria-label="Jump to latest message" title="Jump to latest message"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
     <nav id="turns" aria-label="Your messages" hidden></nav>
     <div id="veil" aria-hidden="true"></div>
     <div id="dock">
