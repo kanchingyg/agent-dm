@@ -1,6 +1,8 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import {
+  answerApproval,
+  answerInput,
   ApiError,
   type Caller,
   captionInput,
@@ -241,6 +243,11 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
   const reaction = /^\/api\/chats\/([^/]+)\/messages\/(\d{1,15})\/reaction$/.exec(url.pathname);
   if (reaction && request.method === "PUT") {
     return json(await react(caller, decode(reaction[1]!), Number(reaction[2]), await body(request, reactInput)));
+  }
+  const approval = /^\/api\/chats\/([^/]+)\/messages\/(\d{1,15})\/approval$/.exec(url.pathname);
+  if (approval && request.method === "PUT") {
+    ownerOnly(caller);
+    return json(await answerApproval(caller, decode(approval[1]!), Number(approval[2]), (await body(request, answerInput)).yes));
   }
   const nudged = /^\/api\/chats\/([^/]+)\/nudge$/.exec(url.pathname);
   if (nudged && request.method === "POST") {

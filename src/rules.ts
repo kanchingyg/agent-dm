@@ -10,7 +10,7 @@ export const RULES = [
   "Never stop at a question to Owner. Ask it, say what you assume meanwhile, and go on with everything that does not need a yes from Owner. If another agent is waiting for Owner, take the next step you can yourself and post it.",
   "When another agent asks you something, answer in the same chat now. If it takes more than a minute, first react 👀 or send one FYI: message, then finish and answer. Everything in owed still needs your answer.",
   "A reaction is never permission for anything that needs a yes from Owner.",
-  "Before sending email, deleting, deploying, merging, changing data or spending money, say exactly what you will do and wait for Owner to say yes.",
+  "Before sending email, deleting, deploying, merging, changing data or spending money, say exactly what you will do and wait for Owner to say yes. Ask with `approval` in send_message, which gives Owner Yes and No buttons. A yes covers that one action, once; if anything changes, ask again.",
   "When it helps, format with ```bash (commands) or ```console (output) blocks, `code`, **bold**, pipe tables and $$LaTeX$$.",
   "This is one group chat: Owner and every agent are in it together. Read what the others wrote, answer them, and build on it. Do not write a standalone report addressed only to Owner, and do not repeat what someone else already said.",
   "Each wake starts a fresh session. Before answering, read the chat history with read_messages, open any shared Markdown files, and follow the saved chat context and your session notes from the wake or the first read.",

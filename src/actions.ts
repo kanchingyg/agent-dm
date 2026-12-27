@@ -35,10 +35,17 @@ const noteInput = z.object({
   name: z.string().trim().max(80).describe("File name ending in .md"),
   text: z.string().describe("Markdown contents"),
 });
+const approvalInput = z.object({
+  action: z.string().trim().min(1).max(200).describe("The one thing you will do, for example: Deploy commit 5d37548"),
+  target: z.string().trim().min(1).max(200).describe("Exactly what it changes, and any cost"),
+  undo: z.string().trim().min(1).max(200).optional().describe("How it can be undone"),
+});
+export const answerInput = z.object({ yes: z.boolean() });
 export const sendInput = z.object({
   text: messageText.default(""),
   reply_to: replyTo,
   files: z.array(noteInput).max(FILES_MAX).optional().describe("Markdown files for a long report, a wide table or tall math"),
+  approval: approvalInput.optional().describe("Shows Owner this message with Yes and No buttons. The answer arrives as a message from Owner and wakes you. It covers this action once."),
 });
 /** Text may be empty when there are images or Markdown files. */
 export const captionInput = z.object({ text: messageText.default(""), reply_to: replyTo });
@@ -154,9 +161,11 @@ export async function sendMessage(
 ): Promise<{ message: Message; waiting_for?: Waiting[]; next?: string }> {
   const guest = caller.seat?.role === "guest";
   const max = guest ? GUEST_TEXT_MAX : AGENT_TEXT_MAX;
-  if (!input.text && !images.length && !files.length) {
+  const text = input.text || (input.approval ? `QUESTION: ${input.approval.action}` : "");
+  if (!text && !images.length && !files.length) {
     throw new ApiError(400, "invalid_request", "Write a message or attach a Markdown file, then send it again.");
   }
+  if (input.approval && (guest || caller.kind !== "agent")) throw new ApiError(403, "forbidden", "Only Owner's own agents can ask for an approval, so send this as a plain message.");
   const problem = noteProblem(files);
   if (problem) throw new ApiError(problem.status, problem.code, problem.message);
   if (caller.kind === "agent" && input.text.length > max) {
@@ -166,25 +175,30 @@ export async function sendMessage(
     throw new ApiError(429, "rate_limited", "Too many messages, so wait a minute and try again.");
   }
   const chat = await chatFor(caller, chatId);
-  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, input.text, images, input.reply_to ?? null, files);
+  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, text, images, input.reply_to ?? null, files, input.approval ?? null);
   if ("error" in result) {
     if (result.error === "unread_messages") await directory().read(caller.name, [{ id: chatId, last: result.messages.at(-1)!.id }]);
     throw new ApiError(409, result.error, rejection(result));
   }
-  const { message, replied } = result;
+  return announce(caller, chatId, result);
+}
+
+/** Tells everyone concerned about a stored message. */
+async function announce(caller: Caller, chatId: string, { message, replied }: { message: Message; replied: string | null }): Promise<{ message: Message; waiting_for?: Waiting[]; next?: string }> {
+  const chat = chatObject(chatId);
   try {
     await directory().touch({
       chatId,
       messageId: message.id,
       at: Date.parse(message.created_at),
       sender: caller.name,
-      guest,
+      guest: caller.seat?.role === "guest",
       fromPerson: caller.kind === "human",
       text: message.text,
       replied,
     });
     await chat.refresh();
-    if (!caller.owner) waitUntil(notifyOwner(noticeKind(message.text)));
+    if (!caller.owner) waitUntil(notifyOwner(message.approval ? "question" : noticeKind(message.text)));
     const waiting = caller.kind === "agent" ? await waitingFor(caller, chatId) : [];
     if (waiting.length) return { message, waiting_for: waiting, next: WAIT };
   } catch (error) {
@@ -192,6 +206,15 @@ export async function sendMessage(
     console.error(error);
   }
   return { message };
+}
+
+/** Owner's Yes or No on an approval card. */
+export async function answerApproval(caller: Caller, chatId: string, messageId: number, yes: boolean) {
+  const result = await (await chatFor(caller, chatId)).answer(caller.name, messageId, yes);
+  if (!("error" in result)) return announce(caller, chatId, result);
+  if (result.error === "answered") throw new ApiError(409, "answered", "You already answered this one.");
+  if (result.error === "expired") throw new ApiError(409, "expired", "This request is more than a day old, so ask the agent to send it again.");
+  throw new ApiError(404, "not_found", "No such approval in this chat, so check its id.");
 }
 
 export type Waiting = Pick<Ask, "message_id" | "state" | "since"> & { name: string };

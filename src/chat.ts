@@ -17,11 +17,15 @@ export type Message = {
   images?: number[];
   files?: { id: number; name: string }[];
   reactions?: Reactions;
+  approval?: Approval;
 };
+/** What an agent wants Owner to say yes to. `answer` is missing until Owner taps Yes or No. */
+export type ApprovalAsk = { action: string; target: string; undo?: string };
+export type Approval = ApprovalAsk & { answer?: "yes" | "no"; answered_at?: string; expires_at: string };
 export type Note = { name: string; text: string };
 type MessageRow = Pick<Message, "id" | "sender" | "sender_kind" | "text"> & { created_at: number; reply_to: number | null };
-/** What changes after a message is sent: the newest one each participant has read, and reactions by message. */
-export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions> };
+/** What changes after a message is sent: the newest one each participant has read, and reactions and approvals by message. */
+export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions>; approvals: Record<number, Approval> };
 
 export type SendResult =
   | { message: Message; replied: string | null }
@@ -30,6 +34,8 @@ export type SendResult =
 
 export const LOOP_LIMIT = 20;
 export const CONSECUTIVE_LIMIT = 3;
+/** An unanswered approval stops counting after this, so an old card cannot start something out of context. */
+export const APPROVAL_MS = 24 * 60 * 60_000;
 const UNREAD_PAGE = 50;
 /** A guest sees Owner's messages, its own, and those that @name it. `?1` is its name. */
 const GUEST_SEES = "(sender = 'Owner' OR sender = ?1 OR instr(lower(text), '@' || lower(?1)) > 0)";
@@ -58,6 +64,7 @@ export class Chat extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS files_by_message ON files(message_id);
       CREATE TABLE IF NOT EXISTS reactions(message_id INTEGER NOT NULL, who TEXT NOT NULL COLLATE NOCASE, emoji TEXT NOT NULL, PRIMARY KEY(message_id, who)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS approvals(message_id INTEGER PRIMARY KEY, action TEXT NOT NULL, target TEXT NOT NULL, undo TEXT, asked_at INTEGER NOT NULL, answer TEXT, answered_at INTEGER);
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
     `);
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(messages)").toArray();
@@ -70,13 +77,13 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** No await anywhere in here, so the checks and the insert cannot interleave with another send. */
-  send(sender: string, kind: SenderKind, text: string, images: ArrayBuffer[] = [], replyTo: number | null = null, files: Note[] = []): SendResult {
+  send(sender: string, kind: SenderKind, text: string, images: ArrayBuffer[] = [], replyTo: number | null = null, files: Note[] = [], approval: ApprovalAsk | null = null): SendResult {
     const replied = replyTo === null ? null : this.sender(replyTo);
     if (replyTo !== null && replied === null) return { error: "no_such_message" };
     if (kind !== "human") {
       // An agent retrying the chat's newest message gets it back instead of posting twice.
       const newest = this.sql.exec<MessageRow>("SELECT * FROM messages ORDER BY id DESC LIMIT 1").toArray()[0];
-      if (newest?.sender === sender && newest.text === text && this.sameFiles(newest.id, files)) return { message: this.complete([newest])[0]!, replied };
+      if (newest?.sender === sender && newest.text === text && this.sameFiles(newest.id, files) && this.sameApproval(newest.id, approval)) return { message: this.complete([newest])[0]!, replied };
 
       const { messages } = this.unread(sender, kind === "guest");
       if (messages.length) return { error: "unread_messages", messages };
@@ -100,9 +107,50 @@ export class Chat extends DurableObject<Env> {
       .one();
     for (const data of images) this.sql.exec("INSERT INTO images(message_id, data) VALUES (?, ?)", row.id, data);
     for (const file of files) this.sql.exec("INSERT INTO files(message_id, name, data) VALUES (?, ?, ?)", row.id, file.name, file.text);
+    if (approval) {
+      this.sql.exec("INSERT INTO approvals(message_id, action, target, undo, asked_at) VALUES (?, ?, ?, ?, ?)", row.id, approval.action, approval.target, approval.undo ?? null, row.created_at);
+    }
     this.markRead(sender, row.id);
     for (const wake of this.waiters) wake();
     return { message: this.complete([row])[0]!, replied };
+  }
+
+  /**
+   * Owner's one answer to an approval card, posted as a message so it wakes who asked. No await in here, so two
+   * taps cannot both count. The text names only the message: a guest may read Owner's messages, but not the card.
+   */
+  answer(owner: string, messageId: number, yes: boolean): SendResult | { error: "answered" | "expired" } {
+    const card = this.approvals(messageId, messageId)[messageId];
+    if (!card) return { error: "no_such_message" };
+    if (card.answer) return { error: "answered" };
+    if (Date.parse(card.expires_at) <= Date.now()) return { error: "expired" };
+    this.sql.exec("UPDATE approvals SET answer = ?, answered_at = ? WHERE message_id = ?", yes ? "yes" : "no", Date.now(), messageId);
+    return this.send(owner, "human", yes ? `YES to message ${messageId}: do exactly what it asks, once.` : `NO to message ${messageId}: do not do it.`, [], messageId);
+  }
+
+  private approvals(from: number, to: number): Record<number, Approval> {
+    const rows = this.sql.exec<{ message_id: number; action: string; target: string; undo: string | null; asked_at: number; answer: "yes" | "no" | null; answered_at: number | null }>(
+      "SELECT * FROM approvals WHERE message_id BETWEEN ? AND ?",
+      from,
+      to,
+    );
+    return Object.fromEntries(
+      rows.toArray().map(({ message_id, action, target, undo, asked_at, answer, answered_at }) => [
+        message_id,
+        {
+          action,
+          target,
+          ...(undo && { undo }),
+          ...(answer && { answer, answered_at: new Date(answered_at!).toISOString() }),
+          expires_at: new Date(asked_at + APPROVAL_MS).toISOString(),
+        },
+      ]),
+    );
+  }
+
+  private sameApproval(messageId: number, asked: ApprovalAsk | null): boolean {
+    const stored = this.approvals(messageId, messageId)[messageId];
+    return stored?.action === asked?.action && stored?.target === asked?.target && stored?.undo === asked?.undo;
   }
 
   /** Oldest first. Without `after`, the latest `limit`. Holds up to `wait` seconds if there is nothing. */
@@ -146,7 +194,7 @@ export class Chat extends DurableObject<Env> {
 
   marks(): Marks {
     const rows = this.sql.exec<{ participant: string; last_read: number }>("SELECT * FROM cursors WHERE participant != 'Owner'");
-    return { seen: Object.fromEntries(rows.toArray().map((r) => [r.participant, r.last_read])), reactions: this.reactions(0, Number.MAX_SAFE_INTEGER) };
+    return { seen: Object.fromEntries(rows.toArray().map((r) => [r.participant, r.last_read])), reactions: this.reactions(0, Number.MAX_SAFE_INTEGER), approvals: this.approvals(0, Number.MAX_SAFE_INTEGER) };
   }
 
   /** Shows Owner at once what changed outside this chat's own data: whose answer is awaited. */
@@ -242,7 +290,11 @@ export class Chat extends DurableObject<Env> {
     }
     if (guest) return messages;
     const reactions = this.reactions(first, last);
-    for (const m of messages) if (reactions[m.id]) m.reactions = reactions[m.id];
+    const approvals = this.approvals(first, last);
+    for (const m of messages) {
+      if (reactions[m.id]) m.reactions = reactions[m.id];
+      if (approvals[m.id]) m.approval = approvals[m.id];
+    }
     return messages;
   }
 

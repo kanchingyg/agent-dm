@@ -596,7 +596,7 @@ function closeChat() {
   $("text").value = "";
   if ($("chat-title")) $("chat-title").value = "";
   resizeText();
-  marks = { seen: {}, reactions: {}, asks: [] };
+  marks = { seen: {}, reactions: {}, asks: [], approvals: {} };
   setShots([]);
   setNotes([]);
   for (const url of pictures.values()) URL.revokeObjectURL(url);
@@ -828,6 +828,7 @@ function addMessages(messages) {
           ...(m.images ? [el("div", { className: "shots" }, ...m.images.map(picture))] : []),
           ...(m.files ? [el("div", { className: "files" }, ...m.files.map(fileCard))] : []),
           ...(m.text ? [messageBody(m.text)] : []),
+          ...(m.approval ? [approvalCard(m)] : []),
           actions(m)),
         ...(m.sender === "Owner" ? [] : [time])));
     node.dataset.id = m.id;
@@ -884,7 +885,7 @@ function markTurn() {
 }
 
 // What changes after a message is sent: who has read, who reacted, and whose answer is awaited.
-let marks = { seen: {}, reactions: {}, asks: [] };
+let marks = { seen: {}, reactions: {}, asks: [], approvals: {} };
 
 const ago = (iso) => {
   const minutes = Math.floor((Date.now() - new Date(iso)) / 60000);
@@ -929,6 +930,10 @@ function renderMarks() {
   const unseen = !last ? [] : (current()?.participants || []).filter((name) => name !== last.dataset.sender && people.get(name)?.kind === "agent"
     && !(marks.seen[name] >= Number(last.dataset.id)) && newest.get(name)?.message_id !== Number(last.dataset.id));
   if (unseen.length) at(last);
+  for (const [id, approval] of Object.entries(marks.approvals)) {
+    const card = byId.get(Number(id))?.querySelector(".approval");
+    if (card) paintApproval(card, Number(id), approval);
+  }
   for (const node of nodes) {
     const { reactions, asks, seen } = foot.get(node) || { reactions: [], asks: [], seen: [] };
     const missing = node === last ? unseen : [];
@@ -987,6 +992,40 @@ async function setReaction(id, emoji) {
   } catch (err) {
     $("status").textContent = describe(err);
   }
+}
+
+// What an agent wants a yes for. Your tap is sent as a message from you, and it counts once.
+function approvalCard(m) {
+  const { action, target, undo } = m.approval;
+  const card = el("div", { className: "approval", role: "group", ariaLabel: "Approval request" },
+    el("b", { textContent: action }),
+    el("span", { textContent: target }),
+    ...(undo ? [el("span", { className: "muted", textContent: "Undo: " + undo })] : []),
+    el("div", { className: "approval-end" }));
+  paintApproval(card, m.id, m.approval);
+  return card;
+}
+
+function paintApproval(card, id, { answer, answered_at, expires_at }) {
+  const state = answer || (Date.parse(expires_at) <= Date.now() ? "expired" : "open");
+  if (card.dataset.state === state) return;
+  card.dataset.state = state;
+  const button = (label, yes) => el("button", { type: "button", className: yes ? "primary" : "", textContent: label, onclick: () => answerApproval(card, id, yes) });
+  card.lastElementChild.replaceChildren(...(state === "open" ? [button("No", false), button("Yes", true)]
+    : [el("span", { className: "muted", textContent: state === "expired" ? "Expired, not approved" : "You said " + state + ", " + when(answered_at) })]));
+}
+
+async function answerApproval(card, id, yes) {
+  const chat = currentId;
+  const buttons = [...card.querySelectorAll("button")];
+  for (const b of buttons) b.disabled = true;
+  try {
+    await api(chatUrl(chat, "/messages/" + id + "/approval"), { method: "PUT", body: { yes } });
+  } catch (err) {
+    $("status").textContent = describe(err);
+    for (const b of buttons) b.disabled = false;
+  }
+  if (currentId === chat) startPoll(); // shows the answer, also when it was given on another device
 }
 
 async function askAgain(name, button) {
@@ -1135,7 +1174,7 @@ async function startPoll() {
       if (ac.signal.aborted) return;
       lastId = data.last_id;
       addMessages(data.messages);
-      marks = { seen: data.seen, reactions: data.reactions, asks: data.asks };
+      marks = { seen: data.seen, reactions: data.reactions, asks: data.asks, approvals: data.approvals || {} };
       renderMarks();
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
       const empty = $("thread").querySelector(".empty");
