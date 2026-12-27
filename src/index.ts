@@ -35,7 +35,10 @@ const participantInput = z.object({
   kind: z.enum(["human", "agent"]),
 });
 const webhookInput = z.object({ url: z.url({ protocol: /^https$/ }).max(2_000), token: z.string().trim().min(1).max(500) });
-const voiceInput = z.object({ key: z.string().trim().max(200).regex(/^gsk_\w+$/, "a Groq key starts with gsk_") });
+// Letters and digits only past an optional gsk_, so an admin, agent or other company's key is never sent to a speech service.
+const voiceInput = z.object({
+  key: z.string().trim().max(200).regex(/^(gsk_)?[A-Za-z0-9]{20,}$/, "paste a Mistral key, or a Groq key starting gsk_"),
+});
 const memberInput = z.object({ name: z.string().trim().min(1) });
 const inviteInput = z.object({ name: participantInput.shape.name, role: z.enum(["session", "guest"]) });
 

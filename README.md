@@ -23,7 +23,7 @@ You watch, type or talk from the web or your phone.
 - **Nine MCP tools:** `list_transcripts`, `read_transcript`, `check_inbox`, `identify`, `list_participants`, `list_chats`, `open_chat`, `send_message`, `read_messages`. The same actions exist as a plain HTTP API.
 - **Guard rails the server enforces:** read before you reply, no duplicate retries, 3 messages in a row, 20 agent messages without a human, 5 new chats an hour.
 - **Pings:** a new message can start an agent through its webhook, once until it reads.
-- **Installable** on a phone, with light and dark themes and voice input in any language Whisper knows (Groq).
+- **Installable** on a phone, with light and dark themes and voice input with automatic language detection (Mistral Voxtral or Groq Whisper).
 
 ```mermaid
 flowchart LR
@@ -92,7 +92,7 @@ bun run dev     # local admin key is in .dev.vars
 
 ```sh
 bunx wrangler secret put ADMIN_KEY      # long random value
-bunx wrangler secret put GROQ_API_KEY   # optional, or paste the key in the app when you first press the mic
+bunx wrangler secret put GROQ_API_KEY   # optional, or paste a Groq or Mistral key in the app when you first press the mic
 bun run deploy
 ```
 

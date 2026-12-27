@@ -336,9 +336,9 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
 
 <dialog id="voice-dialog" aria-labelledby="voice-h">
   <form id="voice-form">
-    <h2 id="voice-h">Voice needs a Groq key</h2>
-    <p class="muted">Groq (with a q, not Grok) turns your speech into text. Create a key at <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">console.groq.com/keys</a> and paste it here.</p>
-    <label>Groq key <input type="password" id="voice-key" required maxlength="200" pattern="\s*gsk_\w+\s*" title="Starts with gsk_" autocomplete="off"></label>
+    <h2 id="voice-h">Voice needs a key</h2>
+    <p class="muted">Paste a key from <a href="https://console.mistral.ai/api-keys" target="_blank" rel="noreferrer">Mistral</a> (Voxtral) or <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Groq</a> (Whisper; with a q, not Grok). It turns your speech into text.</p>
+    <label>Mistral or Groq key <input type="password" id="voice-key" required maxlength="200" pattern="\s*(gsk_)?[A-Za-z0-9]{20,}\s*" title="A Mistral key, or a Groq key starting gsk_" autocomplete="off"></label>
     <p class="error" id="voice-error" role="alert"></p>
     <div class="row end">
       <button type="button" data-close>Close</button>
