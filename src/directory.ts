@@ -103,7 +103,7 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS waking(participant TEXT PRIMARY KEY COLLATE NOCASE, chat_id TEXT NOT NULL, at INTEGER NOT NULL, tries INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS wake_queue(participant TEXT NOT NULL COLLATE NOCASE, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, sender TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(participant, chat_id, message_id)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS wake_batch(participant TEXT PRIMARY KEY COLLATE NOCASE, due_at INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL DEFAULT 0, batch_id TEXT NOT NULL DEFAULT '') WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS wake_limit(participant TEXT PRIMARY KEY COLLATE NOCASE, retry_at INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS wake_limit(participant TEXT PRIMARY KEY COLLATE NOCASE, retry_at INTEGER NOT NULL, strikes INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS asks(chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, target TEXT NOT NULL COLLATE NOCASE, asker TEXT NOT NULL COLLATE NOCASE, at INTEGER NOT NULL,
         read_at INTEGER, working INTEGER NOT NULL DEFAULT 0, nudges INTEGER NOT NULL DEFAULT 0, nudged_at INTEGER NOT NULL DEFAULT 0, stalled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat_id, message_id, target)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS push(endpoint TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -123,6 +123,8 @@ export class Directory extends DurableObject<Env> {
     if (!wakeCols.some((c) => c.name === "retry_at")) this.sql.exec("ALTER TABLE waking ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0");
     const batchCols = this.sql.exec<{ name: string }>("PRAGMA table_info(wake_batch)").toArray();
     if (!batchCols.some((c) => c.name === "batch_id")) this.sql.exec("ALTER TABLE wake_batch ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''");
+    const limitCols = this.sql.exec<{ name: string }>("PRAGMA table_info(wake_limit)").toArray();
+    if (!limitCols.some((c) => c.name === "strikes")) this.sql.exec("ALTER TABLE wake_limit ADD COLUMN strikes INTEGER NOT NULL DEFAULT 0");
   }
 
   /** Recorder used to be a participant. Keep its key and the saved sessions, and drop the person. */
@@ -314,11 +316,12 @@ export class Directory extends DurableObject<Env> {
   /** The ping was not accepted: keep the wait even if the agent reads. A 429 does not count as a try. */
   refused(name: string, retryAfterMs = 0, status = 0): void {
     const tries = this.sql.exec<{ tries: number }>("SELECT tries FROM wake_batch WHERE participant = ?", name).toArray()[0]?.tries ?? 0;
-    const backoff = Math.min(15 * 60_000, 20_000 * 2 ** Math.min(tries, 5));
     const limited = status === 429;
-    const wait = limited ? Math.max(retryAfterMs, retryAfterMs > 0 ? 0 : 60_000) : Math.max(retryAfterMs, backoff);
+    const strikes = limited ? (this.sql.exec<{ strikes: number }>("SELECT strikes FROM wake_limit WHERE participant = ?", name).toArray()[0]?.strikes ?? 0) : 0;
+    const backoff = limited ? Math.min(15 * 60_000, 60_000 * 2 ** Math.min(strikes, 4)) : Math.min(15 * 60_000, 20_000 * 2 ** Math.min(tries, 5));
+    const wait = limited ? (retryAfterMs > 0 ? retryAfterMs : backoff) : Math.max(retryAfterMs, backoff);
     const retryAt = Date.now() + wait;
-    this.sql.exec("INSERT OR REPLACE INTO wake_limit VALUES (?, ?)", name, retryAt);
+    this.sql.exec("INSERT OR REPLACE INTO wake_limit VALUES (?, ?, ?)", name, retryAt, limited ? strikes + 1 : 0);
     this.sql.exec(
       "UPDATE wake_batch SET failed = 1, tries = tries + ?, retry_at = ?, due_at = ? WHERE participant = ?",
       limited ? 0 : 1,

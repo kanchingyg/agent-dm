@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { retryAfterMs, ring } from "../src/doorbell";
+import { refuseKind, retryAfterMs, ring, WAKE_TEXT_MAX, wakeText } from "../src/doorbell";
 import { ADMIN, call, code, type Failure, flushWakes, open, participant, read, type Read, send } from "./helpers";
 
 type Inbox = { rules: string; chats: { id: string; messages: Read["messages"]; more: boolean }[] };
@@ -104,6 +104,7 @@ describe("safeguards", () => {
     const ping = JSON.parse(init!.body as string);
     expect(ping).toMatchObject({ event: "message", chat_id: chat.id, context: ping.text, title: "t" });
     expect(ping.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} private words`]);
+    expect(ping.text).toContain(`@${b.name} private words`);
     expect(ping.recent.some((line: { text: string }) => line.text.includes("private words"))).toBe(true);
     expect(ping.read_first).toContain("read_messages");
     expect(JSON.stringify(ping)).not.toContain("secret");
@@ -404,6 +405,44 @@ describe("safeguards", () => {
     spy.mockRestore();
   });
 
+  it("puts the permitted wake in text, which is all a Claude routine receives", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    await ring([{ url: "https://hooks.example.com/text", token: "secret", participant: "Duet" }], "message", {
+      chat_id: "chat-1",
+      title: "Reader",
+      saved_context: "Ship the reader.",
+      session: { step: "draft the table" },
+      session_version: 2,
+      messages: [{ id: 4, chat_id: "chat-1", sender: "Owner", text: "check the table" }],
+      recent: [{ id: 3, sender: "Owner", text: "earlier line" }],
+    });
+    const ping = JSON.parse(spy.mock.calls[0]![1]!.body as string);
+    expect(ping.text).toContain("check the table");
+    expect(ping.text).toContain("Ship the reader.");
+    expect(ping.text).toContain("draft the table");
+    expect(ping.text).not.toContain("earlier line");
+    expect(ping.context).toBe(ping.text);
+    expect(ping.text.length).toBeLessThanOrEqual(WAKE_TEXT_MAX);
+    spy.mockRestore();
+  });
+
+  it("keeps a guest wake free of chat lines", () => {
+    const text = wakeText("message", { chat_id: "chat-guest" });
+    expect(text).toContain("chat_id: chat-guest");
+    expect(text).not.toContain("saved_context:");
+    expect(text).not.toContain("messages:");
+    expect(text).not.toContain("\nsession:");
+  });
+
+  it("caps wake text at the routine limit", () => {
+    const text = wakeText("message", {
+      chat_id: "chat-1",
+      messages: [{ id: 1, chat_id: "chat-1", sender: "Owner", text: "x".repeat(WAKE_TEXT_MAX) }],
+    });
+    expect(text.length).toBe(WAKE_TEXT_MAX);
+    expect(text.endsWith("Call read_messages for this chat_id.")).toBe(true);
+  });
+
   it("reads Retry-After as seconds", () => {
     expect(retryAfterMs("120")).toBe(120_000);
     expect(retryAfterMs(null)).toBe(0);
@@ -411,11 +450,40 @@ describe("safeguards", () => {
 
   it("does not log a refused webhook body", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("echo private words Bearer tok_secret", { status: 429, headers: { "Retry-After": "9" } }));
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "echo private words Bearer tok_secret" } }), { status: 429, headers: { "Retry-After": "9" } }));
     await ring([{ url: "https://hooks.example.com/x", token: "secret" }], "test");
-    expect(spy.mock.calls.map((call) => String(call[0])).join("\n")).not.toContain("private words");
-    expect(spy.mock.calls.map((call) => String(call[0])).join("\n")).not.toContain("tok_secret");
+    const logged = spy.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(logged).toContain("rate_limit_error");
+    expect(logged).not.toContain("private words");
+    expect(logged).not.toContain("tok_secret");
+    expect(refuseKind("not json")).toBeUndefined();
     fetchSpy.mockRestore();
+    spy.mockRestore();
+  });
+
+  it("backs off a 429 that has no Retry-After, without counting a try", async () => {
+    const { b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("no", { status: 429 }));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "secret" } });
+    spy.mockClear();
+    await send(chat.id, ADMIN, `@${b.name} limited`);
+    await flushWakes();
+    const directory = env.DIRECTORY.getByName("directory");
+    const wait = () => runInDurableObject(directory, (_instance, state) => state.storage.sql.exec<{ retry_at: number; strikes: number; tries: number }>("SELECT l.retry_at, l.strikes, b.tries FROM wake_limit l JOIN wake_batch b ON b.participant = l.participant WHERE l.participant = ?", b.name).one());
+    const first = await wait();
+    expect(first.tries).toBe(0);
+    expect(first.strikes).toBe(1);
+    expect(first.retry_at).toBeGreaterThan(Date.now() + 50_000);
+    expect(first.retry_at).toBeLessThan(Date.now() + 70_000);
+    await runInDurableObject(directory, async (instance, state) => {
+      state.storage.sql.exec("UPDATE wake_limit SET retry_at = 0 WHERE participant = ?", b.name);
+      state.storage.sql.exec("UPDATE wake_batch SET due_at = 0, retry_at = 0 WHERE participant = ?", b.name);
+      await (instance as { alarm(): Promise<void> }).alarm();
+    });
+    const second = await wait();
+    expect(second.tries).toBe(0);
+    expect(second.strikes).toBe(2);
+    expect(second.retry_at).toBeGreaterThan(Date.now() + 110_000);
     spy.mockRestore();
   });
 
@@ -449,6 +517,8 @@ describe("safeguards", () => {
     const ping = JSON.parse((spy.mock.calls[0]![1] as RequestInit).body as string);
     expect(ping.saved_context).toBe("Ship the reader. https://drive.example/doc");
     expect(ping.messages).toMatchObject([{ text: `@${b.name} go` }]);
+    expect(ping.text).toContain("Ship the reader. https://drive.example/doc");
+    expect(ping.text).toContain(`@${b.name} go`);
     spy.mockRestore();
   });
 
