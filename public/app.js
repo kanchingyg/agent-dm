@@ -14,7 +14,49 @@ let currentId = null;
 let lastId = 0;          // poll cursor: advanced only by reads, never by our own sends
 let poll = null;         // AbortController of the running poll
 let refreshTimer = 0;
-const drafts = new Map();
+const DRAFTS = "agentdm.drafts";
+const ENTER_SENDS = "agentdm.enterSends";
+let enterSends = localStorage.getItem(ENTER_SENDS) === "1";
+
+function draftStore() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DRAFTS) || "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+}
+
+function draftKey(id = currentId) {
+  return id || "";
+}
+
+function keepDraft() {
+  const key = draftKey();
+  const text = $("text").value;
+  const title = currentId ? "" : $("chat-title").value;
+  const all = draftStore();
+  if (!text && !title) delete all[key];
+  else all[key] = currentId ? { text } : { text, title };
+  localStorage.setItem(DRAFTS, JSON.stringify(all));
+  shotDrafts.set(key, shots);
+}
+
+function restoreDraft() {
+  const saved = draftStore()[draftKey()] || {};
+  $("text").value = saved.text || "";
+  if (!currentId) $("chat-title").value = saved.title || "";
+  setShots(shotDrafts.get(draftKey()) || []);
+  resizeText();
+}
+
+function clearDraft(id) {
+  const all = draftStore();
+  delete all[draftKey(id)];
+  localStorage.setItem(DRAFTS, JSON.stringify(all));
+}
+
+function paintSendHint() {
+  $("send").title = enterSends ? "Send (Enter)" : "Send";
+}
 
 const current = () => chats.find((c) => c.id === currentId);
 const chatUrl = (id, tail) => "/api/chats/" + encodeURIComponent(id) + tail;
@@ -60,6 +102,7 @@ async function login(key, remember) {
   const before = sessionStorage.getItem("agent-dm-chat"); // reloaded for a new version
   sessionStorage.removeItem("agent-dm-chat");
   if (solo || before) openChat(solo || before);
+  else restoreDraft();
   if (!solo && localStorage.getItem("agent-dm-side")) openSide(localStorage.getItem("agent-dm-side"));
 }
 
@@ -82,7 +125,6 @@ function logout(message = "") {
   $("log-list").replaceChildren();
   closeChat();
   chats = [];
-  drafts.clear();
   shotDrafts.clear();
   renderChats();
   showLogin(message);
@@ -344,6 +386,7 @@ function renderHeader() {
   $("composer").hidden = !chat && !home;
   document.querySelector("main").classList.toggle("is-home", home);
   $("text").placeholder = home ? "Message your agents" : "Message";
+  paintSendHint();
   if (home) renderHome();
   const asleep = (chat?.participants || []).filter((name) => {
     const p = people.get(name);
@@ -366,6 +409,7 @@ function closeChat() {
   lastId = 0;
   pinned = true;
   $("text").value = "";
+  if ($("chat-title")) $("chat-title").value = "";
   resizeText();
   setReply(null);
   marks = { seen: {}, reactions: {}, asks: [] };
@@ -380,12 +424,6 @@ function closeChat() {
   renderHeader();
 }
 
-function keepDraft() {
-  if (!currentId) return;
-  drafts.set(currentId, $("text").value);
-  shotDrafts.set(currentId, shots);
-}
-
 function openChat(id) {
   keepDraft();
   closeChat();
@@ -394,9 +432,7 @@ function openChat(id) {
   setSide(false);
   renderChats();
   renderHeader();
-  $("text").value = drafts.get(id) || "";
-  setShots(shotDrafts.get(id) || []);
-  resizeText();
+  restoreDraft();
   startPoll();
 }
 
@@ -877,6 +913,7 @@ function resizeText() {
 async function send(event) {
   event.preventDefault();
   let id = currentId;
+  const fromHome = !id;
   const text = $("text").value;
   const sending = [...shots];
   const answering = replyTo;
@@ -888,7 +925,7 @@ async function send(event) {
     if (currentId !== id) return; // moved to another chat meanwhile: it stays a draft
     if (!id) {
       const participants = [...$("with").querySelectorAll("input:checked")].map((i) => i.value);
-      const title = text.trim().split("\n")[0].slice(0, 60) || "Image";
+      const title = $("chat-title").value.trim() || text.trim().split("\n")[0].slice(0, 60) || "Image";
       const { chat } = await api("/api/chats", { method: "POST", body: { title, participants } });
       chats = [chat, ...chats];
       const attached = shots; // may hold more by now
@@ -900,7 +937,11 @@ async function send(event) {
       setSending(true);
     }
     const { message } = await api(chatUrl(id, "/messages"), { method: "POST", body: blobs.length ? messageForm(text, blobs, answering?.id) : { text, reply_to: answering?.id } });
-    drafts.delete(id);
+    clearDraft(id);
+    if (fromHome) {
+      clearDraft("");
+      shotDrafts.delete("");
+    }
     const unsent = (list) => (list || []).filter((s) => !sending.includes(s)); // pasted while this was on its way
     shotDrafts.set(id, unsent(shotDrafts.get(id)));
     if (currentId === id) {
@@ -1551,7 +1592,7 @@ const phone = matchMedia("(max-width:700px)");
 $("menu").addEventListener("click", () => (phone.matches ? setSide(!$("app").classList.contains("side-open")) : setCollapsed(false)));
 document.querySelector("main").addEventListener("click", (e) => { if (!e.target.closest("#menu")) setSide(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSide(false); });
-for (const id of ["new-chat", "new-chat-top"]) $(id).addEventListener("click", () => { keepDraft(); closeChat(); renderChats(); setSide(false); $("text").focus(); });
+for (const id of ["new-chat", "new-chat-top"]) $(id).addEventListener("click", () => { keepDraft(); closeChat(); restoreDraft(); renderChats(); setSide(false); $("text").focus(); });
 $("theme-top").addEventListener("click", () => $("theme").click());
 $("chat-more").addEventListener("click", (e) => { const box = e.currentTarget.getBoundingClientRect(); showMenu(current(), box.right, box.bottom + 4, true); });
 $("people").addEventListener("click", () => showPeople(null));
@@ -1585,6 +1626,11 @@ if (solo) {
 // The other pane changed the theme or logged out.
 addEventListener("storage", (e) => {
   if (e.key === "agent-dm-theme" && e.newValue) { document.documentElement.dataset.theme = e.newValue; paintChrome(); }
+  if (e.key === ENTER_SENDS) {
+    enterSends = e.newValue === "1";
+    $("enter-sends").checked = enterSends;
+    paintSendHint();
+  }
   if (e.key === STORE && !e.newValue) logout();
 });
 $("invite-form").addEventListener("submit", createInvite);
@@ -1605,7 +1651,8 @@ $("thread").addEventListener("scroll", markTurn, { passive: true });
 $("add").addEventListener("click", () => showPeople(currentId));
 $("person-form").addEventListener("submit", createPerson);
 $("composer").addEventListener("submit", send);
-$("text").addEventListener("input", () => { resizeText(); showChoices(); });
+$("text").addEventListener("input", () => { resizeText(); showChoices(); keepDraft(); });
+$("chat-title").addEventListener("input", keepDraft);
 $("text").addEventListener("click", showChoices);
 $("text").addEventListener("blur", () => { $("mentions").hidden = true; });
 $("text").addEventListener("scroll", () => { $("mirror").scrollTop = $("text").scrollTop; }, { passive: true });
@@ -1613,11 +1660,18 @@ $("title").addEventListener("click", () => editTitle($("title"), current()));
 $("text").addEventListener("keydown", (e) => {
   if (pickWithKeys(e)) return;
   // keyCode 229: Safari reports the Enter that ends IME composition this way.
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+  if (enterSends && e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     $("composer").requestSubmit();
   }
 });
+$("enter-sends").checked = enterSends;
+$("enter-sends").addEventListener("change", () => {
+  enterSends = $("enter-sends").checked;
+  localStorage.setItem(ENTER_SENDS, enterSends ? "1" : "");
+  paintSendHint();
+});
+addEventListener("pagehide", keepDraft);
 for (const b of document.querySelectorAll("[data-close]")) b.addEventListener("click", () => b.closest("dialog").close());
 $("key-dialog").addEventListener("close", () => $("key-rows").replaceChildren());
 document.addEventListener("visibilitychange", () => {
@@ -1642,7 +1696,7 @@ setInterval(() => {
   ink.fillStyle = "rgb(0 0 0/.16)";
   ink.fillRect(0, 0, rain.width, rain.height);
   ink.globalCompositeOperation = "source-over";
-  ink.fillStyle = getComputedStyle(rain).getPropertyValue("--gold");
+  ink.fillStyle = getComputedStyle(rain).getPropertyValue("--mark");
   ink.font = '13px "Geist Mono", monospace';
   drops.forEach((y, i) => {
     ink.fillText(glyphs[Math.floor(Math.random() * glyphs.length)], i * 18, y * 18);
@@ -1745,7 +1799,7 @@ async function refreshIfStale() {
   const now = await version().catch(() => null);
   if (!now) return;
   loaded ??= now;
-  if (now !== loaded && !$("text").value && !shots.length && !recorder && !document.querySelector("dialog[open]")) {
+  if (now !== loaded && !$("text").value && !$("chat-title").value && !shots.length && !recorder && !document.querySelector("dialog[open]")) {
     if (currentId) sessionStorage.setItem("agent-dm-chat", currentId);
     location.reload();
   }
@@ -1755,6 +1809,8 @@ setInterval(refreshIfStale, 60000);
 document.addEventListener("visibilitychange", refreshIfStale);
 
 closeChat();
+restoreDraft();
+paintSendHint();
 const saved = localStorage.getItem(STORE);
 if (saved) login(saved, false);
 else showLogin();

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#fffdf9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#141b2a" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-title" content="agent DM">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
@@ -22,28 +22,28 @@
   --t-xs:12px;--t-s:13px;--t-m:15px;--t-l:17px;--t-xl:28px;
   --fast:.14s;--slow:.28s;--ease:cubic-bezier(.2,.8,.2,1);
   --mono:"Geist Mono",ui-monospace,monospace;
-  /* SolProp palette: navy, warm cream, gold */
-  color-scheme:light;--bg:#faf7f1;--side:#f3efe5;--panel:#fffdf9;--fg:#111a2b;--muted:#5d6472;--line:#e2dbcc;--grid:rgb(17 26 43/.035);--hover:#ece6d9;--accent:#111a2b;--on-accent:#faf7f1;--gold:#a9761c;--err:#a8261d;--warn:#fbeecb;--focus:#1d4ed8;--shadow:0 1px 2px rgb(17 26 43/.06),0 8px 24px -12px rgb(17 26 43/.18)}
-:root[data-theme="dark"]{color-scheme:dark;--bg:#181f2f;--side:#131a29;--panel:#222b40;--fg:#efece4;--muted:#a9aebb;--line:#323c55;--grid:rgb(239 236 228/.028);--hover:#2b354d;--accent:#d8b465;--on-accent:#141b2a;--gold:#d8b465;--err:#ff9c92;--warn:#3f3720;--focus:#8fb0ff;--shadow:0 1px 2px rgb(0 0 0/.3),0 10px 28px -12px rgb(0 0 0/.6)}
+  /* Neutral palette: zinc surfaces, near-black or near-white accent */
+  color-scheme:light;--bg:#f4f4f5;--side:#ececee;--panel:#ffffff;--fg:#18181b;--muted:#52525b;--line:#e4e4e7;--grid:rgb(24 24 27/.04);--hover:#e4e4e7;--accent:#18181b;--on-accent:#fafafa;--mark:#3f3f46;--err:#b42318;--warn:#fef3c7;--focus:#2563eb;--shadow:0 1px 2px rgb(24 24 27/.06),0 8px 24px -12px rgb(24 24 27/.18)}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#111113;--side:#18181b;--panel:#1f1f23;--fg:#f4f4f5;--muted:#a1a1aa;--line:#2e2e33;--grid:rgb(244 244 245/.03);--hover:#2a2a2f;--accent:#f4f4f5;--on-accent:#18181b;--mark:#d4d4d8;--err:#fca5a5;--warn:#3f3a22;--focus:#93c5fd;--shadow:0 1px 2px rgb(0 0 0/.3),0 10px 28px -12px rgb(0 0 0/.6)}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 *{scrollbar-width:none}
 ::-webkit-scrollbar{display:none}
-html,body{height:100%;margin:0}
+html,body{height:100%;margin:0;max-width:100%;overflow-x:clip}
 body{background:var(--bg);color:var(--fg);font:var(--t-m)/1.55 Geist,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 button,input,select,textarea{font:inherit;color:inherit}
 button{display:inline-flex;align-items:center;justify-content:center;gap:var(--s2);flex:none;height:var(--h);padding:0 var(--s4);border:1px solid var(--line);border-radius:var(--r-full);background:var(--panel);font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color var(--fast),border-color var(--fast),transform var(--fast) var(--ease),opacity var(--fast)}
-button:hover{background:var(--hover);border-color:var(--gold)}
+button:hover{background:var(--hover);border-color:var(--mark)}
 button:active{transform:scale(.97)}
 button:disabled{opacity:.45;cursor:default;transform:none}
 button.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
-button.primary:hover{background:var(--accent);border-color:var(--gold);box-shadow:var(--shadow)}
+button.primary:hover{background:var(--accent);border-color:var(--mark);box-shadow:var(--shadow)}
 button.icon{width:var(--h);padding:0}
 svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 input,select,textarea{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-m);padding:0 var(--s3);transition:border-color var(--fast)}
 input,select{height:var(--h)}
-input:focus,select:focus{border-color:var(--gold)}
-input[type=checkbox]{height:auto;accent-color:var(--gold)}
+input:focus,select:focus{border-color:var(--mark)}
+input[type=checkbox]{height:auto;accent-color:var(--mark)}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.02em}
 h1{font-size:var(--t-xl)}h2{font-size:var(--t-l)}h3{font-size:var(--t-s)}
@@ -53,12 +53,12 @@ legend,.sub,.meta,#hint{font-family:var(--mono)}
 .muted{color:var(--muted);font-size:var(--t-s)}
 #rules-extra{width:100%;margin-top:var(--s1);padding:var(--s2) var(--s3);resize:vertical}
 .home-notify{display:grid;justify-items:center;margin-top:var(--s4);padding:0 var(--s4);text-align:center}
-.muted a{color:var(--gold)}
+.muted a{color:var(--mark)}
 #login,#thread{background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:32px 32px}
 #login{height:100%;display:grid;place-items:center;padding:var(--s4)}
 #login form{width:min(360px,100%);display:grid;gap:var(--s3);background:var(--panel);border:1px solid var(--line);border-radius:var(--r-xl);padding:var(--s6);box-shadow:var(--shadow);animation:pop var(--slow) var(--ease)}
 #login input{width:100%;margin-top:var(--s1)}
-#app{display:flex;height:100vh;height:100dvh;padding-top:env(safe-area-inset-top)}
+#app{display:flex;height:100vh;height:100dvh;max-width:100%;overflow-x:clip;padding-top:env(safe-area-inset-top)}
 aside{width:280px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:var(--s2);padding:var(--s3);min-height:0}
 /* The same buttons sit at the same spot in the header when the list is hidden, so nothing moves on collapse. */
 .brand{display:flex;align-items:center;gap:var(--s1);flex:none;height:66px;margin:-3px 0 0 9px}
@@ -66,7 +66,7 @@ aside{width:280px;flex:none;background:var(--side);border-right:1px solid var(--
 /* The wordmark from fxapy: a grid of density characters with a wave and a scan running through it. */
 .ascii{display:grid;grid-template-columns:repeat(13,8px);grid-auto-rows:8px;flex:none;width:104px;margin:0 var(--s2);color:var(--fg);font:400 8px/8px ui-monospace,Menlo,monospace;letter-spacing:0;user-select:none;-webkit-user-select:none}
 .ascii i{display:block;overflow:hidden;font-style:normal;text-align:center;white-space:pre}
-.ascii .hot{color:var(--gold);text-shadow:0 0 6px var(--gold)}
+.ascii .hot{color:var(--mark);text-shadow:0 0 6px var(--mark)}
 header .ascii{display:none}
 #login .ascii{justify-self:center;margin:var(--s2) 0}
 #theme .sun,:root[data-theme="dark"] #theme .moon{display:none}
@@ -104,11 +104,12 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .empty{text-align:center;color:var(--muted);margin-top:20vh;animation:in var(--slow) var(--ease)}
 #status,#paused,#composer,#hint{width:100%;max-width:792px;margin:0 auto;padding-left:max(var(--s4),env(safe-area-inset-left));padding-right:max(var(--s4),env(safe-area-inset-right))}
 #paused{width:auto;margin-bottom:var(--s2);padding:var(--s2) var(--s4);border-radius:var(--r-m);background:var(--warn);font-size:var(--t-s)}
-.bar{display:flex;align-items:flex-end;gap:var(--s2);padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-l);box-shadow:var(--shadow);transition:border-color var(--fast)}
+.bar{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:end;gap:var(--s2);padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-l);box-shadow:var(--shadow);transition:border-color var(--fast)}
+.bar>#mentions,.bar>#replying,.bar>#shots{grid-column:1/-1}
 .bar .icon{border-radius:var(--r-m)}
 .field{position:relative;flex:1;min-width:0;display:flex}
 #mirror{position:absolute;inset:0;overflow:hidden;padding:13px var(--s3);line-height:22px;white-space:pre-wrap;overflow-wrap:break-word;color:transparent;pointer-events:none}
-#mirror mark{color:transparent;background:color-mix(in srgb,var(--gold) 26%,transparent);border-radius:5px;box-shadow:0 0 0 2px color-mix(in srgb,var(--gold) 26%,transparent)}
+#mirror mark{color:transparent;background:color-mix(in srgb,var(--mark) 26%,transparent);border-radius:5px;box-shadow:0 0 0 2px color-mix(in srgb,var(--mark) 26%,transparent)}
 #text{position:relative;flex:1;min-width:0;height:var(--h);max-height:200px;resize:none;border:0;background:transparent;padding:13px var(--s3);line-height:22px;outline:none}
 #mic{border-color:transparent;background:transparent}
 #mic:hover{background:var(--hover)}
@@ -119,6 +120,7 @@ dialog{width:min(480px,calc(100vw - 24px));padding:var(--s6);background:var(--pa
 dialog[open]{animation:pop var(--slow) var(--ease)}
 dialog::backdrop{background:rgb(10 14 24/.55);backdrop-filter:blur(3px)}
 dialog form,dialog .stack{display:grid;gap:var(--s3)}
+.enter-pref{margin-top:var(--s4)}
 dialog input:not([type=checkbox]),dialog select{width:100%;margin-top:var(--s1)}
 fieldset{border:1px solid var(--line);border-radius:var(--r-m);margin:0;max-height:200px;overflow-y:auto}
 fieldset label{display:flex;align-items:center;gap:var(--s2);min-height:var(--h-s)}
@@ -138,7 +140,7 @@ legend{font-size:var(--t-xs);text-transform:uppercase}
 .group-head{display:flex;align-items:center;justify-content:space-between;min-height:var(--h-s);margin-top:var(--s4);color:var(--muted);font-size:var(--t-s);font-weight:500}
 .group-head:first-child{margin-top:0}
 .group-head button,.person button{height:32px;padding:0 var(--s3);font-size:var(--t-s)}
-.group-head button{border-color:transparent;background:transparent;color:var(--gold)}
+.group-head button{border-color:transparent;background:transparent;color:var(--mark)}
 .person{display:flex;align-items:center;gap:var(--s3);min-height:56px;padding:var(--s2) 0;border-bottom:1px solid var(--line)}
 .person>.grow{flex:1;min-width:0}
 .person .grow>*{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -148,7 +150,7 @@ legend{font-size:var(--t-xs);text-transform:uppercase}
 .apps label{position:relative;display:flex;align-items:center;gap:var(--s2);padding:var(--s2);border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);font-size:var(--t-s);font-weight:500;cursor:pointer;transition:border-color var(--fast),background-color var(--fast),transform var(--slow) var(--spring)}
 .apps label:hover{background:var(--hover)}
 .apps label:active{transform:scale(.97)}
-.apps label:has(:checked){border-color:var(--gold);box-shadow:inset 0 0 0 1px var(--gold)}
+.apps label:has(:checked){border-color:var(--mark);box-shadow:inset 0 0 0 1px var(--mark)}
 .apps label:has(:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
 .apps input{position:absolute;opacity:0;pointer-events:none}
 .apps .avatar:not([data-brand]){background:var(--muted)}
@@ -167,8 +169,8 @@ legend{font-size:var(--t-xs);text-transform:uppercase}
 .end{justify-content:flex-end}
 code{display:block;margin-top:var(--s1);max-height:96px;overflow-y:auto;padding:var(--s2) var(--s3);border-radius:var(--r-m);background:var(--bg);border:1px solid var(--line);font:var(--t-xs)/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 /* Liquid glass: blurred, lit from above, with a highlight that follows the pointer. */
-:root{--shine:rgb(255 255 255/.75);--sheen:rgb(255 255 255/.55);--aura1:rgb(169 118 28/.13);--aura2:rgb(29 78 216/.08);--spring:cubic-bezier(.3,1.5,.5,1)}
-:root[data-theme="dark"]{--shine:rgb(255 255 255/.09);--sheen:rgb(255 255 255/.08);--aura1:rgb(216 180 101/.17);--aura2:rgb(88 122 255/.17)}
+:root{--shine:rgb(255 255 255/.75);--sheen:rgb(255 255 255/.55);--aura1:rgb(24 24 27/.06);--aura2:rgb(37 99 235/.06);--spring:cubic-bezier(.3,1.5,.5,1)}
+:root[data-theme="dark"]{--shine:rgb(255 255 255/.09);--sheen:rgb(255 255 255/.08);--aura1:rgb(244 244 245/.08);--aura2:rgb(147 197 253/.1)}
 main{container-type:inline-size;position:relative;isolation:isolate;overflow:clip;--head:64px;--dock:120px}
 main::before{content:"";position:absolute;inset:-25%;pointer-events:none;background:radial-gradient(34% 30% at 28% 26%,var(--aura1),transparent 70%),radial-gradient(30% 36% at 76% 70%,var(--aura2),transparent 70%);animation:drift 24s ease-in-out infinite alternate}
 @keyframes drift{to{transform:translate3d(9%,-7%,0) rotate(9deg) scale(1.1)}}
@@ -179,12 +181,12 @@ header{position:absolute;z-index:4;top:var(--s2);left:var(--s2);right:var(--s2);
 #dock{position:absolute;z-index:4;left:0;right:0;bottom:0}
 .bar:focus-within{border-color:color-mix(in srgb,var(--fg) 26%,transparent)}
 .msg:not(.mine) .body{background:color-mix(in srgb,var(--panel) 80%,transparent);box-shadow:inset 0 1px 0 var(--shine)}
-.mine .body{background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 72%,var(--gold)));box-shadow:0 6px 18px -10px var(--accent)}
+.mine .body{background:var(--accent);box-shadow:0 6px 18px -10px var(--accent)}
 .msg{animation-timing-function:var(--spring)}
 .avatar{box-shadow:inset 0 1px 0 rgb(255 255 255/.35),0 2px 8px -3px rgb(0 0 0/.4)}
 button{transition:background-color var(--fast),border-color var(--fast),transform var(--slow) var(--spring),opacity var(--fast)}
 #send svg{transition:transform var(--slow) var(--spring)}
-#hint button{height:var(--h-s);margin-left:var(--s1);padding:0 var(--s3);font-size:var(--t-xs);vertical-align:middle;border-color:var(--gold)}
+#hint button{height:var(--h-s);margin-left:var(--s1);padding:0 var(--s3);font-size:var(--t-xs);vertical-align:middle;border-color:var(--mark)}
 #send:hover svg{transform:translateY(-2px)}
 /* The message bar floats: messages scroll on behind it and fade out below, as in Estudioso. */
 #dock{padding-bottom:max(var(--s6),env(safe-area-inset-bottom))}
@@ -200,18 +202,18 @@ main:not(.is-home) #veil{position:absolute;z-index:1;left:0;right:0;bottom:0;hei
 #turns button:active{transform:none}
 #turns span{display:none;overflow:hidden;text-overflow:ellipsis;max-width:220px}
 #turns i{flex:none;width:9px;height:2px;border-radius:2px;background:currentColor;opacity:.45}
-#turns [aria-current] i{width:13px;height:3px;background:var(--gold);opacity:1}
+#turns [aria-current] i{width:13px;height:3px;background:var(--mark);opacity:1}
 #turns:is(:hover,:focus-within){right:var(--s2);padding:var(--s2);background:var(--panel);border-color:var(--line);box-shadow:var(--shadow)}
 #turns:is(:hover,:focus-within) button{height:32px;border-radius:var(--r-s)}
 #turns:is(:hover,:focus-within) span{display:block}
 #turns button:hover{color:var(--fg);background:var(--hover)}
-#turns [aria-current]{color:var(--gold);font-weight:500}
+#turns [aria-current]{color:var(--mark);font-weight:500}
 main.is-home #turns{display:none}
 @media (max-width:700px),(hover:none){#turns{display:none}}
 /* Sidebar: quiet rows; only the open chat and the row under the pointer have a fill. */
 aside .icon{border-radius:var(--r-s);border-color:transparent;background:transparent;color:var(--muted)}
 aside .icon:hover{background:var(--hover);border-color:transparent;color:var(--fg)}
-#notify[aria-pressed="true"] svg{color:var(--gold)}
+#notify[aria-pressed="true"] svg{color:var(--mark)}
 /* One row, as tall as the message bar and level with it. The highlight glides to the item under the pointer. */
 aside nav{--at:0;--n:5;position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);flex:none;height:68px;margin-bottom:var(--s3);padding:var(--s1);border:1px solid var(--line);border-radius:var(--r-l);background:color-mix(in srgb,var(--panel) 60%,transparent)}
 aside nav::before{content:"";position:absolute;top:var(--s1);bottom:var(--s1);left:var(--s1);width:calc((100% - 2*var(--s1))/var(--n));border-radius:14px;background:var(--hover);opacity:0;transform:translateX(calc(var(--at)*100%));transition:transform var(--slow) var(--spring),opacity var(--fast)}
@@ -264,7 +266,7 @@ header .icon:hover{background:var(--hover);color:var(--fg)}
 .at-end .msg:last-of-type .foot{z-index:2;color:var(--fg);filter:drop-shadow(0 1px 2px rgb(0 0 0/.22))}
 .at-end .msg:last-of-type .foot:not(.only-seen){position:relative}
 .foot button{height:24px;padding:0 var(--s2);font-size:var(--t-xs)}
-.chip[aria-pressed="true"]{border-color:var(--gold);background:color-mix(in srgb,var(--gold) 16%,transparent)}
+.chip[aria-pressed="true"]{border-color:var(--mark);background:color-mix(in srgb,var(--mark) 16%,transparent)}
 .ask{color:var(--fg)}
 .ask:is(.waiting,.read,.working) .avatar{animation:ping 1.6s ease-out infinite}
 .ask.stalled{color:var(--err)}
@@ -279,8 +281,8 @@ header .icon:hover{background:var(--hover);color:var(--fg)}
 .line:is(:focus-within,.open) .acts{opacity:1;pointer-events:auto;transform:none}
 @media (hover:hover){.msg:hover .acts{opacity:1;pointer-events:auto;transform:none}}
 @media (hover:none){.acts button{width:44px;height:40px}.acts{top:-40px}.msg:not(.mine) .acts{left:max(calc(100% - 144px),0px)}}
-.quote{display:block;max-width:min(420px,80%);height:auto;margin:0 0 var(--s1) 36px;padding:2px var(--s3);overflow:hidden;text-overflow:ellipsis;text-align:left;border:0;border-left:3px solid var(--gold);border-radius:0;background:transparent;color:var(--muted);font-size:var(--t-s);font-weight:400}
-.mention,header .who{padding:2px 8px 2px 4px;border-radius:6px;background:color-mix(in srgb,var(--gold) 18%,transparent);color:inherit;font-weight:500;letter-spacing:.015em;white-space:nowrap}
+.quote{display:block;max-width:min(420px,80%);height:auto;margin:0 0 var(--s1) 36px;padding:2px var(--s3);overflow:hidden;text-overflow:ellipsis;text-align:left;border:0;border-left:3px solid var(--mark);border-radius:0;background:transparent;color:var(--muted);font-size:var(--t-s);font-weight:400}
+.mention,header .who{padding:2px 8px 2px 4px;border-radius:6px;background:color-mix(in srgb,var(--mark) 18%,transparent);color:inherit;font-weight:500;letter-spacing:.015em;white-space:nowrap}
 .foot .mention{color:var(--fg)}
 .body{letter-spacing:.006em}
 .mention .avatar{width:16px;height:16px;margin-right:6px;vertical-align:middle;position:relative;top:-1px}
@@ -290,6 +292,14 @@ header .icon:hover{background:var(--hover);color:var(--fg)}
 #replying button{width:28px;height:28px;padding:0;border-color:transparent;background:transparent}
 /* @: who can be mentioned, over the message bar. */
 .bar{--h:48px;position:relative;padding:8px}
+@media (max-width:700px){
+  .bar{grid-template-columns:auto minmax(0,1fr) auto}
+  .bar>#mentions,.bar>#replying,.bar>#shots{grid-row:1}
+  .bar .field{grid-column:1/-1;grid-row:2}
+  #attach{grid-row:3;grid-column:1}
+  #mic{grid-row:3;grid-column:2;justify-self:end}
+  #send{grid-row:3;grid-column:3}
+}
 #mentions{position:absolute;z-index:3;left:0;bottom:calc(100% + var(--s2));width:min(360px,100%);max-height:min(320px,45dvh);overflow-y:auto;padding:6px;border:1px solid var(--line);border-radius:var(--r-l);background:var(--panel);box-shadow:var(--shadow);animation:pop var(--fast) var(--ease)}
 main.is-home #mentions{position:static;flex:0 0 100%;width:100%;order:9;border:0;box-shadow:none;background:transparent}
 #mentions button{width:100%;height:42px;justify-content:flex-start;padding:0 var(--s3) 0 var(--s2);border:0;border-radius:var(--r-m);background:transparent}
@@ -300,14 +310,14 @@ main.is-home #mentions{position:static;flex:0 0 100%;width:100%;order:9;border:0
 #ctx.emoji button{width:40px;height:40px;padding:0;justify-content:center;font-size:20px}
 #title{display:block;max-width:100%;height:auto;padding:0 var(--s2);overflow:hidden;text-overflow:ellipsis;border:0;border-radius:var(--r-s);background:transparent;font:inherit;letter-spacing:inherit}
 #title[hidden],#chats button[hidden]{display:none}
-.title-edit{width:100%;height:32px;padding:0 var(--s2);border:1px solid var(--gold);border-radius:var(--r-s);background:var(--panel);color:var(--fg);font:inherit;letter-spacing:inherit}
+.title-edit{width:100%;height:32px;padding:0 var(--s2);border:1px solid var(--mark);border-radius:var(--r-s);background:var(--panel);color:var(--fg);font:inherit;letter-spacing:inherit}
 header .title-edit{display:block;width:min(520px,100%);margin:0 auto;text-align:center}
 #chats .title-edit{height:52px;font-size:14px}
 header .who{height:26px;gap:6px;color:var(--fg)}
 #title:disabled{opacity:1}
 #title:not(:disabled):hover{background:var(--hover)}
 header button.who{border:0;font-size:inherit;font-weight:500}
-header button.who:hover{background:color-mix(in srgb,var(--gold) 28%,transparent)}
+header button.who:hover{background:color-mix(in srgb,var(--mark) 28%,transparent)}
 #add span{display:none}
 /* A wide window gives the conversation more room. */
 @container (min-width:1100px){.msg{max-width:880px}#composer{max-width:912px}}
@@ -316,7 +326,7 @@ header button.who:hover{background:color-mix(in srgb,var(--gold) 28%,transparent
 .who.silent .avatar{outline:2px solid var(--err);outline-offset:1px}
 .who.pinged{color:var(--fg)}
 .who.pinged .avatar{animation:ping 1.3s ease-out infinite}
-@keyframes ping{from{box-shadow:0 0 0 0 var(--gold)}to{box-shadow:0 0 0 7px transparent}}
+@keyframes ping{from{box-shadow:0 0 0 0 var(--mark)}to{box-shadow:0 0 0 7px transparent}}
 a.button{display:inline-flex;align-items:center;justify-content:center;height:var(--h);border-radius:var(--r-full);background:var(--accent);color:var(--on-accent);font-weight:500;text-decoration:none}
 /* Each app's own look: its mark, and a bubble styled the way that app shows replies. */
 .avatar[data-brand]::after{content:"";width:18px;height:18px;background:#fff;-webkit-mask:var(--logo) center/contain no-repeat;mask:var(--logo) center/contain no-repeat}
@@ -337,7 +347,7 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #chats .more{position:absolute;right:var(--s1);top:50%;transform:translateY(-50%);width:var(--h-s);min-height:var(--h-s);height:var(--h-s);padding:0;border-radius:var(--r-s);opacity:0}
 #chats li:hover .more,#chats .more:focus-visible{opacity:1}
 @media (pointer:coarse){#chats .more{opacity:1}}
-#chats button[aria-pressed="true"]{border-color:var(--gold);background:var(--hover)}
+#chats button[aria-pressed="true"]{border-color:var(--mark);background:var(--hover)}
 #selection{gap:var(--s1)}
 #selection button{height:var(--h-s);padding:0 var(--s2);font-size:var(--t-s)}
 #chats .group{padding:var(--s2) var(--s3);font-size:var(--t-xs);color:var(--muted);background:transparent;border:0;min-height:var(--h-s);height:var(--h-s);width:auto;flex-direction:row}
@@ -346,7 +356,7 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #ctx button:hover{background:var(--hover)}
 #ctx .danger{color:var(--err)}
 #pane{flex:1;min-width:0;border:0;border-left:1px solid var(--line);height:100%}
-#drop{position:fixed;z-index:9;top:var(--s2);bottom:var(--s2);right:var(--s2);width:40%;display:grid;place-items:center;border:2px dashed var(--gold);border-radius:var(--r-xl);background:color-mix(in srgb,var(--gold) 14%,transparent);pointer-events:none}
+#drop{position:fixed;z-index:9;top:var(--s2);bottom:var(--s2);right:var(--s2);width:40%;display:grid;place-items:center;border:2px dashed var(--mark);border-radius:var(--r-xl);background:color-mix(in srgb,var(--mark) 14%,transparent);pointer-events:none}
 @media (min-width:701px){
   #app.collapsed aside{display:none}
   #app.collapsed :is(#menu,#new-chat-top,#theme-top){display:inline-flex}
@@ -367,19 +377,18 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
   .who>span:last-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   #members{gap:var(--s2);position:relative}
   #text,#mirror,input,select{font-size:16px}
+  main{--dock:168px}
   /* Bubbles use the whole width: longer lines are easier to read than a narrow column. */
   .line{margin-left:0;max-width:100%}
   .mine .line{max-width:88%}
   .quote,.msg:not(.mine) .foot{margin-left:0}
 }
 /* Images: in the message bar before sending, in the thread after, and full size. */
-.bar{flex-wrap:wrap}
 #shots{display:flex;gap:var(--s2);flex:0 0 100%;overflow-x:auto;padding:var(--s2) var(--s2) 0}
 .draft{animation:pop var(--slow) var(--spring);position:relative;flex:none;width:64px;height:64px;border-radius:var(--r-m);background:var(--hover)}
 .draft img,.shots img{display:block;width:100%;height:100%;object-fit:cover;border-radius:inherit}
 .draft button{position:absolute;top:2px;right:2px;width:24px;height:24px;padding:0;font-size:var(--t-xs);box-shadow:var(--shadow)}
 #attach{border-color:transparent;background:transparent}
-#attach{margin-right:calc(-1*var(--s2))}
 #attach:hover{background:var(--hover)}
 .shots{display:flex;flex-wrap:wrap;gap:var(--s2);max-width:520px;margin-bottom:var(--s1)}
 .mine .shots{justify-content:flex-end}
@@ -391,19 +400,23 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #rain{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:.14}
 main:not(.is-home) #rain,main:not(.is-home) .home{display:none!important}
 main.is-home #thread{display:none}
-main.is-home #dock{top:calc(var(--head) + min(12vh,96px));bottom:auto;max-height:calc(100% - var(--head) - var(--s6));overflow-y:auto}
-.home-title,#with,#recent{width:100%;max-width:792px;margin:0 auto;padding:0 var(--s4)}
+#home{position:absolute;z-index:2;inset:0;overflow:auto;padding:calc(var(--head) + var(--s6)) 0 calc(var(--dock) + var(--s4))}
+.home-title,#chat-name,#with,#recent,.home-notify{width:100%;max-width:792px;margin:0 auto;padding:0 var(--s4)}
 .home-title{font-size:20px;text-align:center;margin-bottom:var(--s4)}
-#with{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--s4);padding-top:var(--s3);font-size:var(--t-s)}
-#with label{display:flex;align-items:center;gap:var(--s2);min-height:var(--h-s)}
-#recent{display:grid;gap:var(--s1);margin-top:var(--s6)}
-#recent button{justify-content:space-between;border-color:transparent;border-radius:var(--r-m);background:transparent}
+#chat-name{display:grid;gap:var(--s1);margin-bottom:var(--s4);font-size:var(--t-s);color:var(--muted);text-align:left}
+#chat-name input{width:100%;background:var(--panel)}
+#with{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--s2);padding-top:var(--s2);font-size:var(--t-s)}
+#with label{display:inline-flex;align-items:center;gap:var(--s2);min-height:36px;padding:0 var(--s3);border:1px solid var(--line);border-radius:var(--r-full);background:var(--panel);cursor:pointer}
+#with label:has(:checked){border-color:var(--fg);background:var(--hover)}
+#with input{accent-color:var(--fg)}
+#recent{display:grid;gap:var(--s1);margin-top:var(--s6);min-width:0}
+#recent button{justify-content:space-between;width:100%;min-width:0;border-color:transparent;border-radius:var(--r-m);background:transparent}
 #recent button:hover{background:var(--hover)}
-#recent span{overflow:hidden;text-overflow:ellipsis}
-#recent time{font:var(--t-xs) var(--mono);color:var(--muted)}
+#recent span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;text-align:left}
+#recent time{flex:none;font:var(--t-xs) var(--mono);color:var(--muted)}
 /* Terminals, code, tables and math, after Estudioso. */
-:root{--t-surface:#f7f3ec;--t-ink:#1a1814;--t-bar:#efebe2;--t-line:#ddd5c8;--t-prompt:#3f7330;--t-err:#b0384c}
-:root[data-theme="dark"]{--t-surface:#141210;--t-ink:#e8dfc8;--t-bar:#0d0c0b;--t-line:rgb(255 255 255/.1);--t-prompt:#c9dfc4;--t-err:#e8b4a8}
+:root{--t-surface:#f4f4f5;--t-ink:#18181b;--t-bar:#ececee;--t-line:#e4e4e7;--t-prompt:#3f7330;--t-err:#b0384c}
+:root[data-theme="dark"]{--t-surface:#18181b;--t-ink:#f4f4f5;--t-bar:#111113;--t-line:rgb(255 255 255/.1);--t-prompt:#86efac;--t-err:#fca5a5}
 .term{margin:var(--s2) 0;border:1px solid var(--t-line);border-radius:10px;overflow:hidden;background:var(--t-surface);color:var(--t-ink);box-shadow:inset 0 2px 4px rgb(0 0 0/.05)}
 .term figcaption{display:flex;align-items:center;gap:6px;padding:3px 6px 3px 12px;background:var(--t-bar);border-bottom:1px solid var(--t-line);font:var(--t-xs) var(--mono)}
 .term figcaption i{width:10px;height:10px;border-radius:50%;background:#e8b4a8}
@@ -421,7 +434,8 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
 .math.block{display:block;overflow-x:auto;overflow-y:hidden}
 .katex{white-space:normal}
 .katex-display{margin:.5em 0}
-::selection{background:#f2d98a;color:#1a1814}
+::selection{background:#dbeafe;color:#18181b}
+:root[data-theme="dark"] ::selection{background:#1e3a5f;color:#f4f4f5}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -476,13 +490,21 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
       </div>
     </header>
     <canvas id="rain" aria-hidden="true"></canvas>
+    <div id="home" class="home">
+      <h3 class="home-title">What should they work on?</h3>
+      <label id="chat-name">Chat title
+        <input id="chat-title" maxlength="100" placeholder="Optional" autocomplete="off">
+      </label>
+      <div id="with" role="group" aria-label="Agents in the new chat"></div>
+      <div class="home-notify"><button type="button" id="notify-home" hidden>Notify me when an agent replies</button><p class="muted" id="notify-note" role="status"></p></div>
+      <div id="recent"></div>
+    </div>
     <div id="thread" class="at-end" aria-live="polite"></div>
     <nav id="turns" aria-label="Your messages" hidden></nav>
     <div id="veil" aria-hidden="true"></div>
     <div id="dock">
     <p class="error" id="status" role="alert"></p>
     <div id="paused" role="status" hidden>Agents are paused after 20 messages in a row. Send a message to let them continue.</div>
-    <h3 class="home home-title">What should they work on?</h3>
     <form id="composer" hidden>
       <div class="bar">
         <div id="mentions" role="listbox" aria-label="Mention someone" hidden></div>
@@ -492,12 +514,9 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
         <button type="button" id="attach" class="icon" aria-label="Add images" title="Add up to 5 images (or paste or drop them)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 18l5-5 3 3 4-4 5 5"/></svg></button>
         <div class="field"><div id="mirror" aria-hidden="true"></div><textarea id="text" rows="1" maxlength="20000" role="combobox" aria-label="Message" aria-autocomplete="list" aria-controls="mentions" aria-expanded="false" placeholder="Message"></textarea></div>
         <button type="button" id="mic" class="icon" aria-label="Record voice message" aria-pressed="false" title="Speak"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
-        <button class="primary icon" id="send" aria-label="Send" title="Send (Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+        <button class="primary icon" id="send" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
       </div>
-      <div id="with" class="home" role="group" aria-label="Agents in the new chat"></div>
     </form>
-    <div class="home home-notify"><button type="button" id="notify-home" hidden>Notify me when an agent replies</button><p class="muted" id="notify-note" role="status"></p></div>
-    <div id="recent" class="home"></div>
     <div id="hint" hidden><span></span> <button type="button" id="fix-pings">Set up pings</button></div>
     </div>
   </main>
@@ -567,6 +586,8 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
     <p class="error" id="rules-error" role="alert"></p>
     <div class="row end"><button type="button" data-close>Close</button><button class="primary" id="rules-save">Save</button></div>
   </form>
+  <label class="row enter-pref"><input type="checkbox" id="enter-sends"> Press Enter to send</label>
+  <p class="muted">Saved on this device. When off, Enter starts a new line.</p>
 </dialog>
 
 <dialog id="voice-dialog" aria-labelledby="voice-h">

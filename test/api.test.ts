@@ -12,6 +12,12 @@ describe("api", () => {
     expect(add.status).toBe(403);
   });
 
+  it("opens a chat with the title the owner chose", async () => {
+    const response = await call("/api/chats", ADMIN, { method: "POST", json: { title: "Bridge check", participants: [] } });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ chat: { title: "Bridge check" } });
+  });
+
   it("opens a chat by name in any casing and delivers messages", async () => {
     const a = await participant();
     const b = await participant();
