@@ -15,9 +15,15 @@ import {
   directory,
   isOwnerName,
   listChats,
+  createFolder,
+  folderCreateInput,
+  folderHistory,
+  folderSaveInput,
   listFacts,
+  listFolder,
   listPeople,
   memory,
+  readFolder,
   notifyOwner,
   nudge,
   OWNER,
@@ -26,6 +32,7 @@ import {
   react,
   reactInput,
   readFile,
+  saveFolder,
   readImage,
   readInput,
   readMessages,
@@ -255,6 +262,20 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
   if (approval && request.method === "PUT") {
     ownerOnly(caller);
     return json(await answerApproval(caller, decode(approval[1]!), Number(approval[2]), (await body(request, answerInput)).yes));
+  }
+  const folder = /^\/api\/chats\/([^/]+)\/folder(?:\/(\d{1,15})(?:\/(history)(?:\/(\d{1,15}))?)?)?$/.exec(url.pathname);
+  if (folder) {
+    const chatId = decode(folder[1]!);
+    const fileId = folder[2] ? Number(folder[2]) : 0;
+    if (!folder[2] && request.method === "GET") return json(await listFolder(caller, chatId));
+    if (!folder[2] && request.method === "POST") return json(await createFolder(caller, chatId, await body(request, folderCreateInput)), 201);
+    if (folder[2] && !folder[3] && request.method === "GET") {
+      const version = url.searchParams.get("version");
+      return json(await readFolder(caller, chatId, fileId, version ? Number(version) : undefined));
+    }
+    if (folder[2] && !folder[3] && request.method === "PUT") return json(await saveFolder(caller, chatId, fileId, await body(request, folderSaveInput)));
+    if (folder[3] === "history" && !folder[4] && request.method === "GET") return json(await folderHistory(caller, chatId, fileId));
+    if (folder[4] && request.method === "GET") return json(await readFolder(caller, chatId, fileId, Number(folder[4])));
   }
   const summary = /^\/api\/chats\/([^/]+)\/(summary|memory)$/.exec(url.pathname);
   if (summary?.[2] === "summary" && request.method === "POST") return json(await saveSummary(caller, decode(summary[1]!), await body(request, summaryInput)), 201);

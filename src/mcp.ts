@@ -5,18 +5,25 @@ import {
   ApiError,
   type Caller,
   checkInbox,
+  createFolder,
   directory,
+  folderCreateInput,
+  folderHistory,
+  folderSaveInput,
   identify,
   identifyInput,
   listChats,
   listFacts,
+  listFolder,
   listPeople,
   openChat,
   openChatInput,
   react,
   reactInput,
   readFile,
+  readFolder,
   readInput,
+  saveFolder,
   readMessages,
   saveFact,
   saveSummary,
@@ -151,6 +158,55 @@ export function createServer(caller: Caller) {
       inputSchema: settleInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(settleFact(caller, chat_id, input)),
+  );
+
+  server.registerTool(
+    "list_folder",
+    {
+      annotations: { readOnlyHint: true },
+      description: "List the shared Markdown files in a chat folder. Guests cannot use the folder.",
+      inputSchema: z.object({ chat_id: chatId }),
+    },
+    ({ chat_id }) => result(listFolder(caller, chat_id)),
+  );
+  server.registerTool(
+    "read_folder_file",
+    {
+      annotations: { readOnlyHint: true },
+      description: "Read one shared folder file. Pass version to read an older copy. Keep the version if you will save.",
+      inputSchema: z.object({ chat_id: chatId, file_id: z.number().int().positive(), version: z.number().int().positive().optional() }),
+    },
+    ({ chat_id, file_id, version }) => result(readFolder(caller, chat_id, file_id, version)),
+  );
+  server.registerTool(
+    "save_folder_file",
+    {
+      description: "Create a shared Markdown file, or save a new version. To save, pass file_id and the version from the last read. A stale version is refused so two edits cannot overwrite each other. Keep stable row IDs and the columns claim, value, status and source if the file is a ledger.",
+      inputSchema: folderSaveInput.partial({ version: true }).extend({
+        chat_id: chatId,
+        file_id: z.number().int().positive().optional(),
+        name: folderCreateInput.shape.name.optional(),
+      }),
+    },
+    ({ chat_id, file_id, name, text, version }) =>
+      result(
+        file_id
+          ? version
+            ? saveFolder(caller, chat_id, file_id, { text, version })
+            : Promise.reject(new ApiError(400, "invalid_request", "Pass the version from the last read."))
+          : name
+            ? createFolder(caller, chat_id, { name, text })
+            : Promise.reject(new ApiError(400, "invalid_request", "Pass a file name to create a file, or a file id and version to save one.")),
+      ),
+  );
+  server.registerTool(
+    "folder_history",
+    {
+      annotations: { readOnlyHint: true },
+      description: "List saved versions of one shared folder file, newest first.",
+      inputSchema: z.object({ chat_id: chatId, file_id: z.number().int().positive() }),
+    },
+    ({ chat_id, file_id }) => result(folderHistory(caller, chat_id, file_id)),
   );
 
   server.registerTool(

@@ -321,6 +321,7 @@ function showMenu(c, x, y, fromHeader = false) {
       tile("People", "Add participant", "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75", () => showPeople(c.id)),
       tile("Context", "Chat context", "M5 6h14M5 12h14M5 18h9", () => editContext(c)),
       tile("Memory", "Summary and facts", "M4 5h16M4 10h16M4 15h9M16 17l2 2 4-4", () => openMemory(c)),
+      tile("Folder", "Shared Markdown files", "M4 7h6l2 2h8v10H4z", () => openFolder(c)),
       tile("Notes", "Open transcript", "M6 3h8l4 4v14H6zM9 12h6M9 16h6", () => openTranscript(c)),
       tile("Save", "Download as Markdown", "M12 4v12M7 11l5 5 5-5M5 20h14", () => downloadChat(c)),
     ] : [tile("New chat", "New chat", "M12 5v14M5 12h14", startNewChat)];
@@ -438,6 +439,64 @@ async function openMemory(c) {
       ...(summary ? ["## Summary up to message " + summary.upto_id, ...summary.sections.map((s) => "### " + s.title + "\n\n" + s.text + (s.owner_said || []).map((o) => "\n\nYou, " + o.id + ": " + o.text).join(""))] : []),
     ].join("\n\n");
     if ($("reader").open) $("reader-body").replaceChildren(text ? rich(text, true) : el("p", { className: "muted", textContent: "Nothing yet. Agents add facts as they work, and a summary once the chat gets long." }));
+  } catch (err) {
+    if ($("reader").open) $("reader-body").replaceChildren(el("p", { className: "error", textContent: describe(err) }));
+  }
+}
+
+async function openFolder(c) {
+  openReader("Folder", el("p", { className: "muted", textContent: "Loading…" }));
+  try {
+    const { files } = await api(chatUrl(c.id, "/folder"));
+    if ($("reader").open) showFolderList(c, files);
+  } catch (err) {
+    if ($("reader").open) $("reader-body").replaceChildren(el("p", { className: "error", textContent: describe(err) }));
+  }
+}
+
+function showFolderList(c, files) {
+  const name = el("input", { type: "text", maxLength: 80, placeholder: "ledger.md", ariaLabel: "New file name" });
+  $("reader-body").replaceChildren(
+    el("p", { className: "muted", textContent: "Shared Markdown for you and this chat's agents. A save keeps the version you opened." }),
+    el("div", { className: "folder-new" }, name, el("button", { type: "button", textContent: "Create", onclick: () => editFolder(c, { name: name.value.trim(), text: "", version: 0 }) })),
+    ...(files.length ? files.map((file) => el("button", { type: "button", className: "file-card", onclick: () => editFolder(c, file) }, file.name, el("small", { textContent: "Version " + file.version + " · " + file.updated_by }))) : [el("p", { className: "muted", textContent: "No files yet." })]),
+  );
+}
+
+async function editFolder(c, file) {
+  const creating = !file.id;
+  openReader(creating ? "New file" : file.name, el("p", { className: "muted", textContent: "Loading…" }));
+  try {
+    const doc = creating ? { name: file.name, text: "", version: 0 } : await api(chatUrl(c.id, "/folder/" + file.id));
+    const history = creating ? [] : (await api(chatUrl(c.id, "/folder/" + file.id + "/history"))).history;
+    const text = el("textarea", { className: "folder-text", value: doc.text, ariaLabel: "File text" });
+    text.value = doc.text;
+    const warn = el("p", { className: "error", hidden: true });
+    const save = el("button", { type: "button", textContent: "Save", onclick: async () => {
+      warn.hidden = true;
+      try {
+        const saved = creating
+          ? await api(chatUrl(c.id, "/folder"), { method: "POST", body: { name: doc.name, text: text.value } })
+          : await api(chatUrl(c.id, "/folder/" + doc.id), { method: "PUT", body: { text: text.value, version: doc.version } });
+        await editFolder(c, saved);
+      } catch (err) {
+        warn.hidden = false;
+        warn.textContent = err.status === 409 ? "Someone else saved this file. Your text is still here. Open the saved copy before you save again." : describe(err);
+      }
+    } });
+    $("reader-body").replaceChildren(
+      el("button", { type: "button", textContent: "All files", onclick: () => openFolder(c) }),
+      el("p", { className: "muted", textContent: creating ? doc.name : "Version " + doc.version + " · " + doc.updated_by }),
+      text,
+      warn,
+      save,
+      ...(history.length > 1 ? [el("p", { className: "muted", textContent: "History" }), ...history.map((row) => el("button", { type: "button", className: "file-card", onclick: async () => {
+        const old = await api(chatUrl(c.id, "/folder/" + doc.id + "?version=" + row.version));
+        text.value = old.text;
+        warn.hidden = false;
+        warn.textContent = "Showing version " + row.version + " by " + row.updated_by + ". Save writes a new version from this text.";
+      } }, "Version " + row.version, el("small", { textContent: row.updated_by })))] : []),
+    );
   } catch (err) {
     if ($("reader").open) $("reader-body").replaceChildren(el("p", { className: "error", textContent: describe(err) }));
   }

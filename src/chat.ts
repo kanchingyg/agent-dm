@@ -25,6 +25,17 @@ export type Message = {
 export type ApprovalAsk = { action: string; target: string; undo?: string };
 export type Approval = ApprovalAsk & { answer?: "yes" | "no"; answered_at?: string; expires_at: string };
 export type Note = { name: string; text: string };
+export type FolderFile = { id: number; name: string; version: number; updated_at: string; updated_by: string };
+export type FolderDoc = FolderFile & { text: string };
+type FolderRow = { id: number; name: string; text?: string; version: number; updated_at: number; updated_by: string };
+const FOLDER_MAX = 20;
+const toFolderFile = (row: FolderRow): FolderFile => ({
+  id: row.id,
+  name: row.name,
+  version: row.version,
+  updated_at: new Date(row.updated_at).toISOString(),
+  updated_by: row.updated_by,
+});
 type FactRow = { id: number; claim: string; value: string; source: string | null; message_id: number | null; by: string; created_at: number; withdrawn: number; replaced_by: number | null };
 const FACT = "id, claim, value, source, message_id, by, created_at, withdrawn, replaced_by";
 const toFact = ({ source, message_id, created_at, withdrawn, replaced_by, ...row }: FactRow): Fact => ({
@@ -86,6 +97,8 @@ export class Chat extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY AUTOINCREMENT, claim TEXT NOT NULL, value TEXT NOT NULL, source TEXT, message_id INTEGER, by TEXT NOT NULL, created_at INTEGER NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0, replaced_by INTEGER, embedding BLOB);
       CREATE TABLE IF NOT EXISTS conflicts(a INTEGER NOT NULL, b INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(a, b)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS folder(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, text TEXT NOT NULL, version INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS folder_history(file_id INTEGER NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY(file_id, version)) WITHOUT ROWID;
     `);
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(messages)").toArray();
     if (!columns.some((c) => c.name === "reply_to")) this.sql.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
@@ -509,6 +522,59 @@ export class Chat extends DurableObject<Env> {
   dropNotes(name: string): void {
     const version = (this.notes(name)?.version ?? 0) + 1;
     this.sql.exec("INSERT OR REPLACE INTO notes VALUES (?, ?, ?)", name, version, "{}");
+  }
+
+  /** Shared Markdown files for this chat. Ids stay put so a ledger row can keep pointing at the same file. */
+  listFolder(): FolderFile[] {
+    return this.sql
+      .exec<FolderRow>("SELECT id, name, version, updated_at, updated_by FROM folder ORDER BY name")
+      .toArray()
+      .map(toFolderFile);
+  }
+
+  readFolder(id: number, version?: number): FolderDoc | null {
+    const file = this.sql.exec<FolderRow>("SELECT id, name, text, version, updated_at, updated_by FROM folder WHERE id = ?", id).toArray()[0];
+    if (!file) return null;
+    if (version === undefined || version === file.version) return { ...toFolderFile(file), text: file.text! };
+    const old = this.sql.exec<{ text: string; updated_at: number; updated_by: string }>(
+      "SELECT text, updated_at, updated_by FROM folder_history WHERE file_id = ? AND version = ?",
+      id,
+      version,
+    ).toArray()[0];
+    return old ? { ...toFolderFile(file), text: old.text, version, updated_at: new Date(old.updated_at).toISOString(), updated_by: old.updated_by } : null;
+  }
+
+  folderHistory(id: number): { version: number; updated_at: string; updated_by: string }[] | null {
+    if (!this.sql.exec("SELECT 1 FROM folder WHERE id = ?", id).toArray().length) return null;
+    return this.sql
+      .exec<{ version: number; updated_at: number; updated_by: string }>(
+        "SELECT version, updated_at, updated_by FROM folder_history WHERE file_id = ? ORDER BY version DESC",
+        id,
+      )
+      .toArray()
+      .map((row) => ({ version: row.version, updated_at: new Date(row.updated_at).toISOString(), updated_by: row.updated_by }));
+  }
+
+  /** No await, so two saves cannot both pass the version check. */
+  createFolder(name: string, text: string, by: string): FolderDoc | { error: "name_taken" | "full" } {
+    if (this.sql.exec("SELECT 1 FROM folder WHERE name = ?", name).toArray().length) return { error: "name_taken" };
+    if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM folder").one().n >= FOLDER_MAX) return { error: "full" };
+    const at = Date.now();
+    this.sql.exec("INSERT INTO folder(name, text, version, updated_at, updated_by) VALUES (?, ?, 1, ?, ?)", name, text, at, by);
+    const id = this.sql.exec<{ id: number }>("SELECT id FROM folder WHERE name = ?", name).one().id;
+    this.sql.exec("INSERT INTO folder_history(file_id, version, text, updated_at, updated_by) VALUES (?, 1, ?, ?, ?)", id, text, at, by);
+    return this.readFolder(id)!;
+  }
+
+  saveFolder(id: number, text: string, version: number, by: string): FolderDoc | { error: "missing" } | { error: "conflict"; version: number } {
+    const current = this.sql.exec<{ version: number }>("SELECT version FROM folder WHERE id = ?", id).toArray()[0];
+    if (!current) return { error: "missing" };
+    if (current.version !== version) return { error: "conflict", version: current.version };
+    const next = version + 1;
+    const at = Date.now();
+    this.sql.exec("UPDATE folder SET text = ?, version = ?, updated_at = ?, updated_by = ? WHERE id = ?", text, next, at, by, id);
+    this.sql.exec("INSERT INTO folder_history(file_id, version, text, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)", id, next, text, at, by);
+    return this.readFolder(id)!;
   }
 
   private sameFiles(messageId: number, files: Note[]): boolean {
