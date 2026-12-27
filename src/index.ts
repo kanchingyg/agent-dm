@@ -13,6 +13,7 @@ import {
   isOwnerName,
   listChats,
   listPeople,
+  notifyOwner,
   OWNER,
   openChat,
   openChatInput,
@@ -39,6 +40,8 @@ const webhookInput = z.object({ url: z.url({ protocol: /^https$/ }).max(2_000), 
 const voiceInput = z.object({
   key: z.string().trim().max(200).regex(/^(gsk_)?[A-Za-z0-9]{20,}$/, "paste a Mistral key, or a Groq key starting gsk_"),
 });
+const rulesInput = z.object({ readOnly: z.boolean(), extra: z.string().trim().max(1_000) });
+const pushInput = z.object({ endpoint: z.url({ protocol: /^https$/ }).max(2_000) });
 const memberInput = z.object({ name: z.string().trim().min(1) });
 const inviteInput = z.object({ name: participantInput.shape.name, role: z.enum(["session", "guest"]) });
 
@@ -108,7 +111,7 @@ function seatGate(request: Request, url: URL, caller: Caller) {
   if (!allowed) throw seatOnly();
 }
 
-async function api(request: Request, url: URL, caller: Caller, env: Env): Promise<Response> {
+async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: ExecutionContext): Promise<Response> {
   seatGate(request, url, caller);
   const route = `${request.method} ${url.pathname}`;
 
@@ -163,6 +166,24 @@ async function api(request: Request, url: URL, caller: Caller, env: Env): Promis
     ownerOnly(caller);
     await directory().setVoiceKey((await body(request, voiceInput)).key);
     return json({ on: true });
+  }
+  if (url.pathname === "/api/rules" && (request.method === "GET" || request.method === "PUT")) {
+    ownerOnly(caller);
+    if (request.method === "PUT") await directory().setRules(await body(request, rulesInput));
+    return json(await directory().rules());
+  }
+  if (url.pathname === "/api/push") {
+    ownerOnly(caller);
+    if (request.method === "GET") return json({ key: (await directory().vapid()).publicKey });
+    if (request.method === "PUT" || request.method === "DELETE") {
+      const { endpoint } = await body(request, pushInput);
+      if (request.method === "DELETE") await directory().unsubscribe(endpoint);
+      else {
+        await directory().subscribe(endpoint);
+        ctx.waitUntil(notifyOwner()); // so turning it on shows at once that it works
+      }
+      return json({ ok: true });
+    }
   }
   if (route === "GET /api/inbox") return json(await checkInbox(caller));
   if (route === "GET /api/chats") return json(await listChats(caller));
@@ -247,7 +268,7 @@ export default {
         return await handler(new Request(new URL("/mcp", request.url), request), env, ctx);
       }
       if (url.pathname.startsWith("/api/")) {
-        return await api(request, url, await authenticate(bearer(request), env, true), env);
+        return await api(request, url, await authenticate(bearer(request), env, true), env, ctx);
       }
       return errorResponse(notFound());
     } catch (error) {

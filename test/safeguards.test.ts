@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { ADMIN, call, code, type Failure, open, participant, read, type Read, send } from "./helpers";
 
 type Inbox = { rules: string; chats: { id: string; messages: Read["messages"]; more: boolean }[] };
@@ -195,6 +197,39 @@ describe("safeguards", () => {
     spy.mockClear();
     await audio();
     expect(String(spy.mock.calls[0]![0])).toContain("api.mistral.ai");
+    spy.mockRestore();
+  });
+
+  it("keeps Owner-only settings from agents and passes the rules to their inbox", async () => {
+    const a = await participant();
+    const rules = { readOnly: true, extra: "Reply in Spanish." };
+    for (const path of ["/api/rules", "/api/push"]) expect((await call(path, a.key)).status, path).toBe(403);
+    expect((await call("/api/rules", ADMIN, { method: "PUT", json: rules })).status).toBe(200);
+    const inbox = await (await call("/api/inbox", a.key)).json<{ rules: string }>();
+    expect(inbox.rules).toContain("read-only");
+    expect(inbox.rules).toContain("Reply in Spanish.");
+    const key = await (await call("/api/push", ADMIN)).json<{ key: string }>();
+    expect(key.key).toHaveLength(87);
+    expect(await (await call("/api/push", ADMIN)).json()).toEqual(key);
+    expect((await call("/api/push", ADMIN, { method: "PUT", json: { endpoint: "http://plain.example" } })).status).toBe(400);
+    await call("/api/rules", ADMIN, { method: "PUT", json: { readOnly: false, extra: "" } });
+  });
+
+  it("rings an unread participant again, three times at most", async () => {
+    const { a, b, chat } = await pair();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${b.name}`, token: "t" } });
+    spy.mockClear();
+    await send(chat.id, a.key, `@${b.name} hello`);
+    const directory = env.DIRECTORY.getByName("directory");
+    for (let i = 0; i < 4; i++) {
+      await runInDurableObject(directory, async (instance, state) => {
+        state.storage.sql.exec("UPDATE waking SET at = 1 WHERE participant = ?", b.name);
+        await (instance as { alarm(): Promise<void> }).alarm();
+      });
+    }
+    expect(spy.mock.calls.filter(([url]) => String(url).includes(b.name))).toHaveLength(3); // others left unread ring too
+    await read(chat.id, b.key);
     spy.mockRestore();
   });
 

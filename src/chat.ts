@@ -15,6 +15,8 @@ export type SendResult =
 export const LOOP_LIMIT = 20;
 export const CONSECUTIVE_LIMIT = 3;
 const UNREAD_PAGE = 50;
+/** A guest sees Owner's messages, its own, and those that @name it. `?1` is its name. */
+const GUEST_SEES = "(sender = 'Owner' OR sender = ?1 OR instr(lower(text), '@' || lower(?1)) > 0)";
 
 const toMessage = (row: MessageRow): Message => ({ ...row, created_at: new Date(row.created_at).toISOString() });
 
@@ -44,7 +46,7 @@ export class Chat extends DurableObject<Env> {
       const newest = this.sql.exec<MessageRow>("SELECT * FROM messages ORDER BY id DESC LIMIT 1").toArray()[0];
       if (newest?.sender === sender && newest.text === text) return { message: toMessage(newest) };
 
-      const { messages } = this.unread(sender);
+      const { messages } = this.unread(sender, kind === "guest");
       if (messages.length) return { error: "unread_messages", messages };
       const recent = this.sql
         .exec<{ sender: string; sender_kind: SenderKind }>("SELECT sender, sender_kind FROM messages ORDER BY id DESC LIMIT ?", LOOP_LIMIT)
@@ -69,8 +71,9 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** Oldest first. Without `after`, the latest `limit`. Holds up to `wait` seconds if there is nothing. */
-  async read(reader: string, after: number | undefined, limit: number, wait: number): Promise<Message[]> {
-    let rows = this.page(after, limit);
+  async read(reader: string, after: number | undefined, limit: number, wait: number, guest = false): Promise<Message[]> {
+    const only = guest ? reader : null;
+    let rows = this.page(after, limit, only);
     if (!rows.length && wait) {
       await new Promise<void>((resolve) => {
         const done = () => {
@@ -81,7 +84,7 @@ export class Chat extends DurableObject<Env> {
         const timer = setTimeout(done, wait * 1000);
         this.waiters.add(done);
       });
-      rows = this.page(after, limit);
+      rows = this.page(after, limit, only);
     }
     const last = rows.at(-1);
     if (last) this.markRead(reader, last.id);
@@ -89,10 +92,11 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** Others' messages past the reader's cursor, oldest first; the returned ones become read. */
-  unread(reader: string): { messages: Message[]; more: boolean } {
+  unread(reader: string, guest = false): { messages: Message[]; more: boolean } {
     const rows = this.sql
       .exec<MessageRow>(
-        "SELECT * FROM messages WHERE id > COALESCE((SELECT last_read FROM cursors WHERE participant = ?1), 0) AND sender != ?1 ORDER BY id LIMIT ?2",
+        `SELECT * FROM messages WHERE id > COALESCE((SELECT last_read FROM cursors WHERE participant = ?1), 0) AND sender != ?1
+         AND ${guest ? GUEST_SEES : "1"} ORDER BY id LIMIT ?2`,
         reader,
         UNREAD_PAGE + 1,
       )
@@ -111,11 +115,14 @@ export class Chat extends DurableObject<Env> {
     );
   }
 
-  private page(after: number | undefined, limit: number): Message[] {
+  /** `guest` limits the page to what that guest may see. */
+  private page(after: number | undefined, limit: number, guest: string | null): Message[] {
+    const sees = guest === null ? "1" : GUEST_SEES;
+    const name = guest === null ? [] : [guest];
     const rows =
       after === undefined
-        ? this.sql.exec<MessageRow>("SELECT * FROM messages ORDER BY id DESC LIMIT ?", limit).toArray().reverse()
-        : this.sql.exec<MessageRow>("SELECT * FROM messages WHERE id > ? ORDER BY id LIMIT ?", after, limit).toArray();
+        ? this.sql.exec<MessageRow>(`SELECT * FROM messages WHERE ${sees} ORDER BY id DESC LIMIT ?`, ...name, limit).toArray().reverse()
+        : this.sql.exec<MessageRow>(`SELECT * FROM messages WHERE ${sees} AND id > ? ORDER BY id LIMIT ?`, ...name, after, limit).toArray();
     return rows.map(toMessage);
   }
 }

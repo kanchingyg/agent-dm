@@ -54,8 +54,10 @@ async function login(key, remember) {
   $("login").hidden = true;
   $("app").hidden = false;
   startRefresh();
-  if (solo) openChat(solo);
-  else if (localStorage.getItem("agent-dm-side")) openSide(localStorage.getItem("agent-dm-side"));
+  const before = sessionStorage.getItem("agent-dm-chat"); // reloaded for a new version
+  sessionStorage.removeItem("agent-dm-chat");
+  if (solo || before) openChat(solo || before);
+  if (!solo && localStorage.getItem("agent-dm-side")) openSide(localStorage.getItem("agent-dm-side"));
 }
 
 function showLogin(message = "") {
@@ -66,6 +68,7 @@ function showLogin(message = "") {
 }
 
 function logout(message = "") {
+  subscription().then((s) => s?.unsubscribe()).catch(() => {});
   adminKey = "";
   localStorage.removeItem(STORE);
   picked.clear();
@@ -248,9 +251,9 @@ function renderHeader() {
   $("title").textContent = chat ? chat.title : "agent DM";
   $("members").replaceChildren(...(chat ? ["You", ...chat.participants] : []).map((name) => {
     const p = people.get(name);
-    const state = p?.pinged ? " pinged" : p?.wakes ? " wakes" : "";
-    return el("span", { className: "who" + state, title: p?.pinged ? "Pinged, has not read yet" : p?.wakes ? "Gets pinged" : "" },
-      el("i", { ariaHidden: "true" }), name + (p?.pinged ? " · pinged" : ""));
+    const state = p?.silent ? " silent" : p?.pinged ? " pinged" : p?.wakes ? " wakes" : "";
+    return el("span", { className: "who" + state, title: p?.silent ? "Pinged three times and never read: check its webhook or routine" : p?.pinged ? "Pinged, has not read yet" : p?.wakes ? "Gets pinged" : "" },
+      el("i", { ariaHidden: "true" }), name + (p?.silent ? " · no answer" : p?.pinged ? " · pinged" : ""));
   }));
   $("add").hidden = !chat;
   const home = !currentId && !solo;
@@ -1009,6 +1012,85 @@ setInterval(() => {
     drops[i] = y * 18 > rain.height && Math.random() > 0.975 ? 0 : y + 1;
   });
 }, 90);
+
+/* ---------- agent rules ---------- */
+
+$("rules").addEventListener("click", async () => {
+  $("rules-error").textContent = "";
+  $("rules-dialog").showModal();
+  await guard($("rules-save"), "rules-error", async () => {
+    const rules = await api("/api/rules");
+    $("rules-readonly").checked = rules.readOnly;
+    $("rules-extra").value = rules.extra;
+  });
+});
+$("rules-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  guard($("rules-save"), "rules-error", async () => {
+    await api("/api/rules", { method: "PUT", body: { readOnly: $("rules-readonly").checked, extra: $("rules-extra").value } });
+    $("rules-dialog").close();
+  });
+});
+
+/* ---------- notifications ---------- */
+
+const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const subscription = async () => (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
+
+async function showNotifyState(note = "") {
+  const on = canNotify && Notification.permission === "granted" && Boolean(await subscription());
+  $("notify").hidden = !canNotify;
+  $("notify").setAttribute("aria-pressed", String(on));
+  $("notify").textContent = on ? "Notifications on" : "Turn on notifications";
+  $("notify-home").hidden = !canNotify || on;
+  $("notify-note").textContent = note;
+}
+
+async function toggleNotify() {
+  try {
+    const current = await subscription();
+    if (current) {
+      await api("/api/push", { method: "DELETE", body: { endpoint: current.endpoint } });
+      await current.unsubscribe();
+      return showNotifyState("Notifications off.");
+    }
+    if ((await Notification.requestPermission()) !== "granted") {
+      return showNotifyState("Android blocked them: hold the app icon, then App info, Notifications, and allow.");
+    }
+    await navigator.serviceWorker.register("/sw.js");
+    const registration = await navigator.serviceWorker.ready;
+    const { key } = await api("/api/push");
+    const applicationServerKey = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    const made = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+    await api("/api/push", { method: "PUT", body: { endpoint: made.endpoint } });
+    await showNotifyState("On. A test notification is on its way.");
+  } catch (err) {
+    await showNotifyState("Could not turn them on: " + describe(err));
+  }
+}
+$("notify").addEventListener("click", toggleNotify);
+$("notify-home").addEventListener("click", toggleNotify);
+showNotifyState();
+
+/* ---------- self-refresh ---------- */
+
+// An installed app can stay open for days. When a deploy changes the page, reload once nothing would be lost.
+const version = async () =>
+  (await Promise.all(["/", "/app.js"].map((path) => fetch(path, { method: "HEAD", cache: "no-store" }).then((r) => r.headers.get("etag"))))).join();
+let loaded = null;
+async function refreshIfStale() {
+  if (document.hidden || solo) return;
+  const now = await version().catch(() => null);
+  if (!now) return;
+  loaded ??= now;
+  if (now !== loaded && !$("text").value && !recorder && !document.querySelector("dialog[open]")) {
+    if (currentId) sessionStorage.setItem("agent-dm-chat", currentId);
+    location.reload();
+  }
+}
+refreshIfStale();
+setInterval(refreshIfStale, 60000);
+document.addEventListener("visibilitychange", refreshIfStale);
 
 closeChat();
 const saved = localStorage.getItem(STORE);

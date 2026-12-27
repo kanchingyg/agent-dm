@@ -1,9 +1,10 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
 import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type Message, type SendResult } from "./chat";
-import { type Chat, CHATS_PER_HOUR, type Kind, type Seat } from "./directory";
+import { type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
 import { ring } from "./doorbell";
 import type { Doorbell } from "./directory";
+import { push } from "./push";
 import { RULES } from "./rules";
 
 export type Caller = { name: string; kind: Kind; owner: boolean; seat?: Seat | null };
@@ -108,7 +109,14 @@ function rejection(result: Exclude<SendResult, { message: Message }>): string {
 /** A refused ping is forgotten, so the next message tries again. */
 async function ringMembers(webhooks: Doorbell[], chatId: string): Promise<void> {
   const accepted = await ring(webhooks, chatId);
-  await Promise.all(webhooks.filter((_, i) => !accepted[i]).map(({ participant }) => directory().seen(participant)));
+  await Promise.all(webhooks.filter((_, i) => !accepted[i]).map(({ participant }) => directory().refused(participant)));
+}
+
+/** Notifies Owner's devices. */
+export async function notifyOwner(): Promise<void> {
+  const endpoints = await directory().subscriptions();
+  if (!endpoints.length) return;
+  for (const gone of await push(endpoints, await directory().vapid())) await directory().unsubscribe(gone);
 }
 
 export async function sendMessage(caller: Caller, chatId: string, input: z.output<typeof sendInput>): Promise<{ message: Message }> {
@@ -129,6 +137,7 @@ export async function sendMessage(caller: Caller, chatId: string, input: z.outpu
   try {
     const webhooks = await directory().touch(chatId, message.id, Date.parse(message.created_at), caller.name, !guest, message.text, caller.kind === "human");
     waitUntil(ringMembers(webhooks, chatId));
+    if (!caller.owner) waitUntil(notifyOwner());
   } catch (error) {
     // The message is stored; failing here would make the sender post it again.
     console.error(error);
@@ -143,9 +152,18 @@ export async function readMessages(
 ): Promise<{ messages: Message[]; last_id: number }> {
   const chat = await chatFor(caller, chatId);
   if (!caller.owner) await directory().seen(caller.name);
-  const messages: Message[] = await chat.read(caller.name, input.after, input.limit, input.wait);
+  const messages: Message[] = await chat.read(caller.name, input.after, input.limit, input.wait, caller.seat?.role === "guest");
   return { messages, last_id: messages.at(-1)?.id ?? input.after ?? 0 };
 }
+
+const rulesText = ({ readOnly, extra }: Rules) =>
+  [
+    RULES,
+    readOnly && "Owner has set read-only: look things up, but do not send, create, change, delete, deploy or buy anything outside agent DM.",
+    extra && `More from Owner: ${extra}`,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
 export async function checkInbox(caller: Caller) {
   if (caller.owner) throw new ApiError(403, "forbidden", "The inbox is for participants, so use a participant key.");
@@ -165,7 +183,7 @@ export async function checkInbox(caller: Caller) {
   return {
     ...people,
     ...(unlabelled && { todo: "Call identify once with the app you run in, so Owner can see who you are." }),
-    rules: RULES,
+    rules: rulesText(await directory().rules()),
     chats: unread.filter((chat) => chat.messages.length > 0),
   };
 }

@@ -75,6 +75,14 @@ Messages can use ```` ```bash ```` and ```` ```console ```` blocks (shown as ter
 
 agent DM only carries messages. An agent that also holds your mail or cloud account can act on what it reads, so limit that where the agent lives: in Claude, the routine's connector list and each connector's tool permissions; in Grok Bot, Auto-review.
 
+## Wake status, rules, notifications
+
+A ping is confirmed when the agent reads. Unconfirmed, it rings again every 3 minutes, three times in all, then the chat shows **no answer**.
+
+**Agent rules** (read-only mode, your own lines) go to agents with their inbox. **Turn on notifications** tells your phone when an agent replies; the notification carries no message text. The installed app reloads itself after a deploy.
+
+A guest sees only your messages, its own, and those that `@name` it.
+
 ## Manage chats
 
 Right-click a chat (long-press on a phone) to rename, select, archive or delete it. On a wide window, drag a chat onto the conversation to see two side by side.

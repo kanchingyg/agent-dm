@@ -28,6 +28,17 @@ describe("invited sessions", () => {
     expect((await send(chat.id, s.key, "again")).status).toBe(401);
   });
 
+  it("show a guest only Owner's messages, its own, and ones that name it", async () => {
+    const a = await participant();
+    const chat = await open(a.key);
+    const g = await seat(chat.id, "guest");
+    await send(chat.id, a.key, "private from the mailbox");
+    await send(chat.id, a.key, `@${g.name} this one is for you`);
+    await send(chat.id, ADMIN, "hello all");
+    const texts = ((await read(chat.id, g.key)).messages as unknown as { text: string }[]).map((m) => m.text);
+    expect(texts).toEqual([`@${g.name} this one is for you`, "hello all"]);
+  });
+
   it("keep guests out of history, pings and the agent pause", async () => {
     const a = await participant();
     const b = await participant();

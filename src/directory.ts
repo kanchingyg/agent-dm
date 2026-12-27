@@ -1,4 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
+import { ring } from "./doorbell";
+import { newVapid } from "./push";
 
 export type Kind = "human" | "agent";
 export type Participant = { name: string; kind: Kind };
@@ -32,10 +34,14 @@ type ChatRow = {
 
 export type Webhook = { url: string; token: string };
 export type Doorbell = Webhook & { participant: string };
-export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"] };
+export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"]; silent?: boolean };
 
 /** A pinged participant is not pinged again until it reads, or this long passes. */
 const REPING_MS = 10 * 60_000;
+/** A ping is confirmed by the participant reading. Unconfirmed, it rings again this often, this many times in all. */
+export const RETRY_MS = 3 * 60_000;
+const MAX_TRIES = 3;
+export type Rules = { readOnly: boolean; extra: string };
 
 export const CHATS_PER_HOUR = 5;
 
@@ -65,7 +71,8 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS members(chat_id TEXT NOT NULL, participant TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY(chat_id, participant)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS webhooks(participant TEXT PRIMARY KEY COLLATE NOCASE, url TEXT NOT NULL, token TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS profiles(participant TEXT PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS pinged(participant TEXT PRIMARY KEY COLLATE NOCASE, at INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS waking(participant TEXT PRIMARY KEY COLLATE NOCASE, chat_id TEXT NOT NULL, at INTEGER NOT NULL, tries INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS push(endpoint TEXT PRIMARY KEY) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS seats(participant TEXT PRIMARY KEY COLLATE NOCASE, chat_id TEXT NOT NULL, role TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, tool TEXT NOT NULL, place TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS entries_session ON entries(session, id);
@@ -94,14 +101,15 @@ export class Directory extends DurableObject<Env> {
 
   listParticipants(): Person[] {
     return this.sql
-      .exec<Participant & { label: string | null; wakes: number; pinged: number; seat: Seat["role"] | null }>(
-        `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes, pi.participant IS NOT NULL AS pinged, s.role AS seat
+      .exec<Participant & { label: string | null; wakes: number; pinged: number; silent: number; seat: Seat["role"] | null }>(
+        `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes, pi.participant IS NOT NULL AS pinged, s.role AS seat,
+           COALESCE(pi.tries >= ${MAX_TRIES} AND pi.at < ${Date.now() - RETRY_MS}, 0) AS silent
          FROM participants p
          LEFT JOIN profiles pr ON pr.participant = p.name LEFT JOIN webhooks w ON w.participant = p.name
-         LEFT JOIN pinged pi ON pi.participant = p.name LEFT JOIN seats s ON s.participant = p.name ORDER BY p.name`,
+         LEFT JOIN waking pi ON pi.participant = p.name LEFT JOIN seats s ON s.participant = p.name ORDER BY p.name`,
       )
       .toArray()
-      .map(({ seat, ...row }) => ({ ...row, wakes: row.wakes === 1, pinged: row.pinged === 1, ...(seat && { seat }) }));
+      .map(({ seat, silent, ...row }) => ({ ...row, wakes: row.wakes === 1, pinged: row.pinged === 1, ...(seat && { seat }), ...(silent === 1 && { silent: true }) }));
   }
 
   /** A new key that works in this chat only. */
@@ -127,7 +135,7 @@ export class Directory extends DurableObject<Env> {
   /** Revokes an invited session or the recorder. Its messages stay. */
   removeSeat(name: string): boolean {
     if (!this.seat(name)) return false;
-    for (const table of ["seats", "members", "webhooks", "profiles", "pinged"]) {
+    for (const table of ["seats", "members", "webhooks", "profiles", "waking"]) {
       this.sql.exec(`DELETE FROM ${table} WHERE participant = ?`, name);
     }
     this.sql.exec("DELETE FROM participants WHERE name = ?", name);
@@ -184,7 +192,74 @@ export class Directory extends DurableObject<Env> {
 
   /** The participant is reading, so the next message may ping it again. */
   seen(name: string): void {
-    this.sql.exec("DELETE FROM pinged WHERE participant = ?", name);
+    this.sql.exec("DELETE FROM waking WHERE participant = ?", name);
+  }
+
+  /** The ping was not accepted: the next message, or the next alarm, tries again. */
+  refused(name: string): void {
+    this.sql.exec("UPDATE waking SET at = 0 WHERE participant = ?", name);
+  }
+
+  private async schedule(): Promise<void> {
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
+  }
+
+  /** Rings again whoever was pinged and has not read. */
+  async alarm(): Promise<void> {
+    const due = this.sql
+      .exec<Doorbell & { chat_id: string }>(
+        `SELECT k.participant, k.chat_id, w.url, w.token FROM waking k JOIN webhooks w ON w.participant = k.participant
+         WHERE k.tries < ? AND k.at <= ?`,
+        MAX_TRIES,
+        Date.now() - RETRY_MS + 1_000,
+      )
+      .toArray();
+    for (const d of due) {
+      this.sql.exec("UPDATE waking SET at = ?, tries = tries + 1 WHERE participant = ?", Date.now(), d.participant);
+    }
+    await Promise.all(due.map((d) => ring([d], d.chat_id)));
+    const { n } = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM waking WHERE tries < ?", MAX_TRIES).one();
+    if (n) await this.schedule();
+  }
+
+  private setting(name: string): string | null {
+    return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE name = ?", name).toArray()[0]?.value ?? null;
+  }
+
+  private set(name: string, value: string): void {
+    this.sql.exec("INSERT OR REPLACE INTO settings VALUES (?, ?)", name, value);
+  }
+
+  rules(): Rules {
+    return JSON.parse(this.setting("rules") ?? '{"readOnly":false,"extra":""}');
+  }
+
+  setRules(rules: Rules): void {
+    this.set("rules", JSON.stringify(rules));
+  }
+
+  /** The key pair that signs notifications, made on first use. */
+  async vapid(): Promise<{ publicKey: string; privateKey: JsonWebKey }> {
+    let stored = this.setting("vapid");
+    if (!stored) {
+      const made = await newVapid();
+      // another call may have stored one while this one was generating
+      stored = this.setting("vapid") ?? JSON.stringify(made);
+      this.set("vapid", stored);
+    }
+    return JSON.parse(stored);
+  }
+
+  subscriptions(): string[] {
+    return this.sql.exec<{ endpoint: string }>("SELECT endpoint FROM push").toArray().map((r) => r.endpoint);
+  }
+
+  subscribe(endpoint: string): void {
+    this.sql.exec("INSERT OR IGNORE INTO push VALUES (?)", endpoint);
+  }
+
+  unsubscribe(endpoint: string): void {
+    this.sql.exec("DELETE FROM push WHERE endpoint = ?", endpoint);
   }
 
   createParticipant(name: string, kind: Kind, keyHash: string): boolean {
@@ -223,7 +298,7 @@ export class Directory extends DurableObject<Env> {
     let due = this.sql
       .exec<Doorbell>(
         `SELECT w.participant, w.url, w.token FROM members m JOIN webhooks w ON w.participant = m.participant
-         LEFT JOIN pinged p ON p.participant = w.participant
+         LEFT JOIN waking p ON p.participant = w.participant
          WHERE m.chat_id = ? AND m.participant != ? AND COALESCE(p.at, 0) < ?`,
         chatId,
         sender,
@@ -231,7 +306,8 @@ export class Directory extends DurableObject<Env> {
       )
       .toArray();
     if (named.length || !fromPerson) due = due.filter((d) => named.includes(d.participant));
-    for (const { participant } of due) this.sql.exec("INSERT OR REPLACE INTO pinged VALUES (?, ?)", participant, Date.now());
+    for (const { participant } of due) this.sql.exec("INSERT OR REPLACE INTO waking VALUES (?, ?, ?, 1)", participant, chatId, Date.now());
+    if (due.length) void this.schedule();
     return due;
   }
 
