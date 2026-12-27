@@ -99,6 +99,22 @@ describe("asks", () => {
     expect((await call(`/api/chats/${chat.id}/messages`, ADMIN, { method: "POST", json: { text: "x", reply_to: 999 } })).status).toBe(409);
   });
 
+  it("are opened by an answer that also asks, but not by a plain one", async () => {
+    await send(chat.id, a.key, `ANSWER: @${b.name} it is 20 px, see x.com/?a=1`);
+    expect(await states(chat.id)).toEqual([]);
+    await send(chat.id, a.key, `ANSWER: @${b.name} it is 20 px. Can you measure it?`);
+    expect(await states(chat.id)).toEqual([`${a.name}>${b.name} waiting`]);
+  });
+
+  it("from Owner are settled by an answer that names only another agent", async () => {
+    await send(chat.id, ADMIN, `@${b.name} learn to use the @`);
+    await read(chat.id, b.key);
+    await send(chat.id, b.key, `FYI: @${a.name} noted`);
+    expect(await states(chat.id)).toEqual([`Owner>${b.name} working`]);
+    await send(chat.id, b.key, `ANSWER: understood. @${a.name} I go on measuring`);
+    expect(await states(chat.id)).toEqual([]);
+  });
+
   it("are not opened by an answer or a thank you, nor closed by asking a third", async () => {
     const c = await participant();
     await call(`/api/chats/${chat.id}/participants`, ADMIN, { method: "POST", json: { name: c.name } });

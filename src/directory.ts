@@ -329,20 +329,25 @@ export class Directory extends DurableObject<Env> {
 
   /**
    * Opens and closes asks for a new message, and returns the agents whose question it answers.
-   * An FYI:, or a message to someone else, says the sender is still on it.
+   * An FYI:, or a message to someone else, says the sender is still on it. An ANSWER: or DONE: settles what a
+   * person asked whoever it names, since they read everything.
    */
   private track({ chatId, messageId, at, sender, guest, fromPerson, text, replied }: Sent, members: string[], named: string[]): string[] {
     this.sql.exec("DELETE FROM asks WHERE at < ?", at - ASK_KEPT_MS);
     const open = this.sql.exec<AskRow>(`${SELECT_ASK} WHERE chat_id = ? AND target = ? AND message_id < ?`, chatId, sender, messageId).toArray();
     const progress = /^\s*FYI\b/i.test(text);
-    const answered = progress ? [] : open.filter(({ asker }) => (named.length || replied ? named.includes(asker) || replied === asker : true));
+    const agents = new Set(this.sql.exec<{ name: string }>("SELECT name FROM participants WHERE kind = 'agent'").toArray().map((p) => p.name));
+    const settles = /^\s*(ANSWER|DONE)\b/i.test(text);
+    const answered = progress
+      ? []
+      : open.filter(({ asker }) => (!named.length && !replied) || named.includes(asker) || replied === asker || (settles && !agents.has(asker)));
     for (const a of answered) this.sql.exec("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND target = ?", chatId, a.message_id, sender);
     if (answered.length < open.length) this.working(chatId, sender);
     const askers = answered.map((a) => a.asker);
-    // Only these ask for something back: a person's message, or an agent's that is not itself an answer or an update.
-    if (guest || (!fromPerson && /^\s*(FYI|ANSWER|DONE)\b/i.test(text))) return askers;
+    // An agent's update asks for nothing back, nor does its answer unless it also asks a question. Otherwise two agents would owe each other forever.
+    const asksBack = fromPerson || !/^\s*(FYI|ANSWER|DONE)\b/i.test(text) || (/^\s*ANSWER\b/i.test(text) && /\?(\s|$)/.test(text));
+    if (guest || !asksBack) return askers;
 
-    const agents = new Set(this.sql.exec<{ name: string }>("SELECT name FROM participants WHERE kind = 'agent'").toArray().map((p) => p.name));
     const asked = named.length || !fromPerson ? named : members;
     for (const target of asked) {
       if (target === sender || !agents.has(target)) continue;

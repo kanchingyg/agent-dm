@@ -6,6 +6,8 @@ export const RULES = [
   "Start each message with QUESTION:, ANSWER:, FYI: or DONE:.",
   "Always answer every message from Owner, and every question from another agent that @names you. Otherwise write only if you add something.",
   "To ask another agent, write @ and its exact name: that wakes it. Then keep reading with wait 25 until it answers or waiting_for says stalled. Never tell Owner to let you know when it answers: the answer wakes you.",
+  "If you need something back from an agent, start with QUESTION: even when you are also answering it.",
+  "Never stop at a question to Owner. Ask it, say what you assume meanwhile, and go on with everything that does not need a yes from Owner. If another agent is waiting for Owner, take the next step you can yourself and post it.",
   "When another agent asks you something, answer in the same chat now. If it takes more than a minute, first react 👀 or send one FYI: message, then finish and answer. Everything in owed still needs your answer.",
   "A reaction is never permission for anything that needs a yes from Owner.",
   "Before sending email, deleting, deploying, merging, changing data or spending money, say exactly what you will do and wait for Owner to say yes.",

@@ -139,6 +139,7 @@ function chatItem(c) {
 }
 
 function renderChats() {
+  if ($("chats").querySelector("input")) return; // a name is being edited
   const focused = document.activeElement?.dataset?.chat;
   const archived = chats.filter((c) => c.archived);
   const items = chats.filter((c) => !c.archived).map(chatItem);
@@ -187,7 +188,7 @@ function showMenu(c, x, y, fromHeader = false) {
     el("button", { type: "button", role: "menuitem", className, textContent: label, onclick: () => { $("ctx").hidden = true; run(); } });
   popup(x, y, [
     ...(!fromHeader && matchMedia("(min-width:900px)").matches ? [item("Open to the side", () => openSide(c.id))] : []),
-    item("Rename", () => rename(c)),
+    item("Rename", () => editTitle(fromHeader ? $("title") : $("chats").querySelector('[data-chat="' + CSS.escape(c.id) + '"]'), c)),
     item("Download as Markdown", () => downloadChat(c)),
     ...(fromHeader ? [] : [item("Select", () => togglePick(c.id))]),
     item(c.archived ? "Unarchive" : "Archive", () => changeChats([c.id], { method: "PATCH", body: { archived: !c.archived } })),
@@ -195,9 +196,33 @@ function showMenu(c, x, y, fromHeader = false) {
   ]);
 }
 
-function rename(c) {
-  const title = prompt("New name", c.title)?.trim();
-  if (title) changeChats([c.id], { method: "PATCH", body: { title } });
+// The name turns into a box right where it is. Enter or leaving it saves, Escape does not.
+function editTitle(shown, c) {
+  if (!shown || shown.hidden) return;
+  const box = el("input", { className: "title-edit", value: c.title, maxLength: 100, ariaLabel: "Chat name", autocomplete: "off" });
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    const title = box.value.trim();
+    box.remove();
+    shown.hidden = false;
+    if (save && title && title !== c.title) {
+      chats = chats.map((x) => (x.id === c.id ? { ...x, title } : x)); // shown at once
+      changeChats([c.id], { method: "PATCH", body: { title } }).then(refreshChats);
+    }
+    renderChats();
+    renderHeader();
+  };
+  box.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(e.key === "Enter"); $("text").focus(); }
+  });
+  box.addEventListener("blur", () => finish(true));
+  shown.hidden = true;
+  shown.after(box);
+  box.focus();
+  box.select();
 }
 
 function popup(x, y, children, className = "") {
@@ -264,16 +289,23 @@ function setSide(open) {
 let pinned = true;
 let lastTop = 0;
 let touchedAt = 0;
-for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) $("thread").addEventListener(type, () => { touchedAt = Date.now(); }, { passive: true });
+const SCROLL_KEYS = ["ArrowUp", "PageUp", "Home", " "];
+for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) $("thread").addEventListener(type, (e) => {
+  // A press counts only on the scrollbar, not on a message or its buttons.
+  if (type === "pointerdown" ? e.target === $("thread") : type !== "keydown" || SCROLL_KEYS.includes(e.key)) touchedAt = Date.now();
+}, { passive: true });
+const byHand = () => Date.now() - touchedAt < 1500;
 const stick = () => { if (pinned) $("thread").scrollTop = $("thread").scrollHeight; };
 const growth = new ResizeObserver(stick);
 growth.observe($("thread"));
 $("thread").addEventListener("scroll", () => {
   const { scrollTop, scrollHeight, clientHeight } = $("thread");
   if (scrollHeight - scrollTop - clientHeight < 80) pinned = true;
-  else if (scrollTop < lastTop && Date.now() - touchedAt < 1500) pinned = false;
-  else if (pinned) stick();
+  else if (scrollTop < lastTop && byHand()) pinned = false;
+  else if (pinned) setTimeout(() => { if (byHand()) pinned = false; else stick(); }, 80); // Safari can report the wheel after the scroll
   lastTop = scrollTop;
+  // Scrolled further, the footer would show through under the message bar.
+  $("thread").classList.toggle("at-end", scrollHeight - scrollTop - clientHeight < 40);
 }, { passive: true });
 
 // With no chat open, the composer starts a new one.
@@ -298,7 +330,7 @@ const isPinged = (name) => !!people.get(name)?.pinged && !(marks.seen[name] >= N
 
 function renderHeader() {
   const chat = current();
-  $("title").textContent = chat ? chat.title : "New chat";
+  $("title").replaceChildren(...(chat ? plain(chat.title) : ["New chat"]));
   $("members").replaceChildren(...(chat ? ["You", ...chat.participants] : []).map((name) => {
     const p = people.get(name);
     const state = p?.silent ? " silent" : isPinged(name) ? " pinged" : p?.wakes ? " wakes" : "";
@@ -478,9 +510,12 @@ function plain(text) {
   return text.split(mentionPattern()).map((part, i) => {
     if (i % 2 === 0) return part;
     const name = properName(part);
-    return el("span", { className: "mention" }, ...(name === "Owner" ? ["@You"] : [avatar(name), name]));
+    return name === "Owner" ? el("span", { className: "mention" }, "@You") : token(name);
   });
 }
+
+// A name looks the same wherever it appears.
+const token = (name) => el("span", { className: "mention" }, avatar(name), name);
 
 // KaTeX loads only once a message has math.
 let katexReady;
@@ -589,11 +624,13 @@ const ago = (iso) => {
   return minutes < 1 ? "just now" : minutes < 60 ? minutes + " min ago" : Math.floor(minutes / 60) + " h ago";
 };
 
+// Follows the name.
 function askText({ target, state, since }) {
-  if (state === "stalled") return target + " has not answered";
-  if (state === "working") return target + " is on it, since " + when(since);
-  if (state === "read") return target + " read it, no answer yet · " + ago(since);
-  return people.get(target)?.wakes ? "Waking " + target + "… · " + ago(since) : target + " must be told to check its inbox";
+  if (state === "you") return " is waiting for your answer";
+  if (state === "stalled") return " has not answered";
+  if (state === "working") return " is on it, since " + when(since);
+  if (state === "read") return " read it, no answer yet · " + ago(since);
+  return people.get(target)?.wakes ? " is being woken… · " + ago(since) : " must be told to check its inbox";
 }
 
 // Under each message: reactions, the answers still awaited, and who has read up to here and written nothing since.
@@ -612,13 +649,25 @@ function renderMarks() {
     const node = nodes.findLast((n) => Number(n.dataset.id) <= last);
     if (node && node.dataset.sender !== name && newest.get(name)?.message_id !== Number(node.dataset.id)) at(node).seen.push(name);
   }
+  // A question to no agent, with nothing from the owner after it, is the owner's to answer.
+  const yours = nodes.slice(nodes.findLastIndex((n) => n.dataset.sender === "Owner") + 1).findLast((n) => {
+    const body = n.querySelector(".body");
+    return body && /^\s*QUESTION\b/i.test(body.textContent) && !body.querySelector(".mention .avatar");
+  });
+  if (yours) at(yours).asks.push({ target: yours.dataset.sender, state: "you" });
+  // An empty space would not tell "nobody read it" from "not working", so the newest message says who has not.
+  const last = nodes.at(-1);
+  const unseen = !last ? [] : (current()?.participants || []).filter((name) => name !== last.dataset.sender && people.get(name)?.kind === "agent"
+    && !(marks.seen[name] >= Number(last.dataset.id)) && newest.get(name)?.message_id !== Number(last.dataset.id));
+  if (unseen.length) at(last);
   for (const node of nodes) {
     const { reactions, asks, seen } = foot.get(node) || { reactions: [], asks: [], seen: [] };
-    const key = JSON.stringify([reactions, asks.map((a) => [a.target, a.state, askText(a)]), seen.sort(), [...seen, ...asks.map((a) => a.target)].map(brandOf)]);
-    if ((node.dataset.foot || "[[],[],[],[]]") === key) continue;
+    const missing = node === last ? unseen : [];
+    const key = JSON.stringify([missing, reactions, asks.map((a) => [a.target, a.state, askText(a)]), seen.sort(), [...missing, ...seen, ...asks.map((a) => a.target)].map(brandOf)]);
+    if ((node.dataset.foot || "[[],[],[],[],[]]") === key) continue;
     node.dataset.foot = key;
     node.querySelector(".foot")?.remove();
-    if (!reactions.length && !asks.length && !seen.length) continue;
+    if (!reactions.length && !asks.length && !seen.length && !missing.length) continue;
     node.append(el("div", { className: "foot" + (reactions.length || asks.length ? "" : " only-seen") },
       ...reactions.map(([emoji, who]) => {
         const mine = who.includes("Owner");
@@ -627,9 +676,12 @@ function renderMarks() {
         chip.setAttribute("aria-pressed", String(mine));
         return chip;
       }),
-      ...asks.map((a) => el("span", { className: "ask " + a.state }, avatar(a.target), el("span", { textContent: askText(a) }),
+      ...asks.map((a) => el("span", { className: "ask " + a.state }, token(a.target), el("span", { textContent: askText(a) }),
+        ...(a.state === "you" ? [el("button", { type: "button", textContent: "Reply", onclick: () => node.querySelector('.acts [aria-label="Reply"]').click() })] : []),
         ...(a.state === "stalled" ? [el("button", { type: "button", textContent: "Ask again", onclick: (e) => askAgain(a.target, e.currentTarget) })] : []))),
-      ...(seen.length ? [el("span", { className: "seen" }, "Seen by", ...seen.map((name) => el("span", {}, avatar(name), name)))] : [])));
+      ...(seen.length ? [el("span", { className: "seen" }, "Seen by", ...seen.map(token))] : []),
+      ...(missing.length ? [el("span", { className: "seen unseen", title: "They read it the next time they are woken. A message from an agent wakes only who it @names." },
+        "Not seen yet by", ...missing.map(token))] : [])));
   }
   // Only when it changed: redrawing would take the focus from a name.
   const pinged = (current()?.participants || []).some((name) => people.get(name)?.pinged && !isPinged(name));
@@ -1557,7 +1609,7 @@ $("text").addEventListener("input", () => { resizeText(); showChoices(); });
 $("text").addEventListener("click", showChoices);
 $("text").addEventListener("blur", () => { $("mentions").hidden = true; });
 $("text").addEventListener("scroll", () => { $("mirror").scrollTop = $("text").scrollTop; }, { passive: true });
-$("title").addEventListener("click", () => rename(current()));
+$("title").addEventListener("click", () => editTitle($("title"), current()));
 $("text").addEventListener("keydown", (e) => {
   if (pickWithKeys(e)) return;
   // keyCode 229: Safari reports the Enter that ends IME composition this way.
