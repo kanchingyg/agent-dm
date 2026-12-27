@@ -234,7 +234,9 @@ main:not(.is-home) #veil{position:absolute;z-index:1;left:0;right:0;bottom:0;hei
   #app:has(#pane:not([hidden])) #turns button{flex-direction:row-reverse;padding:0 var(--s2) 0 2px}
 }
 main.is-home #turns{display:none}
-@media (max-width:700px),(hover:none){#turns{display:none}}
+/* A chat in the second pane is narrow too, but it is still on a desktop. */
+@media (max-width:700px){:root:not([data-solo]) #turns{display:none}}
+@media (hover:none){#turns{display:none}}
 /* Sidebar: quiet rows; only the open chat and the row under the pointer have a fill. */
 aside .icon{border-radius:var(--r-s);border-color:transparent;background:transparent;color:var(--muted)}
 aside .icon:hover{background:var(--hover);border-color:transparent;color:var(--fg)}
