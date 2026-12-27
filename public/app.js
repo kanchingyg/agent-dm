@@ -1127,30 +1127,31 @@ function renderMarks() {
       chip.setAttribute("aria-pressed", String(mine));
       return chip;
     });
-    const detail = el("div", { className: "foot-detail", hidden: true },
-      ...asks.map((a) => el("span", { className: "ask " + a.state }, el("span", { className: "mention" }, face(a.target), a.target), el("span", { textContent: askText(a) }),
-        ...(a.state === "you" ? [el("button", { type: "button", textContent: "Reply", onclick: () => node.querySelector('.acts [aria-label="Reply"]').click() })] : []),
-        ...(a.state === "stalled" ? [el("button", { type: "button", textContent: "Ask again", onclick: (e) => askAgain(a.target, e.currentTarget) })] : []))),
-      ...(seen.length ? [el("span", { className: "seen" }, "Seen by", ...seen.map((name) => el("span", { className: "mention" }, face(name), name)))] : []),
-      ...(missing.length ? [el("span", { className: "seen unseen", title: "They read it the next time they are woken. A message from an agent wakes only who it @names." },
-        "Not seen yet by", ...missing.map((name) => el("span", { className: "mention" }, face(name), name)))] : []));
-    const faces = [...asks.map((a) => a.target), ...seen, ...missing];
+    // The faces and one word already say who read it. Only an awaited answer has more to open.
+    const faces = asks.length ? asks.map((a) => a.target) : missing.length ? missing : seen;
     const summary = asks.length ? (asks.some((a) => a.state === "you") ? "Your turn"
       : asks.some((a) => a.state === "stalled") ? "No answer"
       : asks.some((a) => a.state === "working" || a.state === "read") ? "On it"
       : "Waiting")
       : missing.length ? "Not seen yet"
-      : seen.length ? "Seen" : "";
-    const toggle = faces.length ? el("button", { type: "button", className: "foot-sum", ariaExpanded: "false", ariaLabel: summary + ". Show details",
-      onclick: () => {
-        const open = detail.hidden;
-        detail.hidden = !open;
-        toggle.setAttribute("aria-expanded", String(open));
-      } },
-      el("span", { className: "faces" }, ...faces.slice(0, 4).map(face)),
-      el("span", { textContent: summary })) : null;
+      : "Seen";
+    const title = [seen.length && "Seen by " + seen.join(", "), missing.length && "Not seen yet by " + missing.join(", ")].filter(Boolean).join(". ");
+    const sum = [el("span", { className: "faces" }, ...faces.slice(0, 4).map(face)), el("span", { textContent: summary })];
+    const status = [];
+    if (asks.length) {
+      const detail = el("div", { className: "foot-detail", hidden: true },
+        ...asks.map((a) => el("span", { className: "ask " + a.state }, el("span", { className: "mention" }, face(a.target), a.target), el("span", { textContent: askText(a) }),
+          ...(a.state === "you" ? [el("button", { type: "button", textContent: "Reply", onclick: () => node.querySelector('.acts [aria-label="Reply"]').click() })] : []),
+          ...(a.state === "stalled" ? [el("button", { type: "button", textContent: "Ask again", onclick: (e) => askAgain(a.target, e.currentTarget) })] : []))));
+      const toggle = el("button", { type: "button", className: "foot-sum", title, ariaExpanded: "false", ariaLabel: summary + ". Show details",
+        onclick: () => {
+          detail.hidden = !detail.hidden;
+          toggle.setAttribute("aria-expanded", String(!detail.hidden));
+        } }, ...sum);
+      status.push(toggle, detail);
+    } else if (faces.length) status.push(el("span", { className: "foot-sum", title }, ...sum));
     node.append(el("div", { className: "foot" + (reactions.length || asks.length ? "" : " only-seen") },
-      ...chips, ...(toggle ? [toggle, detail] : [])));
+      ...chips, ...status));
   }
   // Only when it changed: redrawing would take the focus from a name.
   paintBusy();
