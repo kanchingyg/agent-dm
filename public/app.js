@@ -6,6 +6,15 @@ const el = (tag, props = {}, ...kids) => {
   node.append(...kids);
   return node;
 };
+const svg = (d) => {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  node.setAttribute("viewBox", "0 0 24 24");
+  node.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", d);
+  node.append(path);
+  return node;
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let adminKey = "";
@@ -201,6 +210,21 @@ function chatItem(c) {
   button.dataset.chat = c.id;
   if (selecting) button.setAttribute("aria-pressed", String(picked.has(c.id)));
   if (c.id === currentId) button.setAttribute("aria-current", "true");
+  let hold = 0, held = false;
+  button.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse") return;
+    held = false;
+    hold = setTimeout(() => {
+      held = true;
+      const box = button.getBoundingClientRect();
+      showMenu(c, box.left, box.bottom);
+    }, 450);
+  });
+  const clearHold = () => { clearTimeout(hold); hold = 0; };
+  button.addEventListener("pointerup", clearHold);
+  button.addEventListener("pointercancel", clearHold);
+  button.addEventListener("pointerleave", clearHold);
+  button.addEventListener("click", (e) => { if (!held) return; e.preventDefault(); e.stopPropagation(); held = false; }, true);
   const more = el("button", { type: "button", className: "more", textContent: "⋯", ariaLabel: "Actions for " + c.title,
     onclick: (e) => { const box = e.currentTarget.getBoundingClientRect(); showMenu(c, box.left, box.bottom); } });
   return el("li", {}, button, more);
@@ -255,31 +279,45 @@ const deleteChats = (ids, what) => {
 
 const startNewChat = () => { keepDraft(); closeChat(); if (!solo) localStorage.removeItem(PLACE); restoreDraft(); renderChats(); setSide(false); $("text").focus(); };
 
+function closeHeadMenu() {
+  document.querySelector("header").classList.remove("menu-open");
+  $("head-menu").setAttribute("aria-hidden", "true");
+  $("head-menu").inert = true;
+  $("chat-more").setAttribute("aria-expanded", "false");
+  $("title").setAttribute("aria-expanded", "false");
+}
+
+function headOpen() {
+  return document.querySelector("header").classList.contains("menu-open");
+}
+
 // From the header the chat is already open and the list may be hidden, so list-only actions are left out.
 function showMenu(c, x, y, fromHeader = false) {
   const item = (label, run, className = "") =>
-    el("button", { type: "button", role: "menuitem", className, textContent: label, onclick: () => { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); $("title").setAttribute("aria-expanded", "false"); run(); } });
+    el("button", { type: "button", role: "menuitem", className, textContent: label, onclick: () => { $("ctx").hidden = true; closeHeadMenu(); run(); } });
   if (fromHeader) {
-    popup(x, y, [
-      ...(c ? [
-        item("Rename", () => editTitle($("title"), c)),
-        item("Add participant", () => showPeople(c.id)),
-        item("Chat context", () => editContext(c)),
-        el("hr"),
-        item("Open transcript", () => openTranscript(c)),
-        item("Download as Markdown", () => downloadChat(c)),
-        el("hr"),
-      ] : [item("New chat", startNewChat)]),
+    $("ctx").hidden = true;
+    const tile = (label, name, path, run) =>
+      el("button", { type: "button", role: "menuitem", ariaLabel: name, onclick: () => { closeHeadMenu(); run(); } }, svg(path), label);
+    const acts = c ? [
+      tile("Rename", "Rename", "M4 20h4L19 9l-4-4L4 16v4z", () => editTitle($("title"), c)),
+      tile("People", "Add participant", "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75", () => showPeople(c.id)),
+      tile("Context", "Chat context", "M5 6h14M5 12h14M5 18h9", () => editContext(c)),
+      tile("Notes", "Open transcript", "M6 3h8l4 4v14H6zM9 12h6M9 16h6", () => openTranscript(c)),
+      tile("Save", "Download as Markdown", "M12 4v12M7 11l5 5 5-5M5 20h14", () => downloadChat(c)),
+    ] : [tile("New chat", "New chat", "M12 5v14M5 12h14", startNewChat)];
+    const rows = [
       item("Text size", () => showTypeSize(true)),
       item(document.documentElement.dataset.theme === "dark" ? "Light theme" : "Dark theme", () => $("theme").click()),
-      ...(c ? [
-        el("hr"),
-        item(c.archived ? "Unarchive" : "Archive", () => changeChats([c.id], { method: "PATCH", body: { archived: !c.archived } })),
-        item("Delete", () => deleteChats([c.id], '"' + c.title + '"'), "danger"),
-      ] : []),
       ...(solo ? [item("Close pane", () => window.parent.document.getElementById("pane") && window.parent.closeSide())] : []),
-    ], "from-header");
+    ];
+    $("head-menu").firstElementChild.replaceChildren(el("div", { className: "head-acts" }, ...acts), el("div", { className: "head-rows" }, ...rows));
+    $("head-menu").inert = false;
+    $("head-menu").setAttribute("aria-hidden", "false");
+    document.querySelector("header").classList.add("menu-open");
     $("chat-more").setAttribute("aria-expanded", "true");
+    $("title").setAttribute("aria-expanded", "true");
+    acts[0].focus();
     return;
   }
   popup(x, y, [
@@ -1947,20 +1985,16 @@ $("login-form").addEventListener("submit", (e) => {
   login($("admin-key").value.trim(), true);
 });
 $("logout").addEventListener("click", () => logout());
+$("head-menu").inert = true;
 const phone = matchMedia("(max-width:700px)");
 $("menu").addEventListener("click", () => (phone.matches ? setSide(!$("app").classList.contains("side-open")) : setCollapsed(false)));
 document.querySelector("main").addEventListener("click", (e) => { if (!e.target.closest("#menu")) setSide(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSide(false); });
 $("new-chat").addEventListener("click", startNewChat);
 $("jump").addEventListener("click", jumpToLatest);
-$("chat-more").addEventListener("click", (e) => {
-  if (!$("ctx").hidden && $("ctx").classList.contains("from-header")) {
-    $("ctx").hidden = true;
-    $("chat-more").setAttribute("aria-expanded", "false");
-    return;
-  }
-  const box = e.currentTarget.getBoundingClientRect();
-  showMenu(current(), box.right, box.bottom + 4, true);
+$("chat-more").addEventListener("click", () => {
+  if (headOpen()) return closeHeadMenu();
+  showMenu(current(), 0, 0, true);
 });
 $("people").addEventListener("click", () => showPeople(null));
 // On a phone the list slides over the chat, so there it only closes.
@@ -1969,8 +2003,8 @@ setCollapsed(localStorage.getItem("agent-dm-collapsed") === "1");
 $("picked-cancel").addEventListener("click", () => { picked.clear(); renderChats(); });
 $("picked-archive").addEventListener("click", () => changeChats([...picked], { method: "PATCH", body: { archived: true } }));
 $("picked-delete").addEventListener("click", () => deleteChats([...picked], picked.size + " chats"));
-addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target) && !$("attach").contains(e.target)) { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); $("title").setAttribute("aria-expanded", "false"); $("attach").setAttribute("aria-expanded", "false"); } });
-addEventListener("keydown", (e) => { if (e.key === "Escape") { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); $("title").setAttribute("aria-expanded", "false"); $("attach").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
+addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && !$("head-menu").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target) && !$("attach").contains(e.target)) { $("ctx").hidden = true; closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); } });
+addEventListener("keydown", (e) => { if (e.key === "Escape") { $("ctx").hidden = true; closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
 
 // Drag a chat from the list onto the conversation to open it beside it.
 const dragging = (e) => e.dataTransfer?.types.includes("text/chat") && matchMedia("(min-width:900px)").matches;
@@ -2086,14 +2120,8 @@ $("title").addEventListener("click", () => {
   const chat = current();
   if (!chat) return;
   if (!phone.matches) return editTitle($("title"), chat);
-  if (!$("ctx").hidden && $("ctx").classList.contains("from-header")) {
-    $("ctx").hidden = true;
-    $("title").setAttribute("aria-expanded", "false");
-    return;
-  }
-  const box = $("title").getBoundingClientRect();
-  showMenu(chat, box.left, box.bottom + 4, true);
-  $("title").setAttribute("aria-expanded", "true");
+  if (headOpen()) return closeHeadMenu();
+  showMenu(chat, 0, 0, true);
 });
 $("text").addEventListener("keydown", (e) => {
   if (pickWithKeys(e)) return;
