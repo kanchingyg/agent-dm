@@ -216,11 +216,11 @@ main:not(.is-home) #veil{position:absolute;z-index:1;left:0;right:0;bottom:0;hei
 #turns.fade-top.fade-bottom{mask-image:linear-gradient(transparent,#000 16px,#000 calc(100% - 16px),transparent);-webkit-mask-image:linear-gradient(transparent,#000 16px,#000 calc(100% - 16px),transparent)}
 #turns button{justify-content:flex-end;gap:var(--s3);width:100%;height:12px;flex:none;padding:0 2px 0 var(--s2);border:0;border-radius:0;background:none;color:var(--muted);font-size:var(--t-s);font-weight:400;transition:none}
 #turns button:active{transform:none}
-#turns span{display:none;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+#turns span{display:none;overflow:hidden;text-overflow:ellipsis;max-width:170px}
 #turns i{flex:none;width:9px;height:2px;border-radius:2px;background:currentColor;opacity:.45}
 #turns [aria-current] i{width:13px;height:3px;background:var(--mark);opacity:1}
-#turns:is(:hover,:focus-within){right:var(--s2);padding:var(--s2);background:var(--panel);border-color:var(--line);box-shadow:var(--shadow)}
-#turns:is(:hover,:focus-within) button{height:32px;border-radius:var(--r-s)}
+#turns:is(:hover,:focus-within){right:var(--s2);max-height:min(340px,calc(100% - var(--head) - var(--dock) - var(--s4)));padding:var(--s1);background:var(--panel);border-color:var(--line);box-shadow:var(--shadow)}
+#turns:is(:hover,:focus-within) button{height:26px;border-radius:var(--r-s);font-size:var(--t-xs)}
 #turns:is(:hover,:focus-within) span{display:block}
 #turns button:hover{color:var(--fg);background:var(--hover)}
 #turns [aria-current]{color:var(--mark);font-weight:500}

@@ -40,6 +40,7 @@ import {
   sessionStore,
   saveFact,
   saveSummary,
+  turnTitles,
   sendInput,
   sendMessage,
   settleFact,
@@ -280,6 +281,11 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
   const summary = /^\/api\/chats\/([^/]+)\/(summary|memory)$/.exec(url.pathname);
   if (summary?.[2] === "summary" && request.method === "POST") return json(await saveSummary(caller, decode(summary[1]!), await body(request, summaryInput)), 201);
   if (summary?.[2] === "memory" && request.method === "GET") return json(await memory(caller, decode(summary[1]!)));
+  const titles = /^\/api\/chats\/([^/]+)\/titles$/.exec(url.pathname);
+  if (titles && request.method === "POST") {
+    ownerOnly(caller);
+    return json(await turnTitles(caller, decode(titles[1]!)));
+  }
   const facts = /^\/api\/chats\/([^/]+)\/facts(\/settle)?$/.exec(url.pathname);
   if (facts) {
     const id = decode(facts[1]!);

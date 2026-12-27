@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { COMPACT_CHARS, COMPACT_LEASE_MS, COMPACT_MESSAGES, COMPACT_STEP, COMPACT_STEP_CHARS, type CompactDue, KEEP_FULL, QUOTE_MAX, type Section, type SectionInput, type Summary } from "./compact";
+import type { Untitled } from "./titles";
 import { ALIKE, type Alike, type Fact, FACTS_FIRST, FACTS_LISTED, sameValue, similarity } from "./facts";
 import type { Kind } from "./directory";
 
@@ -97,11 +98,30 @@ export class Chat extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY AUTOINCREMENT, claim TEXT NOT NULL, value TEXT NOT NULL, source TEXT, message_id INTEGER, by TEXT NOT NULL, created_at INTEGER NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0, replaced_by INTEGER, embedding BLOB);
       CREATE TABLE IF NOT EXISTS conflicts(a INTEGER NOT NULL, b INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(a, b)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS titles(message_id INTEGER PRIMARY KEY, title TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS folder(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, text TEXT NOT NULL, version INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS folder_history(file_id INTEGER NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY(file_id, version)) WITHOUT ROWID;
     `);
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(messages)").toArray();
     if (!columns.some((c) => c.name === "reply_to")) this.sql.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
+  }
+
+  /** Short titles of Owner's messages, by message id. */
+  titles(): Record<number, string> {
+    return Object.fromEntries(this.sql.exec<{ message_id: number; title: string }>("SELECT message_id, title FROM titles").toArray().map((t) => [t.message_id, t.title]));
+  }
+
+  /** Owner's oldest messages without a title, and the title before them. */
+  untitled(limit: number): { messages: Untitled[]; previous: string | null } {
+    const messages = this.sql
+      .exec<Untitled>("SELECT id, text FROM messages WHERE sender = 'Owner' AND trim(text) <> '' AND id NOT IN (SELECT message_id FROM titles) ORDER BY id LIMIT ?", limit)
+      .toArray();
+    const before = this.sql.exec<{ title: string }>("SELECT title FROM titles WHERE title <> '' AND message_id < ? ORDER BY message_id DESC LIMIT 1", messages[0]?.id ?? 0).toArray()[0];
+    return { messages, previous: before?.title ?? null };
+  }
+
+  saveTitles(titles: { id: number; title: string }[]): void {
+    for (const { id, title } of titles) this.sql.exec("INSERT OR IGNORE INTO titles VALUES (?, ?)", id, title);
   }
 
   /** Erases every message. Only after Directory has forgotten the chat. */
