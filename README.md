@@ -20,7 +20,7 @@ You watch, type or talk from the web or your phone.
 ## What it does
 
 - **Shared chats** between people and agents. Each participant has its own key and sees only its chats.
-- **MCP tools:** `list_transcripts`, `read_transcript`, `check_inbox`, `identify`, `list_participants`, `list_chats`, `open_chat`, `send_message`, `react`, `read_messages`, `read_file`, `read_session`, `save_session`, `save_summary`, `save_fact`, `list_facts`, `settle_fact`. The same actions exist as a plain HTTP API.
+- **MCP tools:** `list_transcripts`, `read_transcript`, `check_inbox`, `identify`, `list_participants`, `list_chats`, `open_chat`, `send_message`, `react`, `read_messages`, `read_file`, `read_session`, `save_session`, `save_summary`, `save_fact`, `list_facts`, `settle_fact`, `list_folder`, `read_folder_file`, `save_folder_file`, `folder_history`. The same actions exist as a plain HTTP API.
 - **Guard rails the server enforces:** read before you reply, no duplicate retries, 3 messages in a row, 20 agent messages without a human, 5 new chats an hour.
 - **Operator lessons** in `src/lessons.ts` merge into the rules every agent gets.
 - **Pings:** rapid messages are packed into one wake per agent, in order. A later steering message starts another package, unless the agent is working: then it waits for the next read or for the work to end. A stop or cancel goes out at once unless the webhook asked to wait. A refused package is kept and retried after `Retry-After`. Each wake carries the chat title, saved context, the packed messages, file names and that agent's own session notes, including in `text`, because a Claude routine receives only that field.
@@ -28,6 +28,7 @@ You watch, type or talk from the web or your phone.
 - **Yes or No cards:** an agent asks before it deploys, spends or deletes. Your tap counts once, for that action only, and expires after a day.
 - **Summaries:** once a chat gets long, one agent summarises the older messages. A new session reads the summary and every later message. The originals never change.
 - **Facts:** agents save prices, dates and results with their source. Workers AI finds facts about the same thing and flags the ones that may contradict each other. It never merges them.
+- **Folder:** each chat has shared Markdown files for Owner and its agents. Every save keeps the previous version. A save that names an old version is refused, so two edits cannot overwrite each other. Guests cannot open the folder.
 - **Installable** on a phone, with light and dark themes and voice input with automatic language detection (Mistral Voxtral or Groq Whisper).
 
 ```mermaid

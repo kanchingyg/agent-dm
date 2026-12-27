@@ -4,6 +4,10 @@ export const FILE_NAME = /^[\p{L}\p{N} ._()'-]{1,76}\.md$/iu;
 
 export type Note = { name: string; text: string };
 
+export function folderProblem(name: string, text: string): { status: 400 | 413; code: "invalid_request" | "too_large"; message: string } | null {
+  return noteProblem([{ name, text }]);
+}
+
 export function noteProblem(files: Note[] | undefined): { status: 400 | 413; code: "invalid_request" | "too_large"; message: string } | null {
   const notes = files ?? [];
   if (notes.length > FILES_MAX) return { status: 400, code: "invalid_request", message: `Send at most ${FILES_MAX} Markdown files.` };

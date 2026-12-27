@@ -1,12 +1,12 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
-import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type Marks, type Message, type SendResult } from "./chat";
+import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type FolderFile, type Marks, type Message, type SendResult } from "./chat";
 import { type CompactDue, type Summary, type summaryInput } from "./compact";
 import { type Alike, embed, type Fact, type factInput, FACTS_FIRST, type listFactsInput, type settleInput } from "./facts";
 import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
 import { dropChatSession, readSession, sessionProblem, writeSession } from "./session";
 import { type Notice, push } from "./push";
-import { FILES_MAX, noteProblem, type Note } from "./files";
+import { FILES_MAX, folderProblem, noteProblem, type Note } from "./files";
 import { RULES } from "./rules";
 
 export type Caller = { name: string; kind: Kind; owner: boolean; seat?: Seat | null };
@@ -427,6 +427,65 @@ export const sessionInput = z.object({
   participant: z.string().optional(),
   version: z.number().int().nonnegative().optional(),
 });
+
+export const folderCreateInput = z.object({
+  name: z.string().trim().max(80),
+  text: z.string(),
+});
+export const folderSaveInput = z.object({
+  text: z.string(),
+  version: z.number().int().positive(),
+});
+
+function folderReady(name: string, text: string) {
+  const problem = folderProblem(name, text);
+  if (problem) throw new ApiError(problem.status, problem.code, problem.message);
+}
+
+/** Shared chat files. Guests and invited keys stay out. */
+export async function listFolder(caller: Caller, chatId: string): Promise<{ files: FolderFile[] }> {
+  ownAgent(caller);
+  return { files: await (await chatFor(caller, chatId)).listFolder() };
+}
+
+export async function readFolder(caller: Caller, chatId: string, fileId: number, version?: number): Promise<FolderDoc> {
+  ownAgent(caller);
+  const file = await (await chatFor(caller, chatId)).readFolder(fileId, version);
+  if (!file) throw new ApiError(404, "not_found", "No such folder file in this chat, so check its id.");
+  return file;
+}
+
+export async function folderHistory(caller: Caller, chatId: string, fileId: number) {
+  ownAgent(caller);
+  const history = await (await chatFor(caller, chatId)).folderHistory(fileId);
+  if (!history) throw new ApiError(404, "not_found", "No such folder file in this chat, so check its id.");
+  return { history };
+}
+
+export async function createFolder(caller: Caller, chatId: string, input: z.output<typeof folderCreateInput>): Promise<FolderDoc> {
+  ownAgent(caller);
+  folderReady(input.name, input.text);
+  const saved = await (await chatFor(caller, chatId)).createFolder(input.name, input.text, caller.name);
+  if ("error" in saved) {
+    if (saved.error === "name_taken") throw new ApiError(409, "name_taken", "That file name is already in this folder, so open it or choose another name.");
+    throw new ApiError(400, "invalid_request", "This folder already holds 20 files, so reuse one of them.");
+  }
+  return saved;
+}
+
+export async function saveFolder(caller: Caller, chatId: string, fileId: number, input: z.output<typeof folderSaveInput>): Promise<FolderDoc> {
+  ownAgent(caller);
+  const chat = await chatFor(caller, chatId);
+  const current = await chat.readFolder(fileId);
+  if (!current) throw new ApiError(404, "not_found", "No such folder file in this chat, so check its id.");
+  folderReady(current.name, input.text);
+  const saved = await chat.saveFolder(fileId, input.text, input.version, caller.name);
+  if ("error" in saved) {
+    if (saved.error === "missing") throw new ApiError(404, "not_found", "No such folder file in this chat, so check its id.");
+    throw new ApiError(409, "conflict", "This file changed while you were editing, so read it again before you save.");
+  }
+  return saved;
+}
 
 /** An agent reads or writes only its own notes. Owner may read or write any participant's notes in a chat Owner can see. */
 export async function sessionStore(caller: Caller, input: z.input<typeof sessionInput>, write: boolean) {
