@@ -722,6 +722,7 @@ function closeChat() {
 
 function openChat(id) {
   keepDraft();
+  void stopVoiceIfActive(true, true);
   closeChat();
   currentId = id;
   rememberPlace();
@@ -1458,6 +1459,7 @@ function resizeText() {
 
 async function send(event) {
   event.preventDefault();
+  await stopVoiceIfActive(true, true);
   let id = currentId;
   const fromHome = !id;
   const text = $("text").value;
@@ -1806,36 +1808,12 @@ addEventListener("drop", (e) => {
 $("viewer").addEventListener("click", () => $("viewer").close());
 
 /* ---------- voice ---------- */
-// Text helpers match src/voice-text.ts (covered by test/voice-text.test.ts).
 
-function defaultSpeechLang() {
-  const tag = (navigator.language || "en-US").trim();
-  return tag || "en-US";
-}
-
-function composeAtCaret(before, after, committed, interim) {
-  const spoken = committed + interim;
-  if (!spoken) return before + after;
-  const gapBefore = before.length > 0 && !/\s$/.test(before) && !/^\s/.test(spoken) ? " " : "";
-  const gapAfter = after.length > 0 && !/\s$/.test(spoken) && !/^\s/.test(after) ? " " : "";
-  return before + gapBefore + spoken + gapAfter + after;
-}
-
-function finalizeAtCaret(before, after, committed) {
-  return composeAtCaret(before, after, committed, "");
-}
-
-function appendTranscript(existing, chunk) {
-  const a = existing.trimEnd();
-  const b = chunk.trim();
-  if (!b) return existing;
-  if (!a) return b;
-  return a + (/\s$/.test(a) ? "" : " ") + b;
-}
-
+const voiceCore = import("/voice-core.mjs");
 const WebSpeech = window.SpeechRecognition || window.webkitSpeechRecognition;
 let voiceOn = null; // unknown until asked (server fallback only)
 let voiceSession = null;
+let voiceApplying = false;
 
 function askVoiceKey(why = "") {
   voiceOn = false;
@@ -1859,9 +1837,14 @@ function setMicListening(on) {
   $("mic").setAttribute("aria-label", on ? "Stop voice dictation" : "Start voice dictation");
 }
 
-function resizeTextVoice(before, committed, interim, after) {
+function clearVoiceHint() {
+  $("status").classList.remove("voice-hint");
+}
+
+function resizeTextVoice(core, before, committed, interim, after) {
   const t = $("text");
-  const value = composeAtCaret(before, after, committed, interim);
+  const value = core.composeAtCaret(before, after, committed, interim);
+  voiceApplying = true;
   t.value = value;
   t.style.height = "auto";
   if (t.scrollHeight) t.style.height = t.scrollHeight + 2 + "px";
@@ -1875,92 +1858,184 @@ function resizeTextVoice(before, committed, interim, after) {
   if (interim) parts.push(el("span", { className: "voice-interim", textContent: interim }));
   if (tail) parts.push(...tail.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)));
   $("mirror").replaceChildren(...parts, "\n");
+  voiceApplying = false;
+  keepDraft();
 }
 
-function clearVoiceHint() {
-  $("status").textContent = "";
-  $("status").classList.remove("voice-hint");
-}
-
-function endVoiceSession(keepText) {
-  const s = voiceSession;
-  if (!s) return;
-  voiceSession = null;
-  s.want = false;
-  clearVoiceHint();
-  setMicListening(false);
-  if (s.mode === "speech") {
-    try {
-      s.recognition.onresult = null;
-      s.recognition.onend = null;
-      s.recognition.onerror = null;
-      s.recognition.stop();
-    } catch {}
-    if (keepText !== false && s.chatId === currentId) {
-      $("text").value = finalizeAtCaret(s.before, s.after, s.committed);
-      resizeText();
-    }
-  } else {
-    clearTimeout(s.limit);
-    try {
-      s.recorder.stop();
-    } catch {}
-    s.stream.getTracks().forEach((tr) => tr.stop());
+function applySpeechToComposer(core, session) {
+  if (!core.speechCallbackLive(session, voiceSession, currentId)) return;
+  resizeTextVoice(core, session.before, session.committed, session.interim, session.after);
+  if (session.interim) {
+    $("status").textContent = session.interim;
+    $("status").classList.add("voice-hint");
+  } else if (!$("status").textContent || $("status").classList.contains("voice-hint")) {
+    $("status").textContent = session.want ? "Listening…" : $("status").textContent;
+    clearVoiceHint();
   }
 }
 
-function restartSpeech(session) {
-  if (!session.want) return;
+function commitSpeechToComposer(core, session) {
+  if (session.chatId !== currentId) return;
+  const value = core.finalizeDictation(session.before, session.after, session.committed, session.interim);
+  voiceApplying = true;
+  $("text").value = value;
+  resizeText();
+  voiceApplying = false;
+  keepDraft();
+}
+
+function detachSpeech(session) {
+  session.alive = false;
+  session.stopping = true;
+  try {
+    session.recognition.onresult = null;
+    session.recognition.onend = null;
+    session.recognition.onerror = null;
+    session.recognition.stop();
+  } catch {}
+}
+
+async function finishSpeechSession(core, session, keepText) {
+  core.flushInterimToCommitted(session.speech);
+  if (keepText !== false) commitSpeechToComposer(core, session);
+  detachSpeech(session);
+  if (voiceSession === session) voiceSession = null;
+  setMicListening(false);
+}
+
+function waitSpeechStop(core, session, keepText) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      finishSpeechSession(core, session, keepText).then(resolve);
+    };
+    const timer = setTimeout(finish, core.SPEECH_STOP_MS);
+    const rec = session.recognition;
+    const prevResult = rec.onresult;
+    const prevEnd = rec.onend;
+    rec.onresult = (e) => {
+      if (session.alive === false && session !== voiceSession) return;
+      core.digestSpeechResults(session.speech, e.results, e.resultIndex);
+      applySpeechToComposer(core, session);
+    };
+    rec.onend = () => {
+      if (session.stopping) return finish();
+      prevEnd?.call(rec);
+    };
+    session.stopping = true;
+    try {
+      rec.stop();
+    } catch {
+      finish();
+    }
+  });
+}
+
+async function stopVoiceIfActive(keepText = true, immediate = false) {
+  if (!voiceSession) return;
+  const core = await voiceCore;
+  const s = voiceSession;
+  s.want = false;
+  if (immediate) {
+    s.alive = false;
+    $("status").classList.remove("voice-hint");
+    if (s.mode === "speech") {
+      core.flushInterimToCommitted(s.speech);
+      if (keepText !== false) commitSpeechToComposer(core, s);
+      detachSpeech(s);
+      voiceSession = null;
+      setMicListening(false);
+      return;
+    }
+    return stopRecordSession(core, s, keepText);
+  }
+  $("status").classList.remove("voice-hint");
+  if (s.mode === "speech") return waitSpeechStop(core, s, keepText);
+  return stopRecordSession(core, s, keepText);
+}
+
+function restartSpeech(core, session) {
+  if (!session.want || session.stopping) return;
+  core.resetSpeechRun(session.speech);
+  applySpeechToComposer(core, session);
   try {
     session.recognition.start();
   } catch {
     setTimeout(() => {
-      if (session.want) restartSpeech(session);
-    }, 250);
+      if (session.want && !session.stopping) restartSpeech(core, session);
+    }, 300);
   }
 }
 
-function startWebSpeech() {
+async function fallBackToServer(core, session) {
+  session.want = false;
+  session.alive = false;
+  commitSpeechToComposer(core, session);
+  detachSpeech(session);
+  voiceSession = null;
+  setMicListening(false);
+  return startMediaFallback(core, session.chatId);
+}
+
+async function startWebSpeech(core) {
   const t = $("text");
   const session = {
     mode: "speech",
     want: true,
+    alive: true,
+    stopping: false,
     chatId: currentId,
-    before: t.value.slice(0, t.selectionStart),
-    after: t.value.slice(t.selectionEnd),
-    committed: "",
+    speech: core.createSpeechSession(t.value.slice(0, t.selectionStart), t.value.slice(t.selectionEnd)),
     recognition: new WebSpeech(),
+    backoff: 0,
   };
   voiceSession = session;
   const rec = session.recognition;
   rec.continuous = true;
   rec.interimResults = true;
-  rec.lang = defaultSpeechLang();
+  rec.lang = core.defaultSpeechLang(navigator.language);
   rec.onresult = (e) => {
-    if (!voiceSession || voiceSession !== session) return;
-    let interim = "";
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const bit = e.results[i][0].transcript;
-      if (e.results[i].isFinal) session.committed += bit;
-      else interim += bit;
-    }
-    if (session.chatId !== currentId) return;
-    resizeTextVoice(session.before, session.committed, interim, session.after);
-    if (interim) {
-      $("status").textContent = interim;
-      $("status").classList.add("voice-hint");
-    } else clearVoiceHint();
+    if (!core.speechCallbackLive(session, voiceSession, currentId)) return;
+    core.digestSpeechResults(session.speech, e.results, e.resultIndex);
+    applySpeechToComposer(core, session);
   };
   rec.onerror = (e) => {
-    if (!voiceSession || voiceSession !== session) return;
-    const retry = e.error === "no-speech" || e.error === "network" || e.error === "aborted";
-    if (retry && session.want) return;
+    if (!core.speechCallbackLive(session, voiceSession, currentId)) return;
+    if (e.error === "aborted" || e.error === "no-speech") return;
+    if (e.error === "network" || e.error === "service-not-allowed") {
+      session.speech.networkErrors += 1;
+      if (e.error === "service-not-allowed" || session.speech.networkErrors >= core.SPEECH_NETWORK_MAX) {
+        session.want = false;
+        $("status").textContent = e.error === "service-not-allowed"
+          ? "Speech recognition is blocked here. Using server transcription…"
+          : "Speech keeps failing on the network. Using server transcription…";
+        fallBackToServer(core, session);
+        return;
+      }
+      session.backoff = Math.min(session.backoff + 1, 4);
+      $("status").textContent = `Speech hiccup (${session.speech.networkErrors}/${core.SPEECH_NETWORK_MAX}). Retrying…`;
+      setTimeout(() => {
+        if (session.want && voiceSession === session) restartSpeech(core, session);
+      }, 400 * session.backoff);
+      return;
+    }
     if (e.error === "not-allowed") $("status").textContent = "Allow microphone access to use voice.";
-    else if (e.error !== "no-speech") $("status").textContent = "";
-    endVoiceSession(true);
+    else $("status").textContent = $("status").textContent || "Speech stopped.";
+    session.want = false;
+    waitSpeechStop(core, session, true);
   };
   rec.onend = () => {
-    if (session.want) restartSpeech(session);
+    if (!session.alive) return;
+    if (session.stopping) return;
+    if (!session.want) return;
+    core.resetSpeechRun(session.speech);
+    applySpeechToComposer(core, session);
+    setTimeout(() => {
+      if (session.want && voiceSession === session && !session.stopping) restartSpeech(core, session);
+    }, 120);
   };
   setMicListening(true);
   $("status").textContent = "Listening…";
@@ -1980,31 +2055,65 @@ async function transcribeChunk(blob, type) {
   return data.text || "";
 }
 
-async function uploadChunk(session, blob, type) {
-  if (!blob.size) return;
+function enqueueTranscribe(core, session, blob, type) {
+  if (!blob.size) return session.queue;
   session.queue = session.queue.then(async () => {
-    if (!session.want && session !== voiceSession) return;
-    try {
-      const text = await transcribeChunk(blob, type);
-      if (session.chatId !== currentId) return;
-      $("text").value = appendTranscript($("text").value, text);
-      resizeText();
-    } catch (err) {
-      if (err.code === "voice_off") {
-        endVoiceSession(true);
-        askVoiceKey(err.message);
+    if (session.alive === false && !session.stopping) return;
+    for (let attempt = 0; attempt < core.UPLOAD_RETRIES; attempt++) {
+      try {
+        const text = await transcribeChunk(blob, type);
+        if (session.chatId !== currentId || session.alive === false) return;
+        voiceApplying = true;
+        $("text").value = core.appendTranscript($("text").value, text);
+        resizeText();
+        voiceApplying = false;
+        keepDraft();
         return;
+      } catch (err) {
+        if (err.code === "voice_off") {
+          askVoiceKey(err.message);
+          return;
+        }
+        if (attempt + 1 >= core.UPLOAD_RETRIES) $("status").textContent = describe(err);
+        else await sleep(400 * (attempt + 1));
       }
-      $("status").textContent = describe(err);
     }
   });
   return session.queue;
 }
 
-async function startMediaFallback() {
+function beginRecordSegment(core, session) {
+  if (!session.want && !session.stopping) return;
+  clearTimeout(session.segmentTimer);
+  const recorder = new MediaRecorder(session.stream);
+  session.recorder = recorder;
+  const mime = () => recorder.mimeType.split(";")[0] || "audio/webm";
+  recorder.ondataavailable = (e) => {
+    session.lastBlob = e.data.size ? e.data : null;
+  };
+  recorder.onstop = () => {
+    const blob = session.lastBlob;
+    session.lastBlob = null;
+    if (blob) enqueueTranscribe(core, session, blob, mime());
+    if (session.want) beginRecordSegment(core, session);
+    } else if (session.stopping) {
+      session.queue.finally(() => {
+        session.stream.getTracks().forEach((tr) => tr.stop());
+        if (voiceSession === session) voiceSession = null;
+        setMicListening(false);
+        if (!$("status").classList.contains("voice-hint")) clearVoiceHint();
+      });
+    }
+  };
+  recorder.start();
+  session.segmentTimer = setTimeout(() => {
+    if (recorder.state === "recording") recorder.stop();
+  }, core.RECORD_SEGMENT_MS);
+}
+
+async function startMediaFallback(core, chatId = currentId) {
   if (!voiceOn) voiceOn = await api("/api/voice").then((d) => d.on, () => null);
   if (voiceOn === false) return askVoiceKey();
-  const chatId = currentId;
   clearVoiceHint();
   let stream;
   try {
@@ -2016,41 +2125,48 @@ async function startMediaFallback() {
   const session = {
     mode: "record",
     want: true,
+    alive: true,
+    stopping: false,
     chatId,
     stream,
     queue: Promise.resolve(),
-    limit: 0,
     recorder: null,
+    segmentTimer: 0,
+    lastBlob: null,
   };
   voiceSession = session;
-  const recorder = new MediaRecorder(stream);
-  session.recorder = recorder;
-  const type = () => recorder.mimeType.split(";")[0] || "audio/webm";
-  session.limit = setTimeout(() => endVoiceSession(true), 120000);
-  recorder.ondataavailable = (e) => {
-    if (e.data.size) uploadChunk(session, e.data, type());
-  };
-  recorder.onstop = () => {
-    clearTimeout(session.limit);
-    stream.getTracks().forEach((tr) => tr.stop());
-    if (voiceSession === session) voiceSession = null;
-    setMicListening(false);
-    clearVoiceHint();
-  };
-  recorder.start(3000);
   setMicListening(true);
   $("status").textContent = "Listening…";
   $("text").focus();
+  beginRecordSegment(core, session);
+}
+
+async function stopRecordSession(core, session, keepText) {
+  session.want = false;
+  session.stopping = true;
+  session.alive = false;
+  clearTimeout(session.segmentTimer);
+  try {
+    if (session.recorder?.state === "recording") session.recorder.stop();
+    else if (session.recorder?.state === "inactive") session.stream.getTracks().forEach((tr) => tr.stop());
+  } catch {
+    session.stream.getTracks().forEach((tr) => tr.stop());
+    if (voiceSession === session) voiceSession = null;
+    setMicListening(false);
+  }
+  if (keepText === false) return;
+  keepDraft();
 }
 
 // Live dictation into the box; nothing is sent until you press Send.
 async function toggleRecording() {
-  if (voiceSession) return endVoiceSession(true);
-  $("status").textContent = "";
-  if (WebSpeech) return startWebSpeech();
-  return startMediaFallback();
+  const core = await voiceCore;
+  if (voiceSession) return stopVoiceIfActive(true);
+  if (!$("status").classList.contains("voice-hint") && !$("status").textContent.match(/failed|blocked|hiccup/i)) $("status").textContent = "";
+  if (WebSpeech) return startWebSpeech(core);
+  return startMediaFallback(core);
 }
-$("mic").addEventListener("click", toggleRecording);
+$("mic").addEventListener("click", () => { toggleRecording(); });
 // The phone's status bar follows the chosen theme, not only the system one.
 function paintChrome() {
   const color = getComputedStyle(document.documentElement).getPropertyValue("--side").trim();
@@ -2590,7 +2706,12 @@ $("thread").addEventListener("scroll", () => {
 }, { passive: true });
 $("person-form").addEventListener("submit", createPerson);
 $("composer").addEventListener("submit", send);
-$("text").addEventListener("input", () => { resizeText(); showChoices(); keepDraft(); });
+$("text").addEventListener("input", () => {
+  if (voiceSession && !voiceApplying) void stopVoiceIfActive(true, true);
+  resizeText();
+  showChoices();
+  keepDraft();
+});
 $("chat-title").addEventListener("input", keepDraft);
 $("text").addEventListener("click", showChoices);
 $("text").addEventListener("blur", () => { $("mentions").hidden = true; });
