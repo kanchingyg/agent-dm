@@ -722,7 +722,7 @@ function closeChat() {
 
 function openChat(id) {
   keepDraft();
-  endVoiceSession(false);
+  abortVoiceSession();
   closeChat();
   currentId = id;
   rememberPlace();
@@ -1449,22 +1449,30 @@ async function startPoll() {
   }
 }
 
-const COMPOSER_MAX_PX = 200;
 const COMPOSER_PAD_PX = 2;
+
+function composerMaxPx() {
+  const mobile = matchMedia("(max-width:700px)").matches;
+  const vhCap = Math.floor(window.innerHeight * 0.4);
+  const lineCap = 22 * 6 + 26;
+  return mobile ? Math.min(vhCap, lineCap) : Math.min(200, lineCap);
+}
 
 function resizeText(opts = {}) {
   const t = $("text");
   const mirror = $("mirror");
+  const maxH = composerMaxPx();
+  t.style.maxHeight = maxH + "px";
   t.style.height = "auto";
   const natural = t.scrollHeight + COMPOSER_PAD_PX;
-  const h = Math.min(natural, COMPOSER_MAX_PX);
+  const h = Math.min(natural, maxH);
   t.style.height = h + "px";
-  t.style.overflowY = natural > COMPOSER_MAX_PX ? "auto" : "hidden";
+  t.style.overflowY = natural > maxH ? "auto" : "hidden";
   mirror.style.height = h + "px";
   mirror.style.overflow = "hidden";
   if (opts.mirrorParts) mirror.replaceChildren(...opts.mirrorParts, "\n");
   else mirror.replaceChildren(...t.value.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)), "\n");
-  if (opts.stickBottom || natural > COMPOSER_MAX_PX) {
+  if (opts.stickBottom || natural > maxH) {
     t.scrollTop = t.scrollHeight;
     mirror.scrollTop = t.scrollTop;
   }
@@ -1472,7 +1480,7 @@ function resizeText(opts = {}) {
 
 async function send(event) {
   event.preventDefault();
-  endVoiceSession(false);
+  abortVoiceSession();
   let id = currentId;
   const fromHome = !id;
   const text = $("text").value;
@@ -1851,12 +1859,18 @@ function appendTranscript(existing, chunk) {
 const WebSpeech = window.SpeechRecognition || window.webkitSpeechRecognition;
 let voiceOn = null; // unknown until asked (server fallback only)
 let voiceSession = null;
+let voiceEpoch = 0;
 
 /* voice-guard-start */
 function voiceLive(session) {
-  return voiceSession === session && session.alive !== false && session.chatId === currentId;
+  return voiceSession === session && session.alive !== false && session.chatId === currentId && session.epoch === voiceEpoch;
 }
 /* voice-guard-end */
+
+function abortVoiceSession() {
+  voiceEpoch++;
+  endVoiceSession(false);
+}
 
 function askVoiceKey(why = "") {
   voiceOn = false;
@@ -1878,6 +1892,8 @@ $("voice-form").addEventListener("submit", (event) => {
 function setMicListening(on) {
   $("mic").setAttribute("aria-pressed", on ? "true" : "false");
   $("mic").setAttribute("aria-label", on ? "Stop voice dictation" : "Start voice dictation");
+  if (on) $("dock").dataset.dictating = "1";
+  else delete $("dock").dataset.dictating;
 }
 
 function resizeTextVoice(before, committed, interim, after) {
@@ -1899,6 +1915,7 @@ function endVoiceSession(keepText) {
   if (!s) return;
   s.want = false;
   s.alive = false;
+  s.committed = "";
   voiceSession = null;
   setMicListening(false);
   if (s.mode === "speech") {
@@ -1942,6 +1959,7 @@ function startWebSpeech() {
     before: t.value.slice(0, t.selectionStart),
     after: t.value.slice(t.selectionEnd),
     committed: "",
+    epoch: voiceEpoch,
     recognition: new WebSpeech(),
   };
   voiceSession = session;
@@ -2028,6 +2046,7 @@ async function startMediaFallback() {
     queue: Promise.resolve(),
     limit: 0,
     recorder: null,
+    epoch: voiceEpoch,
   };
   voiceSession = session;
   const recorder = new MediaRecorder(stream);

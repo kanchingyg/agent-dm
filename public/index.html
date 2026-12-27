@@ -113,6 +113,7 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .mine .body{width:fit-content;max-width:100%;margin-left:auto;background:var(--accent);color:var(--on-accent);border-bottom-right-radius:var(--s1)}
 .empty{text-align:center;color:var(--muted);margin-top:20vh;animation:in var(--slow) var(--ease)}
 #status,#paused,#composer,#hint{width:100%;max-width:792px;margin:0 auto;padding-left:max(var(--s4),env(safe-area-inset-left));padding-right:max(var(--s4),env(safe-area-inset-right))}
+#dock[data-dictating="1"]>#status{display:none}
 #paused{width:auto;margin-bottom:var(--s2);padding:var(--s2) var(--s4);border-radius:var(--r-m);background:var(--warn);font-size:var(--t-s)}
 .bar{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:end;gap:var(--s2);padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-l);box-shadow:var(--shadow);transition:border-color var(--fast)}
 .bar>#mentions,.bar>#replying,.bar>#shots,.bar>#notes{grid-column:1/-1}
@@ -120,7 +121,7 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .field{position:relative;flex:1;min-width:0;display:flex}
 #mirror{position:absolute;inset:0;overflow:hidden;padding:13px var(--s3);line-height:22px;white-space:pre-wrap;overflow-wrap:break-word;color:transparent;pointer-events:none}
 #mirror mark{color:transparent;background:color-mix(in srgb,var(--mark) 26%,transparent);border-radius:5px;box-shadow:0 0 0 2px color-mix(in srgb,var(--mark) 26%,transparent)}
-#text{position:relative;flex:1;min-width:0;height:var(--h);max-height:200px;resize:none;border:0;background:transparent;padding:13px var(--s3);line-height:22px;outline:none}
+#text{position:relative;flex:1;min-width:0;height:var(--h);max-height:min(200px,40vh);resize:none;overflow-y:auto;border:0;background:transparent;padding:13px var(--s3);line-height:22px;outline:none}
 #mic{border-color:transparent;background:transparent}
 #mic:hover{background:var(--hover)}
 #mic[aria-pressed="true"]{background:var(--err);color:var(--bg);animation:pulse 1.4s ease-out infinite}

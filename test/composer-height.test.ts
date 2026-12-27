@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { COMPOSER_MAX_PX, composerBoxHeight, composerScrolls } from "../src/composer-height";
+import { composerBoxHeight, composerMaxPx, composerScrolls } from "../src/composer-height";
 
-describe("composer height cap", () => {
-  it("caps at 200px", () => {
-    expect(composerBoxHeight(400)).toBe(COMPOSER_MAX_PX);
-    expect(composerScrolls(400)).toBe(true);
+describe("composerMaxPx", () => {
+  it("caps mobile at 40vh and about six lines", () => {
+    expect(composerMaxPx(800, true)).toBe(Math.min(320, 158));
   });
-  it("shrinks for short text", () => {
-    expect(composerBoxHeight(48)).toBe(50);
-    expect(composerScrolls(48)).toBe(false);
+  it("uses desktop cap on wide viewports", () => {
+    expect(composerMaxPx(900, false)).toBe(158);
+  });
+});
+
+describe("composer box height", () => {
+  const max = composerMaxPx(800, true);
+  it("scrolls when content exceeds max", () => {
+    expect(composerBoxHeight(400, 2, max)).toBe(max);
+    expect(composerScrolls(400, 2, max)).toBe(true);
   });
 });
