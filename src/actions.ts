@@ -139,10 +139,10 @@ export function noticeKind(text: string): Notice {
 }
 
 /** Notifies Owner's devices. */
-export async function notifyOwner(kind: Notice = "reply"): Promise<void> {
+export async function notifyOwner(kind: Notice = "reply", chatId?: string): Promise<void> {
   const targets = await directory().subscriptions();
   if (!targets.length) return;
-  for (const gone of await push(targets, await directory().vapid(), kind)) await directory().unsubscribe(gone);
+  for (const gone of await push(targets, await directory().vapid(), kind, chatId)) await directory().unsubscribe(gone);
 }
 
 export async function sendMessage(
@@ -184,7 +184,7 @@ export async function sendMessage(
       replied,
     });
     await chat.refresh();
-    if (!caller.owner) waitUntil(notifyOwner(noticeKind(message.text)));
+    if (!caller.owner) waitUntil(notifyOwner(noticeKind(message.text), chatId));
     const waiting = caller.kind === "agent" ? await waitingFor(caller, chatId) : [];
     if (waiting.length) return { message, waiting_for: waiting, next: WAIT };
   } catch (error) {

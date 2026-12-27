@@ -64,7 +64,7 @@ export async function encryptPush(payload: string, p256dh: string, auth: string)
 }
 
 /** Returns the endpoints that are gone for good. */
-export async function push(targets: PushTarget[], keys: { publicKey: string; privateKey: JsonWebKey }, kind: Notice = "reply"): Promise<string[]> {
+export async function push(targets: PushTarget[], keys: { publicKey: string; privateKey: JsonWebKey }, kind: Notice = "reply", chatId?: string): Promise<string[]> {
   if (!targets.length) return [];
   const key = await crypto.subtle.importKey("jwk", keys.privateKey, EC, false, ["sign"]);
   const part = (value: object) => b64(new TextEncoder().encode(JSON.stringify(value)));
@@ -78,12 +78,16 @@ export async function push(targets: PushTarget[], keys: { publicKey: string; pri
         let body: Uint8Array | undefined;
         if (p256dh && auth) {
           try {
-            body = await encryptPush(JSON.stringify({ kind }), p256dh, auth);
+            body = await encryptPush(JSON.stringify(chatId ? { kind, chat_id: chatId } : { kind }), p256dh, auth);
             headers["Content-Encoding"] = "aes128gcm";
             headers["Content-Type"] = "application/octet-stream";
           } catch {
             body = undefined;
           }
+        }
+        if (!URL.canParse(endpoint)) {
+          console.error(JSON.stringify({ event: "push_failed", error: "Invalid URL string." }));
+          return endpoint;
         }
         const response = await fetch(endpoint, {
           method: "POST",

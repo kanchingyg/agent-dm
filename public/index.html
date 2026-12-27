@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f7f4ee" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#161412" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-title" content="agent DM">
@@ -64,7 +64,7 @@ aside{width:280px;flex:none;background:var(--side);border-right:1px solid var(--
 .brand{display:flex;align-items:center;gap:var(--s1);flex:none;height:66px;margin:-3px 0 0 9px}
 .brand #theme{margin-left:auto}
 /* The wordmark from fxapy: a grid of density characters with a wave and a scan running through it. */
-.ascii{display:grid;grid-template-columns:repeat(13,8px);grid-auto-rows:8px;flex:none;width:104px;margin:0 var(--s2);color:var(--fg);font:400 8px/8px ui-monospace,Menlo,monospace;letter-spacing:0;user-select:none;-webkit-user-select:none}
+.ascii{display:grid;grid-template-columns:repeat(13,8px);grid-auto-rows:8px;flex:none;width:104px;margin:0 var(--s2);color:var(--fg);font:400 8px/8px "Geist Mono",ui-monospace,monospace;letter-spacing:0;user-select:none;-webkit-user-select:none}
 .ascii i{display:block;overflow:hidden;font-style:normal;text-align:center;white-space:pre}
 .ascii .hot{color:var(--mark);text-shadow:0 0 6px var(--mark)}
 header .ascii{display:none}
@@ -123,6 +123,7 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 #mic[aria-pressed="true"]{background:var(--err);color:var(--bg);animation:pulse 1.4s ease-out infinite}
 @keyframes pulse{from{box-shadow:0 0 0 0 var(--err)}to{box-shadow:0 0 0 12px transparent}}
 #hint{padding-top:var(--s2);font-size:var(--t-xs);text-align:center;color:var(--muted)}
+#update:not([hidden]){display:block;margin:var(--s2) auto 0;height:var(--h-s);padding:0 var(--s3);font-size:var(--t-xs)}
 dialog{width:min(480px,calc(100vw - 24px));padding:var(--s6);background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:var(--r-xl);box-shadow:var(--shadow)}
 dialog[open]{animation:pop var(--slow) var(--ease)}
 dialog::backdrop{background:rgb(10 14 24/.55);backdrop-filter:blur(3px)}
@@ -181,10 +182,10 @@ code{display:block;margin-top:var(--s1);max-height:96px;overflow-y:auto;padding:
 :root{--shine:rgb(255 255 255/.75);--sheen:rgb(255 255 255/.55);--aura1:rgb(24 24 27/.06);--aura2:rgb(37 99 235/.06);--spring:cubic-bezier(.3,1.5,.5,1)}
 :root[data-theme="dark"]{--shine:rgb(255 255 255/.09);--sheen:rgb(255 255 255/.08);--aura1:rgb(244 244 245/.08);--aura2:rgb(147 197 253/.1)}
 main{container-type:inline-size;position:relative;isolation:isolate;overflow:clip;--head:64px;--dock:120px}
-main::before{content:"";position:absolute;inset:-25%;pointer-events:none;background:radial-gradient(34% 30% at 28% 26%,var(--aura1),transparent 70%),radial-gradient(30% 36% at 76% 70%,var(--aura2),transparent 70%);animation:drift 24s ease-in-out infinite alternate}
-@keyframes drift{to{transform:translate3d(9%,-7%,0) rotate(9deg) scale(1.1)}}
+main::before{content:"";position:absolute;inset:-25%;pointer-events:none;background:radial-gradient(34% 30% at 28% 26%,var(--aura1),transparent 70%),radial-gradient(30% 36% at 76% 70%,var(--aura2),transparent 70%)}
 header,.bar,dialog,#login form{background-color:color-mix(in srgb,var(--panel) 90%,transparent);background-image:radial-gradient(240px circle at var(--mx,50%) var(--my,-60%),var(--sheen),transparent 62%);-webkit-backdrop-filter:blur(20px) saturate(1.7);backdrop-filter:blur(20px) saturate(1.7);border:1px solid color-mix(in srgb,var(--fg) 11%,transparent);box-shadow:inset 0 1px 0 var(--shine),var(--shadow)}
 header{position:absolute;z-index:4;top:0;left:var(--s2);right:var(--s2);border-radius:var(--r-l)}
+@media (min-width:701px){header{top:var(--s2)}}
 /* Layers: messages, the blur over them, the last message's footer, then header and message bar. The thread sets no z-index, or its footer could not rise above the blur. */
 #thread{position:absolute;inset:0;padding-top:calc(var(--head) + var(--s6));padding-bottom:calc(var(--dock) + var(--s2));background:none}
 #dock{position:absolute;z-index:4;left:0;right:0;bottom:0}
@@ -209,7 +210,10 @@ main:not(.is-home) #veil{position:absolute;z-index:1;left:0;right:0;bottom:0;hei
 .bar{background-color:color-mix(in srgb,var(--panel) 66%,transparent)}
 /* One tick per message of yours; pointing at them opens the list. */
 .msg{scroll-margin-top:calc(var(--head) + var(--s6))}
-#turns{position:absolute;z-index:4;right:0;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;max-height:min(50%,420px);overflow-y:auto;padding:var(--s2) 0;border:1px solid transparent;border-radius:var(--r-l)}
+#turns{position:absolute;z-index:4;right:0;top:calc(var(--head) + var(--s2));bottom:calc(var(--dock) + var(--s2));margin:auto 0;height:max-content;max-height:calc(100% - var(--head) - var(--dock) - var(--s4));display:flex;flex-direction:column;overflow-x:hidden;overflow-y:auto;padding:var(--s2) 0;border:1px solid transparent;border-radius:var(--r-l)}
+#turns.fade-top{mask-image:linear-gradient(transparent,#000 16px,#000);-webkit-mask-image:linear-gradient(transparent,#000 16px,#000)}
+#turns.fade-bottom{mask-image:linear-gradient(#000,#000 calc(100% - 16px),transparent);-webkit-mask-image:linear-gradient(#000,#000 calc(100% - 16px),transparent)}
+#turns.fade-top.fade-bottom{mask-image:linear-gradient(transparent,#000 16px,#000 calc(100% - 16px),transparent);-webkit-mask-image:linear-gradient(transparent,#000 16px,#000 calc(100% - 16px),transparent)}
 #turns button{justify-content:flex-end;gap:var(--s3);width:100%;height:12px;flex:none;padding:0 2px 0 var(--s2);border:0;border-radius:0;background:none;color:var(--muted);font-size:var(--t-s);font-weight:400;transition:none}
 #turns button:active{transform:none}
 #turns span{display:none;overflow:hidden;text-overflow:ellipsis;max-width:220px}
@@ -251,7 +255,7 @@ aside nav .item:active svg{transform:scale(.9)}
 /* Presence: who is in the chat, and who has been pinged and not read yet. */
 #members{display:flex;align-items:center;gap:4px;flex:none;margin:0;padding:0;font-size:var(--t-s);color:var(--muted)}
 header h2{font-size:var(--t-m);line-height:1.2}
-header{min-height:44px;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);padding:0 4px 0 10px}
+header{min-height:44px;display:flex;flex-wrap:wrap;align-items:center;column-gap:var(--s2);row-gap:0;padding:0 4px 0 10px}
 .heading{display:flex;align-items:center;gap:var(--s2);min-width:0;flex:1}
 .heading h2{flex:1;min-width:0}
 header .icon{width:44px;height:44px;border-radius:var(--r-s);border-color:transparent;background:transparent;color:var(--muted)}
@@ -398,18 +402,18 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #thread{touch-action:pan-y}
 #pane{flex:1;min-width:0;border:0;border-left:1px solid var(--line);height:100%}
 #drop{position:fixed;z-index:9;top:var(--s2);bottom:var(--s2);right:var(--s2);width:40%;display:grid;place-items:center;border:2px dashed var(--mark);border-radius:var(--r-xl);background:color-mix(in srgb,var(--mark) 14%,transparent);pointer-events:none}
+#drop.files{left:var(--s2);width:auto}
 @media (min-width:701px){
   #app.collapsed aside{display:none}
   #app.collapsed header{left:var(--s2)}
   #app.collapsed #menu{display:inline-flex}
 }
-@media (max-width:899px){#pane,#drop{display:none!important}}
+@media (max-width:899px){#pane{display:none!important}#drop:not(.files){display:none!important}}
 /* The page shown inside the second pane: one chat, no list. */
 :root[data-solo] aside,:root[data-solo] #menu{display:none!important}
 @media (prefers-reduced-transparency:reduce){main:not(.is-home) #veil{-webkit-backdrop-filter:none;backdrop-filter:none}header,.bar,dialog,#login form{background-color:var(--panel);-webkit-backdrop-filter:none;backdrop-filter:none}}
 /* Lower-end phones pay for every blur and looping animation while the chat scrolls. */
 @media (pointer:coarse),(max-width:700px){
-  main::before{animation:none}
   header,.bar,dialog,#login form,main:not(.is-home) #veil{-webkit-backdrop-filter:none;backdrop-filter:none}
   header,.bar,dialog,#login form{background-color:var(--panel);background-image:none}
   .msg{animation:none}
@@ -602,6 +606,7 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
       </div>
     </form>
     <div id="hint" hidden><span></span> <button type="button" id="fix-pings">Set up pings</button></div>
+    <button type="button" id="update" hidden>Update ready</button>
     </div>
   </main>
   <iframe id="pane" title="Second chat" hidden></iframe>
