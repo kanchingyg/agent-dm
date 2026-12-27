@@ -258,19 +258,22 @@ const startNewChat = () => { keepDraft(); closeChat(); if (!solo) localStorage.r
 // From the header the chat is already open and the list may be hidden, so list-only actions are left out.
 function showMenu(c, x, y, fromHeader = false) {
   const item = (label, run, className = "") =>
-    el("button", { type: "button", role: "menuitem", className, textContent: label, onclick: () => { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); run(); } });
+    el("button", { type: "button", role: "menuitem", className, textContent: label, onclick: () => { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); $("title").setAttribute("aria-expanded", "false"); run(); } });
   if (fromHeader) {
-    const listHidden = matchMedia("(max-width:700px)").matches || $("app").classList.contains("collapsed");
     popup(x, y, [
-      ...(listHidden ? [item(matchMedia("(max-width:700px)").matches ? "Chats" : "Show chat list", () => (matchMedia("(max-width:700px)").matches ? setSide(true) : setCollapsed(false)))] : []),
-      item("New chat", startNewChat),
-      ...(c ? [item("Add participant", () => showPeople(c.id))] : []),
-      item(document.documentElement.dataset.theme === "dark" ? "Light theme" : "Dark theme", () => $("theme").click()),
       ...(c ? [
         item("Rename", () => editTitle($("title"), c)),
+        item("Add participant", () => showPeople(c.id)),
         item("Chat context", () => editContext(c)),
+        el("hr"),
         item("Open transcript", () => openTranscript(c)),
         item("Download as Markdown", () => downloadChat(c)),
+        el("hr"),
+      ] : [item("New chat", startNewChat)]),
+      item("Text size", () => showTypeSize(true)),
+      item(document.documentElement.dataset.theme === "dark" ? "Light theme" : "Dark theme", () => $("theme").click()),
+      ...(c ? [
+        el("hr"),
         item(c.archived ? "Unarchive" : "Archive", () => changeChats([c.id], { method: "PATCH", body: { archived: !c.archived } })),
         item("Delete", () => deleteChats([c.id], '"' + c.title + '"'), "danger"),
       ] : []),
@@ -286,6 +289,7 @@ function showMenu(c, x, y, fromHeader = false) {
     item("Open transcript", () => openTranscript(c)),
     item("Download as Markdown", () => downloadChat(c)),
     item("Select", () => togglePick(c.id)),
+    el("hr"),
     item(c.archived ? "Unarchive" : "Archive", () => changeChats([c.id], { method: "PATCH", body: { archived: !c.archived } })),
     item("Delete", () => deleteChats([c.id], '"' + c.title + '"'), "danger"),
   ]);
@@ -513,6 +517,9 @@ function renderHeader() {
   }), ...(extra.length ? [el("button", { type: "button", className: "more-who", textContent: "+" + extra.length, title: extra.join(", "), ariaLabel: extra.length + " more: " + extra.join(", "), onclick: () => showPeople(currentId) })] : []));
   paintBusy();
   $("title").disabled = !chat;
+  const narrow = matchMedia("(max-width:700px)").matches;
+  $("title").title = chat ? (narrow ? "Chat options" : "Press to rename") : "New chat";
+  $("title").setAttribute("aria-haspopup", chat && narrow ? "menu" : "false");
   const home = !currentId && !solo;
   $("composer").hidden = !chat && !home;
   document.querySelector("main").classList.toggle("is-home", home);
@@ -1953,8 +1960,8 @@ setCollapsed(localStorage.getItem("agent-dm-collapsed") === "1");
 $("picked-cancel").addEventListener("click", () => { picked.clear(); renderChats(); });
 $("picked-archive").addEventListener("click", () => changeChats([...picked], { method: "PATCH", body: { archived: true } }));
 $("picked-delete").addEventListener("click", () => deleteChats([...picked], picked.size + " chats"));
-addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && !$("chat-more").contains(e.target)) { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); } });
-addEventListener("keydown", (e) => { if (e.key === "Escape") { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); if (picked.size) { picked.clear(); renderChats(); } } });
+addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target)) { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); $("title").setAttribute("aria-expanded", "false"); } });
+addEventListener("keydown", (e) => { if (e.key === "Escape") { $("ctx").hidden = true; $("chat-more").setAttribute("aria-expanded", "false"); $("title").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
 
 // Drag a chat from the list onto the conversation to open it beside it.
 const dragging = (e) => e.dataTransfer?.types.includes("text/chat") && matchMedia("(min-width:900px)").matches;
@@ -2006,7 +2013,79 @@ $("chat-title").addEventListener("input", keepDraft);
 $("text").addEventListener("click", showChoices);
 $("text").addEventListener("blur", () => { $("mentions").hidden = true; });
 $("text").addEventListener("scroll", () => { $("mirror").scrollTop = $("text").scrollTop; }, { passive: true });
-$("title").addEventListener("click", () => editTitle($("title"), current()));
+const MSG_SIZE = "agentdm.msgSize";
+const clampSize = (n) => Math.min(24, Math.max(13, Math.round(n)));
+const msgSize = () => clampSize(Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--msg-size")) || 16);
+
+function showTypeSize(open) {
+  $("type-size").hidden = !open;
+  if (open) {
+    $("type-range").value = String(msgSize());
+    $("type-value").textContent = msgSize() + "px";
+  }
+}
+
+function applyMsgSize(px, save) {
+  px = clampSize(px);
+  const thread = $("thread");
+  const top = thread.getBoundingClientRect().top;
+  const anchor = pinned ? null : [...thread.children].find((node) => node.getBoundingClientRect?.().bottom > top + 4);
+  const before = anchor ? anchor.getBoundingClientRect().top : 0;
+  document.documentElement.style.setProperty("--msg-size", px + "px");
+  $("type-range").value = String(px);
+  $("type-value").textContent = px + "px";
+  if (pinned) stick();
+  else if (anchor) thread.scrollTop += anchor.getBoundingClientRect().top - before;
+  if (save) localStorage.setItem(MSG_SIZE, String(px));
+}
+
+$("type-range").addEventListener("input", () => applyMsgSize(Number($("type-range").value), false));
+$("type-range").addEventListener("change", () => applyMsgSize(Number($("type-range").value), true));
+$("type-done").addEventListener("click", () => showTypeSize(false));
+applyMsgSize(msgSize(), false);
+
+const pinchPointers = new Map();
+let pinch = null;
+$("thread").addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "mouse") return;
+  pinchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinchPointers.size === 2) {
+    const [a, b] = [...pinchPointers.values()];
+    pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), size: msgSize() };
+    showTypeSize(true);
+  }
+});
+$("thread").addEventListener("pointermove", (e) => {
+  if (!pinchPointers.has(e.pointerId)) return;
+  pinchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (!pinch || pinchPointers.size < 2 || pinch.dist < 8) return;
+  const [a, b] = [...pinchPointers.values()];
+  applyMsgSize(pinch.size * (Math.hypot(a.x - b.x, a.y - b.y) / pinch.dist), false);
+});
+const endPinch = (e) => {
+  pinchPointers.delete(e.pointerId);
+  if (pinch && pinchPointers.size < 2) {
+    applyMsgSize(msgSize(), true);
+    pinch = null;
+  }
+};
+$("thread").addEventListener("pointerup", endPinch);
+$("thread").addEventListener("pointercancel", endPinch);
+$("thread").addEventListener("touchmove", (e) => { if (e.touches.length === 2) e.preventDefault(); }, { passive: false });
+
+$("title").addEventListener("click", () => {
+  const chat = current();
+  if (!chat) return;
+  if (!phone.matches) return editTitle($("title"), chat);
+  if (!$("ctx").hidden && $("ctx").classList.contains("from-header")) {
+    $("ctx").hidden = true;
+    $("title").setAttribute("aria-expanded", "false");
+    return;
+  }
+  const box = $("title").getBoundingClientRect();
+  showMenu(chat, box.left, box.bottom + 4, true);
+  $("title").setAttribute("aria-expanded", "true");
+});
 $("text").addEventListener("keydown", (e) => {
   if (pickWithKeys(e)) return;
   // keyCode 229: Safari reports the Enter that ends IME composition this way.

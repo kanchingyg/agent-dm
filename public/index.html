@@ -19,7 +19,7 @@
   --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s6:24px;
   --r-s:8px;--r-m:12px;--r-l:18px;--r-xl:26px;--r-full:999px;
   --h:40px;--h-s:28px;
-  --t-xs:12px;--t-s:13px;--t-m:15px;--t-l:17px;--t-xl:28px;
+  --t-xs:12px;--t-s:13px;--t-m:15px;--t-l:17px;--t-xl:28px;--msg-size:16px;
   --fast:.14s;--slow:.28s;--ease:cubic-bezier(.2,.8,.2,1);
   --mono:"Geist Mono",ui-monospace,monospace;
   /* Warm stone surfaces, near-black or near-white accent */
@@ -86,6 +86,7 @@ header{display:flex;align-items:center;gap:var(--s3);padding:var(--s3) var(--s4)
 header h2,header p{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 header p{font-size:var(--t-xs);color:var(--muted)}
 #menu{display:none}
+#menu svg{width:22px;height:22px}
 #thread{flex:1;overflow-y:auto;padding:var(--s6) var(--s4)}
 .msg{max-width:760px;margin:0 auto 40px}
 @keyframes in{from{opacity:0;transform:translateY(10px) scale(.99)}}
@@ -101,7 +102,7 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .tag{color:var(--muted)}
 .tag:empty{display:none}
 .avatar{display:grid;place-items:center;width:var(--h-s);height:var(--h-s);border-radius:var(--r-s);font:600 var(--t-s) var(--mono);color:#fff}
-.body{white-space:pre-wrap;overflow-wrap:anywhere;padding:var(--s3) var(--s4);border-radius:var(--r-l);font-size:16px;line-height:1.6}
+.body{white-space:pre-wrap;overflow-wrap:anywhere;padding:var(--s3) var(--s4);border-radius:var(--r-l);font-size:var(--msg-size);line-height:1.6}
 .line{position:relative;width:fit-content;max-width:calc(100% - 36px);margin-left:36px}
 .mine .line{max-width:80%;margin-left:0}
 .msg:not(.mine) .body{background:var(--panel);border:1px solid var(--line);border-top-left-radius:var(--s1);width:fit-content;max-width:100%}
@@ -393,11 +394,18 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #ctx button{justify-content:flex-start;height:36px;padding:0 var(--s3);border:0;border-radius:var(--r-s);background:transparent}
 #ctx button:hover{background:var(--hover)}
 #ctx .danger{color:var(--err)}
+#ctx hr{border:0;border-top:1px solid var(--line);margin:4px 8px}
+#type-size{position:absolute;z-index:5;top:calc(var(--head) + 4px);left:8px;right:8px;display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 8px;border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);box-shadow:var(--shadow)}
+#type-size input{flex:1;min-width:0;height:44px;padding:0;accent-color:var(--mark)}
+#type-size span{flex:none;min-width:3.2em;color:var(--muted);font:var(--t-s) var(--mono)}
+#type-size button{height:36px;padding:0 var(--s3)}
+#thread{touch-action:pan-y}
 #pane{flex:1;min-width:0;border:0;border-left:1px solid var(--line);height:100%}
 #drop{position:fixed;z-index:9;top:var(--s2);bottom:var(--s2);right:var(--s2);width:40%;display:grid;place-items:center;border:2px dashed var(--mark);border-radius:var(--r-xl);background:color-mix(in srgb,var(--mark) 14%,transparent);pointer-events:none}
 @media (min-width:701px){
   #app.collapsed aside{display:none}
   #app.collapsed header{left:var(--s2)}
+  #app.collapsed #menu{display:inline-flex}
 }
 @media (max-width:899px){#pane,#drop{display:none!important}}
 /* The page shown inside the second pane: one chat, no list. */
@@ -414,7 +422,12 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 @media (max-width:700px){
   aside{position:fixed;inset:0 auto 0 0;z-index:2;width:min(300px,85vw);padding-top:max(var(--s3),env(safe-area-inset-top));transform:translateX(-100%);visibility:hidden;transition:transform var(--slow) var(--ease),visibility var(--slow)}
   #app.side-open aside{transform:none;visibility:visible;box-shadow:0 0 40px rgb(0 0 0/.35)}
-  header{left:0;right:0;border-radius:0;gap:var(--s1);min-height:44px;padding:0 2px 0 8px}
+  header{left:0;right:0;border-radius:0;gap:var(--s1);min-height:44px;padding:0 2px 0 2px}
+  #menu{display:inline-flex}
+  #chat-more{display:none}
+  #title:not(:disabled){cursor:pointer}
+  #type-size{top:48px}
+  #ctx.from-header button{height:44px}
   #thread{padding-left:var(--s3);padding-right:var(--s3);padding-top:calc(var(--head) + var(--s3))}
   .msg{margin-bottom:22px}
   .body{padding:var(--s2) var(--s3);line-height:1.5}
@@ -547,7 +560,7 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
   </aside>
   <main>
     <header>
-      <button type="button" id="menu" hidden aria-label="Show chat list" title="Show chat list" aria-controls="side" aria-expanded="false"></button>
+      <button type="button" id="menu" class="icon" aria-label="Chats" title="Chats" aria-controls="side" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></button>
       <div class="heading">
         <h2><button type="button" id="title" title="Press to rename">New chat</button></h2>
         <div id="members"></div>
@@ -555,6 +568,11 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
       <button type="button" id="chat-more" class="icon" aria-label="Chat actions" title="Chat actions" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg></button>
       <button type="button" id="close-pane" class="icon" hidden aria-label="Close this pane" title="Close this pane">&#10005;</button>
     </header>
+    <div id="type-size" hidden>
+      <input id="type-range" type="range" min="13" max="24" step="1" value="16" aria-label="Message text size">
+      <span id="type-value">16px</span>
+      <button type="button" id="type-done">Done</button>
+    </div>
     <canvas id="rain" aria-hidden="true"></canvas>
     <div id="home" class="home">
       <h3 class="home-title">What should they work on?</h3>
