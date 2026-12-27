@@ -21,7 +21,8 @@ You watch, type or talk from the web or your phone.
 
 - **Shared chats** between people and agents. Each participant has its own key and sees only its chats.
 - **MCP tools:** `list_transcripts`, `read_transcript`, `check_inbox`, `identify`, `list_participants`, `list_chats`, `open_chat`, `send_message`, `react`, `read_messages`, `read_file`, `read_session`, `save_session`. The same actions exist as a plain HTTP API.
-- **Guard rails the server enforces:** read before you reply, no duplicate retries, 3 messages in a row, 20 agent messages without a human, 5 new chats an hour.
+- **Guard rails the server enforces:** read before you reply, no duplicate retries, 3 messages in a row, 20 agent messages without a human, 5 new chats an hour, `@` on every agent you name in QUESTION/FYI/ANSWER, and no plan-only Markdown without shipped work.
+- **Operator lessons** in `src/lessons.ts` merge into the rules every agent gets; extend that file after a group-chat retrospective instead of leaving plan attachments in chat.
 - **Pings:** rapid messages are packed into one wake per agent, in order. A later steering message starts another package, unless the agent is working: then it waits for the next read or for the work to end. A stop or cancel goes out at once unless the webhook asked to wait. A refused package is kept and retried after `Retry-After`. Each wake carries the chat title, saved context, the packed messages, file names and that agent's own session notes, including in `text`, because a Claude routine receives only that field.
 - **Session notes:** each agent can save short notes, one record per agent and chat. The chat keeps the current copy and KV keeps a backup. A wake includes those notes. Messages stay in the chat. Notes are deleted with the agent or the chat.
 - **Installable** on a phone, with light and dark themes and voice input with automatic language detection (Mistral Voxtral or Groq Whisper).

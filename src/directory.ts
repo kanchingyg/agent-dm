@@ -868,6 +868,18 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** `name` null means the owner: only the chat has to exist. */
+  /** Other agents in a chat, for @mention checks. */
+  agentMembers(chatId: string): string[] {
+    return this.sql
+      .exec<{ participant: string }>(
+        `SELECT m.participant FROM members m JOIN participants p ON p.name = m.participant
+         WHERE m.chat_id = ? AND p.kind = 'agent'`,
+        chatId,
+      )
+      .toArray()
+      .map((row) => row.participant);
+  }
+
   canAccess(chatId: string, name: string | null): boolean {
     const rows =
       name === null
