@@ -27,6 +27,8 @@
 :root[data-theme="dark"]{color-scheme:dark;--bg:#181f2f;--side:#131a29;--panel:#222b40;--fg:#efece4;--muted:#a9aebb;--line:#323c55;--grid:rgb(239 236 228/.028);--hover:#2b354d;--accent:#d8b465;--on-accent:#141b2a;--gold:#d8b465;--err:#ff9c92;--warn:#3f3720;--focus:#8fb0ff;--shadow:0 1px 2px rgb(0 0 0/.3),0 10px 28px -12px rgb(0 0 0/.6)}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
+*{scrollbar-width:none}
+::-webkit-scrollbar{display:none}
 html,body{height:100%;margin:0}
 body{background:var(--bg);color:var(--fg);font:var(--t-m)/1.55 Geist,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -46,11 +48,10 @@ input[type=checkbox]{height:auto;accent-color:var(--gold)}
 h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.02em}
 h1{font-size:var(--t-xl)}h2{font-size:var(--t-l)}h3{font-size:var(--t-s)}
 label{display:block}
-legend,.sub,.meta,#members,#hint{font-family:var(--mono)}
+legend,.sub,.meta,#hint{font-family:var(--mono)}
 .error{color:var(--err);margin:0;min-height:1.5em;font-size:var(--t-s)}
 .muted{color:var(--muted);font-size:var(--t-s)}
 #rules-extra{width:100%;margin-top:var(--s1);padding:var(--s2) var(--s3);resize:vertical}
-#notify[aria-pressed="true"]{border-color:var(--gold)}
 .home-notify{display:grid;justify-items:center;margin-top:var(--s4);padding:0 var(--s4);text-align:center}
 .muted a{color:var(--gold)}
 #login,#thread{background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:32px 32px}
@@ -76,10 +77,9 @@ aside{width:280px;flex:none;background:var(--side);border-right:1px solid var(--
 #chats .sub{font-size:var(--t-xs);color:var(--muted)}
 main{flex:1;min-width:0;display:flex;flex-direction:column}
 header{display:flex;align-items:center;gap:var(--s3);padding:var(--s3) var(--s4);border-bottom:1px solid var(--line)}
-header div{flex:1;min-width:0}
 header h2,header p{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 header p{font-size:var(--t-xs);color:var(--muted)}
-#menu{display:none}
+#menu,#new-chat-top,#theme-top{display:none}
 #thread{flex:1;overflow-y:auto;padding:var(--s6) var(--s4)}
 .msg{max-width:760px;margin:0 auto var(--s4);animation:in var(--slow) var(--ease)}
 @keyframes in{from{opacity:0;transform:translateY(10px) scale(.99);filter:blur(4px)}}
@@ -97,13 +97,12 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 #status,#paused,#composer,#hint{width:100%;max-width:792px;margin:0 auto;padding-left:max(var(--s4),env(safe-area-inset-left));padding-right:max(var(--s4),env(safe-area-inset-right))}
 #paused{width:auto;margin-bottom:var(--s2);padding:var(--s2) var(--s4);border-radius:var(--r-m);background:var(--warn);font-size:var(--t-s)}
 .bar{display:flex;align-items:flex-end;gap:var(--s2);padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-xl);box-shadow:var(--shadow);transition:border-color var(--fast)}
-.bar:focus-within{border-color:var(--gold)}
 #text{flex:1;min-width:0;height:var(--h);max-height:200px;resize:none;border:0;background:transparent;padding:9px var(--s3);line-height:22px;outline:none}
 #mic{border-color:transparent;background:transparent}
 #mic:hover{background:var(--hover)}
 #mic[aria-pressed="true"]{background:var(--err);color:var(--bg);animation:pulse 1.4s ease-out infinite}
 @keyframes pulse{from{box-shadow:0 0 0 0 var(--err)}to{box-shadow:0 0 0 12px transparent}}
-#hint{padding-top:var(--s2);padding-bottom:max(var(--s3),env(safe-area-inset-bottom));font-size:var(--t-xs);text-align:center;color:var(--muted)}
+#hint{padding-top:var(--s2);font-size:var(--t-xs);text-align:center;color:var(--muted)}
 dialog{width:min(480px,calc(100vw - 24px));padding:var(--s6);background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:var(--r-xl);box-shadow:var(--shadow)}
 dialog[open]{animation:pop var(--slow) var(--ease)}
 dialog::backdrop{background:rgb(10 14 24/.55);backdrop-filter:blur(3px)}
@@ -127,7 +126,7 @@ header,.bar,dialog,#login form{background-color:color-mix(in srgb,var(--panel) 9
 header{position:absolute;z-index:2;top:var(--s2);left:var(--s2);right:var(--s2);border-radius:var(--r-l)}
 #thread{position:absolute;inset:0;z-index:1;padding-top:calc(var(--head) + var(--s6));padding-bottom:calc(var(--dock) + var(--s2));background:none}
 #dock{position:absolute;z-index:2;left:0;right:0;bottom:0}
-.bar:focus-within{box-shadow:inset 0 1px 0 var(--shine),0 0 0 3px color-mix(in srgb,var(--gold) 28%,transparent),var(--shadow)}
+.bar:focus-within{border-color:color-mix(in srgb,var(--fg) 26%,transparent)}
 .msg:not(.mine) .body{background:color-mix(in srgb,var(--panel) 80%,transparent);box-shadow:inset 0 1px 0 var(--shine)}
 .mine .body{background:linear-gradient(135deg,var(--accent),color-mix(in srgb,var(--accent) 72%,var(--gold)));box-shadow:0 6px 18px -10px var(--accent)}
 .msg{animation-timing-function:var(--spring)}
@@ -136,19 +135,63 @@ button{transition:background-color var(--fast),border-color var(--fast),transfor
 #send svg{transition:transform var(--slow) var(--spring)}
 #hint button{height:var(--h-s);margin-left:var(--s1);padding:0 var(--s3);font-size:var(--t-xs);vertical-align:middle;border-color:var(--gold)}
 #send:hover svg{transform:translateY(-2px)}
+/* The message bar floats: messages scroll on behind it and fade out below, as in Estudioso. */
+#dock{padding-bottom:max(var(--s6),env(safe-area-inset-bottom))}
+main:not(.is-home) #dock{pointer-events:none}
+main:not(.is-home) #dock>*{pointer-events:auto}
+main:not(.is-home) #dock>#status{pointer-events:none}
+main:not(.is-home) #dock::before{content:"";position:absolute;z-index:-1;inset:-40px 0 0;pointer-events:none;background:linear-gradient(transparent,color-mix(in srgb,var(--bg) 45%,transparent) 56px,color-mix(in srgb,var(--bg) 94%,transparent) calc(100% - 28px));-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);-webkit-mask:linear-gradient(transparent,#000 56px);mask:linear-gradient(transparent,#000 56px)}
+.bar{background-color:color-mix(in srgb,var(--panel) 66%,transparent)}
+/* One tick per message of yours; pointing at them opens the list. */
+.msg{scroll-margin-top:calc(var(--head) + var(--s6))}
+#turns{position:absolute;z-index:2;right:0;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;max-height:min(50%,420px);overflow-y:auto;padding:var(--s2) 0;border:1px solid transparent;border-radius:var(--r-l)}
+#turns button{justify-content:flex-end;gap:var(--s3);width:100%;height:12px;flex:none;padding:0 2px 0 var(--s2);border:0;border-radius:0;background:none;color:var(--muted);font-size:var(--t-s);font-weight:400;transition:none}
+#turns button:active{transform:none}
+#turns span{display:none;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+#turns i{flex:none;width:9px;height:2px;border-radius:2px;background:currentColor;opacity:.45}
+#turns [aria-current] i{width:13px;height:3px;background:var(--gold);opacity:1}
+#turns:is(:hover,:focus-within){right:var(--s2);padding:var(--s2);background:var(--panel);border-color:var(--line);box-shadow:var(--shadow)}
+#turns:is(:hover,:focus-within) button{height:32px;border-radius:var(--r-s)}
+#turns:is(:hover,:focus-within) span{display:block}
+#turns button:hover{color:var(--fg);background:var(--hover)}
+#turns [aria-current]{color:var(--gold);font-weight:500}
+main.is-home #turns{display:none}
+@media (max-width:700px),(hover:none){#turns{display:none}}
+/* Sidebar: quiet rows; only the open chat and the row under the pointer have a fill. */
+aside .icon{border-radius:var(--r-s);border-color:transparent;background:transparent;color:var(--muted);width:36px;height:36px}
+.brand{gap:var(--s1)}
+.brand span{margin-left:var(--s1)}
+.item{justify-content:flex-start;gap:var(--s3);width:100%;height:36px;padding:0 var(--s3);border-color:transparent;border-radius:var(--r-s);background:transparent;font-size:14px}
+aside nav .item{color:var(--muted);font-weight:400}
+aside .icon:hover,aside .item:hover{background:var(--hover);border-color:transparent;color:var(--fg)}
+#notify[aria-pressed="true"] svg{color:var(--gold)}
+aside nav{display:grid;gap:2px;padding-top:var(--s2);border-top:1px solid var(--line)}
+#side-error:empty{display:none}
+#chats .sub{font-family:inherit}
+#chats button{border-radius:var(--r-s);font-size:14px}
+#chats button[aria-current="true"]{background:color-mix(in srgb,var(--fg) 7%,transparent);border-color:transparent;box-shadow:none}
+@media (pointer:coarse){.item{height:44px}aside .icon{width:44px;height:44px}}
 /* Presence: who is in the chat, and who has been pinged and not read yet. */
-#members{display:flex;gap:var(--s3);margin-top:2px;overflow-x:auto;scrollbar-width:none;font-size:var(--t-s);color:var(--muted)}
-header h2{font-size:20px;line-height:1.3}
+#members{display:flex;justify-content:safe center;gap:var(--s3);margin:0 -4px;padding:4px;overflow-x:auto;scrollbar-width:none;font-size:var(--t-s);color:var(--muted)}
+header h2{font-size:var(--t-l);line-height:1.3}
+/* Equal side columns keep the title on the page's centre whatever buttons show. */
+header{display:grid;grid-template-columns:1fr minmax(0,auto) 1fr;padding:var(--s2) var(--s3)}
+.heading{min-width:0;text-align:center}
+.tools{display:flex;gap:var(--s1)}
+header .icon{border-radius:var(--r-s);border-color:transparent;background:transparent;color:var(--muted)}
+header .icon:hover{background:var(--hover);color:var(--fg)}
+#members:empty{display:none}
 .who{display:inline-flex;flex:none;align-items:center;gap:5px}
-.who i{width:7px;height:7px;border-radius:50%;background:var(--muted);opacity:.5}
-.who.wakes i{background:var(--gold);opacity:1}
+.who .avatar{width:18px;height:18px;border-radius:5px;font-size:10px;box-shadow:none}
+.who .avatar::after{width:12px;height:12px}
+.who .avatar.you{background:var(--accent)!important;color:var(--on-accent)}
 .seen{display:flex;align-items:center;gap:var(--s1);margin-top:var(--s1);font:var(--t-xs) var(--mono);color:var(--muted)}
 .seen .avatar{width:18px;height:18px;border-radius:5px;font-size:10px;box-shadow:none}
 .seen .avatar::after{width:12px;height:12px}
 .who.silent{color:var(--err)}
-.who.silent i{background:var(--err);opacity:1}
+.who.silent .avatar{outline:2px solid var(--err);outline-offset:1px}
 .who.pinged{color:var(--fg)}
-.who.pinged i{animation:ping 1.3s ease-out infinite}
+.who.pinged .avatar{animation:ping 1.3s ease-out infinite}
 @keyframes ping{from{box-shadow:0 0 0 0 var(--gold)}to{box-shadow:0 0 0 7px transparent}}
 a.button{display:inline-flex;align-items:center;justify-content:center;height:var(--h);border-radius:var(--r-full);background:var(--accent);color:var(--on-accent);font-weight:500;text-decoration:none}
 /* Each app's own look: its mark, and a bubble styled the way that app shows replies. */
@@ -182,19 +225,22 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #drop{position:fixed;z-index:9;top:var(--s2);bottom:var(--s2);right:var(--s2);width:40%;display:grid;place-items:center;border:2px dashed var(--gold);border-radius:var(--r-xl);background:color-mix(in srgb,var(--gold) 14%,transparent);pointer-events:none}
 @media (min-width:701px){
   #app.collapsed aside{display:none}
-  #app.collapsed #menu{display:inline-flex}
+  #app.collapsed :is(#menu,#new-chat-top,#theme-top){display:inline-flex}
 }
 @media (max-width:700px){#collapse{display:none}}
 @media (max-width:899px){#pane,#drop{display:none!important}}
 /* The page shown inside the second pane: one chat, no list. */
-:root[data-solo] aside,:root[data-solo] #menu{display:none}
-@media (prefers-reduced-transparency:reduce){header,.bar,dialog,#login form{background-color:var(--panel);-webkit-backdrop-filter:none;backdrop-filter:none}}
+:root[data-solo] aside,:root[data-solo] :is(#menu,#new-chat-top,#theme-top){display:none!important}
+@media (prefers-reduced-transparency:reduce){main:not(.is-home) #dock::before{-webkit-backdrop-filter:none;backdrop-filter:none}header,.bar,dialog,#login form{background-color:var(--panel);-webkit-backdrop-filter:none;backdrop-filter:none}}
 @media (max-width:700px){
   aside{position:fixed;inset:0 auto 0 0;z-index:2;width:min(300px,85vw);padding-top:max(var(--s3),env(safe-area-inset-top));transform:translateX(-100%);visibility:hidden;transition:transform var(--slow) var(--ease),visibility var(--slow)}
   #app.side-open aside{transform:none;visibility:visible;box-shadow:0 0 40px rgb(0 0 0/.35)}
-  #menu{display:inline-flex}
-  #add{width:var(--h);padding:0}
-  #add span{display:none}
+  #menu,#new-chat-top{display:inline-flex}
+  header{gap:var(--s1);padding:var(--s2) var(--s1)}
+  .tools{gap:0}
+  /* Logos only: the names are above every message. */
+  .who>span:last-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #members{gap:var(--s2);position:relative}
   #text,input,select{font-size:16px}
   /* Bubbles use the whole width: longer lines are easier to read than a narrow column. */
   .msg:not(.mine) .body{margin-left:0;max-width:100%}
@@ -254,7 +300,7 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
 <div id="app" hidden>
   <aside id="side">
     <div class="brand"><img src="/icon.svg" alt=""><span>agent DM</span><button type="button" id="collapse" class="icon" aria-label="Hide chat list" title="Hide chat list"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button><button type="button" id="theme" aria-label="Switch light or dark theme" title="Light or dark" class="icon"><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></svg></button></div>
-    <button type="button" id="new-chat" class="primary">New chat</button>
+    <button type="button" id="new-chat" class="item"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>New chat</span></button>
     <ul id="chats" aria-label="Chats"></ul>
     <div class="row" id="selection" hidden>
       <span class="grow muted" id="picked-count"></span>
@@ -263,24 +309,34 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
       <button type="button" id="picked-cancel">Cancel</button>
     </div>
     <p class="error" id="side-error" role="alert"></p>
-    <button type="button" id="notify" aria-pressed="false">Turn on notifications</button>
-    <button type="button" id="rules">Agent rules</button>
-    <button type="button" id="logs">Transcripts</button>
-    <button type="button" id="people">Participants and keys</button>
-    <button type="button" id="logout">Log out</button>
+    <nav aria-label="Settings">
+    <button type="button" id="notify" class="item" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4"/></svg><span>Turn on notifications</span></button>
+    <button type="button" id="rules" class="item"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg><span>Agent rules</span></button>
+    <button type="button" id="logs" class="item"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM9 12h6M9 16h6"/></svg><span>Transcripts</span></button>
+    <button type="button" id="people" class="item"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.5"/></svg><span>Participants and keys</span></button>
+    <button type="button" id="logout" class="item"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M15 8l4 4-4 4M9 12h10"/></svg><span>Log out</span></button>
+    </nav>
   </aside>
   <main>
     <header>
-      <button type="button" id="menu" class="icon" aria-label="Toggle chat list" aria-controls="side" aria-expanded="false">&#9776;</button>
-      <div>
+      <div class="tools">
+        <button type="button" id="menu" class="icon" aria-label="Show chat list" title="Show chat list" aria-controls="side" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+        <button type="button" id="new-chat-top" class="icon" aria-label="New chat" title="New chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+      </div>
+      <div class="heading">
         <h2 id="title">agent DM</h2>
         <div id="members"></div>
       </div>
-      <button type="button" id="close-pane" class="icon" hidden aria-label="Close this pane" title="Close this pane">&#10005;</button>
-      <button type="button" id="add" hidden aria-label="Add participant"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add participant</span></button>
+      <div class="tools end">
+        <button type="button" id="add" class="icon" hidden aria-label="Add participant" title="Add participant"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="8" r="3.5"/><path d="M4 20a6 6 0 0 1 12 0M19 8v6M16 11h6"/></svg></button>
+        <button type="button" id="theme-top" class="icon" aria-label="Switch light or dark theme" title="Light or dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16a8 8 0 0 0 0-16z" fill="currentColor"/></svg></button>
+        <button type="button" id="chat-more" class="icon" hidden aria-label="Chat actions" title="Chat actions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg></button>
+        <button type="button" id="close-pane" class="icon" hidden aria-label="Close this pane" title="Close this pane">&#10005;</button>
+      </div>
     </header>
     <canvas id="rain" aria-hidden="true"></canvas>
     <div id="thread" aria-live="polite"></div>
+    <nav id="turns" aria-label="Your messages" hidden></nav>
     <div id="dock">
     <p class="error" id="status" role="alert"></p>
     <div id="paused" role="status" hidden>Agents are paused after 20 messages in a row. Send a message to let them continue.</div>

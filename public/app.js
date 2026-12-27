@@ -177,16 +177,17 @@ const deleteChats = (ids, what) => {
   if (confirm("Delete " + what + "? Its messages are erased for good.")) changeChats(ids, { method: "DELETE" });
 };
 
-function showMenu(c, x, y) {
+// From the header the chat is already open and the list may be hidden, so list-only actions are left out.
+function showMenu(c, x, y, fromHeader = false) {
   const item = (label, run, className = "") =>
     el("button", { type: "button", role: "menuitem", className, textContent: label, onclick: () => { $("ctx").hidden = true; run(); } });
   $("ctx").replaceChildren(
-    ...(matchMedia("(min-width:900px)").matches ? [item("Open to the side", () => openSide(c.id))] : []),
+    ...(!fromHeader && matchMedia("(min-width:900px)").matches ? [item("Open to the side", () => openSide(c.id))] : []),
     item("Rename", () => {
       const title = prompt("New name", c.title)?.trim();
       if (title) changeChats([c.id], { method: "PATCH", body: { title } });
     }),
-    item("Select", () => togglePick(c.id)),
+    ...(fromHeader ? [] : [item("Select", () => togglePick(c.id))]),
     item(c.archived ? "Unarchive" : "Archive", () => changeChats([c.id], { method: "PATCH", body: { archived: !c.archived } })),
     item("Delete", () => deleteChats([c.id], '"' + c.title + '"'), "danger"));
   const menu = $("ctx");
@@ -253,9 +254,10 @@ function renderHeader() {
     const p = people.get(name);
     const state = p?.silent ? " silent" : p?.pinged ? " pinged" : p?.wakes ? " wakes" : "";
     return el("span", { className: "who" + state, title: p?.silent ? "Pinged three times and never read: check its webhook or routine" : p?.pinged ? "Pinged, has not read yet" : p?.wakes ? "Gets pinged" : "" },
-      el("i", { ariaHidden: "true" }), name + (p?.silent ? " · no answer" : p?.pinged ? " · pinged" : ""));
+      name === "You" ? el("span", { className: "avatar you", ariaHidden: "true", textContent: "Y" }) : avatar(name), el("span", { textContent: name + (p?.silent ? " · no answer" : p?.pinged ? " · pinged" : "") }));
   }));
   $("add").hidden = !chat;
+  $("chat-more").hidden = !chat || !!solo;
   const home = !currentId && !solo;
   $("composer").hidden = !chat && !home;
   document.querySelector("main").classList.toggle("is-home", home);
@@ -285,6 +287,7 @@ function closeChat() {
   $("status").textContent = "";
   $("paused").hidden = true;
   $("thread").replaceChildren(placeholder(solo ? "This chat is gone." : ""));
+  drawTurns();
   renderHeader();
 }
 
@@ -453,6 +456,37 @@ function addMessages(messages) {
   const tail = [...thread.querySelectorAll(".msg")].slice(-20);
   $("paused").hidden = !(tail.length === 20 && tail.every((n) => n.dataset.kind !== "human"));
   if (atBottom) thread.scrollTop = thread.scrollHeight;
+  if (messages.length) drawTurns();
+}
+
+// The outline at the right edge: one step per message of yours.
+function drawTurns() {
+  const mine = [...$("thread").querySelectorAll(".msg.mine")];
+  $("turns").hidden = mine.length < 2;
+  $("turns").replaceChildren(...mine.map((node) => {
+    const text = node.querySelector(".body").textContent.trim().replace(/\s+/g, " ").slice(0, 80);
+    const step = el("button", { type: "button",
+      onclick: () => node.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" }) },
+      el("span", { textContent: text }), el("i", { ariaHidden: "true" }));
+    step.ariaLabel = text;
+    return step;
+  }));
+  markTurn();
+}
+
+// The step being read: your last message above the upper third, or the newest one at the bottom.
+function markTurn() {
+  const thread = $("thread");
+  const mine = [...thread.querySelectorAll(".msg.mine")];
+  const line = thread.getBoundingClientRect().top + thread.clientHeight / 3;
+  const atEnd = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 8;
+  const at = atEnd ? mine.length - 1 : Math.max(0, mine.findLastIndex((n) => n.getBoundingClientRect().top <= line));
+  const nav = $("turns");
+  const step = nav.children[at];
+  if (!step || step.hasAttribute("aria-current")) return;
+  nav.querySelector("[aria-current]")?.removeAttribute("aria-current");
+  step.setAttribute("aria-current", "step");
+  if (!nav.matches(":hover")) nav.scrollTop = step.offsetTop - nav.clientHeight / 2;
 }
 
 // Each reader shows under the newest of your messages it has read.
@@ -942,7 +976,9 @@ $("logout").addEventListener("click", () => logout());
 $("menu").addEventListener("click", () => setSide(!$("app").classList.contains("side-open")));
 document.querySelector("main").addEventListener("click", (e) => { if (!e.target.closest("#menu")) setSide(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSide(false); });
-$("new-chat").addEventListener("click", () => { closeChat(); renderChats(); setSide(false); $("text").focus(); });
+for (const id of ["new-chat", "new-chat-top"]) $(id).addEventListener("click", () => { closeChat(); renderChats(); setSide(false); $("text").focus(); });
+$("theme-top").addEventListener("click", () => $("theme").click());
+$("chat-more").addEventListener("click", (e) => { const box = e.currentTarget.getBoundingClientRect(); showMenu(current(), box.right, box.bottom + 4, true); });
 $("people").addEventListener("click", () => showPeople(null));
 $("collapse").addEventListener("click", () => setCollapsed(true));
 $("menu").addEventListener("click", () => { if ($("app").classList.contains("collapsed")) setCollapsed(false); });
@@ -994,6 +1030,7 @@ $("hook-copy").addEventListener("click", async (e) => {
 let pinned = true;
 $("thread").addEventListener("scroll", () => { pinned = $("thread").scrollHeight - $("thread").scrollTop - $("thread").clientHeight < 80; }, { passive: true });
 const stick = () => { if (pinned) $("thread").scrollTop = $("thread").scrollHeight; };
+$("thread").addEventListener("scroll", markTurn, { passive: true });
 new ResizeObserver(stick).observe($("thread"));
 $("add").addEventListener("click", () => showPeople(currentId));
 $("person-form").addEventListener("submit", createPerson);
@@ -1066,7 +1103,7 @@ async function showNotifyState(note = "") {
   const on = canNotify && Notification.permission === "granted" && Boolean(await subscription());
   $("notify").hidden = !canNotify;
   $("notify").setAttribute("aria-pressed", String(on));
-  $("notify").textContent = on ? "Notifications on" : "Turn on notifications";
+  $("notify").lastElementChild.textContent = on ? "Notifications on" : "Turn on notifications";
   $("notify-home").hidden = !canNotify || on;
   $("notify-note").textContent = note;
 }
