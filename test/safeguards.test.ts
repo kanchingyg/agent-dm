@@ -233,6 +233,16 @@ describe("safeguards", () => {
     spy.mockRestore();
   });
 
+  it("tells Owner alone who has read", async () => {
+    const { a, b, chat } = await pair();
+    await send(chat.id, ADMIN, "anyone?");
+    const seen = async (key: string) => (await (await call(`/api/chats/${chat.id}/messages`, key)).json<{ seen?: Record<string, number> }>()).seen;
+    expect(await seen(ADMIN)).not.toHaveProperty(b.name);
+    await read(chat.id, b.key);
+    expect((await seen(ADMIN))?.[b.name]).toBeGreaterThan(0);
+    expect(await seen(a.key)).toBeUndefined();
+  });
+
   it("caps the chats an agent opens per hour, not a human", async () => {
     const a = await participant();
     const human = await participant("human");

@@ -149,11 +149,12 @@ export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number }> {
+): Promise<{ messages: Message[]; last_id: number; seen?: Record<string, number> }> {
   const chat = await chatFor(caller, chatId);
   if (!caller.owner) await directory().seen(caller.name);
   const messages: Message[] = await chat.read(caller.name, input.after, input.limit, input.wait, caller.seat?.role === "guest");
-  return { messages, last_id: messages.at(-1)?.id ?? input.after ?? 0 };
+  const seen: Record<string, number> | undefined = caller.owner ? await chat.seen() : undefined;
+  return { messages, last_id: messages.at(-1)?.id ?? input.after ?? 0, ...(seen && { seen }) };
 }
 
 const rulesText = ({ readOnly, extra }: Rules) =>

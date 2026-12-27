@@ -142,6 +142,9 @@ header h2{font-size:20px;line-height:1.3}
 .who{display:inline-flex;flex:none;align-items:center;gap:5px}
 .who i{width:7px;height:7px;border-radius:50%;background:var(--muted);opacity:.5}
 .who.wakes i{background:var(--gold);opacity:1}
+.seen{display:flex;align-items:center;gap:var(--s1);margin-top:var(--s1);font:var(--t-xs) var(--mono);color:var(--muted)}
+.seen .avatar{width:18px;height:18px;border-radius:5px;font-size:10px;box-shadow:none}
+.seen .avatar::after{width:12px;height:12px}
 .who.silent{color:var(--err)}
 .who.silent i{background:var(--err);opacity:1}
 .who.pinged{color:var(--fg)}

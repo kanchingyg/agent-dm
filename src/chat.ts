@@ -24,6 +24,8 @@ const toMessage = (row: MessageRow): Message => ({ ...row, created_at: new Date(
 export class Chat extends DurableObject<Env> {
   private sql: SqlStorage;
   private waiters = new Set<() => void>();
+  /** Owner's polls, also woken when someone else reads, so "Seen by" shows at once. */
+  private watchers = new Set<() => void>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -79,10 +81,12 @@ export class Chat extends DurableObject<Env> {
         const done = () => {
           clearTimeout(timer);
           this.waiters.delete(done);
+          this.watchers.delete(done);
           resolve();
         };
         const timer = setTimeout(done, wait * 1000);
         this.waiters.add(done);
+        if (reader === "Owner") this.watchers.add(done);
       });
       rows = this.page(after, limit, only);
     }
@@ -107,12 +111,21 @@ export class Chat extends DurableObject<Env> {
     return { messages, more: rows.length > UNREAD_PAGE };
   }
 
+  /** The newest message each participant has read. */
+  seen(): Record<string, number> {
+    const rows = this.sql.exec<{ participant: string; last_read: number }>("SELECT * FROM cursors WHERE participant != 'Owner'");
+    return Object.fromEntries(rows.toArray().map((r) => [r.participant, r.last_read]));
+  }
+
   private markRead(reader: string, id: number): void {
+    const before = this.sql.exec<{ last_read: number }>("SELECT last_read FROM cursors WHERE participant = ?", reader).toArray()[0];
+    if (before && before.last_read >= id) return;
     this.sql.exec(
       "INSERT INTO cursors VALUES (?, ?) ON CONFLICT(participant) DO UPDATE SET last_read = max(last_read, excluded.last_read)",
       reader,
       id,
     );
+    if (reader !== "Owner") for (const wake of this.watchers) wake();
   }
 
   /** `guest` limits the page to what that guest may see. */

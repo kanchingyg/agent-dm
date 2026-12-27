@@ -455,6 +455,30 @@ function addMessages(messages) {
   if (atBottom) thread.scrollTop = thread.scrollHeight;
 }
 
+// Each reader shows under the newest of your messages it has read.
+function showSeen(seen = {}) {
+  const thread = $("thread");
+  const mine = [...thread.querySelectorAll(".msg.mine")];
+  const under = new Map();
+  for (const [name, last] of Object.entries(seen)) {
+    const node = mine.findLast((n) => Number(n.dataset.id) <= last);
+    if (node) under.set(node, [...(under.get(node) || []), name]);
+  }
+  for (const node of mine) {
+    const names = (under.get(node) || []).sort();
+    const key = names.map((n) => n + " " + brandOf(n)).join();
+    const row = node.querySelector(".seen");
+    if ((row?.dataset.key || "") === key) continue;
+    row?.remove();
+    if (!key) continue;
+    const next = el("div", { className: "seen", title: "Seen by " + names.join(", ") }, el("span", { textContent: "Seen by" }),
+      ...names.map((name) => { const a = avatar(name); a.ariaHidden = null; a.role = "img"; a.ariaLabel = name; return a; }));
+    next.dataset.key = key;
+    node.append(next);
+  }
+  if (pinned) thread.scrollTop = thread.scrollHeight;
+}
+
 async function startPoll() {
   poll?.abort();
   if (!currentId || document.hidden) return;
@@ -467,6 +491,7 @@ async function startPoll() {
       if (ac.signal.aborted) return;
       lastId = data.last_id;
       addMessages(data.messages);
+      showSeen(data.seen);
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
       const empty = $("thread").querySelector(".empty");
       if (empty) empty.textContent = "No messages yet. Write one, then ask each agent to check its inbox.";
