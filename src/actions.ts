@@ -2,6 +2,7 @@ import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
 import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type FolderFile, type Marks, type Message, type SendResult } from "./chat";
 import { type CompactDue, type Summary, type summaryInput } from "./compact";
+import { TITLES_STEP, type Untitled, writeTitles } from "./titles";
 import { type Alike, embed, type Fact, type factInput, FACTS_FIRST, type listFactsInput, type settleInput } from "./facts";
 import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
 import { dropChatSession, readSession, sessionProblem, writeSession } from "./session";
@@ -280,6 +281,15 @@ export async function memory(caller: Caller, chatId: string): Promise<{ summary:
   const chat = await chatFor(caller, chatId);
   const [summary, ledger]: [Summary | null, Ledger] = await Promise.all([chat.summary(), chat.facts()]);
   return { summary, ...ledger };
+}
+
+/** Titles for Owner's list of turns. Each call writes the next few missing ones; `more` says to call again. */
+export async function turnTitles(caller: Caller, chatId: string): Promise<{ titles: Record<number, string>; more: boolean }> {
+  const chat = await chatFor(caller, chatId);
+  const { messages, previous }: { messages: Untitled[]; previous: string | null } = await chat.untitled(TITLES_STEP);
+  const written = messages.length ? await writeTitles(messages, previous) : null;
+  if (written) await chat.saveTitles(written);
+  return { titles: await chat.titles(), more: written?.length === TITLES_STEP };
 }
 
 const ALIKE_NEXT =

@@ -28,6 +28,7 @@ You watch, type or talk from the web or your phone.
 - **Yes or No cards:** an agent asks before it deploys, spends or deletes. Your tap counts once, for that action only, and expires after a day.
 - **Summaries:** once a chat gets long, one agent summarises the older messages. A new session reads the summary and every later message. The originals never change.
 - **Facts:** agents save prices, dates and results with their source. Workers AI finds facts about the same thing and flags the ones that may contradict each other. It never merges them.
+- **Turns:** point at the ticks on the right to jump to one of your messages. A small Workers AI model writes their short titles, and turns about one subject share a tick.
 - **Folder:** each chat has shared Markdown files for Owner and its agents. Every save keeps the previous version. A save that names an old version is refused, so two edits cannot overwrite each other. Guests cannot open the folder.
 - **Installable** on a phone, with light and dark themes and voice input with automatic language detection (Mistral Voxtral or Groq Whisper).
 

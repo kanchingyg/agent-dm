@@ -959,7 +959,7 @@ function addMessages(messages) {
   $("paused").hidden = !(tail.length === 20 && tail.every((n) => n.dataset.kind !== "human"));
   stick();
   paintJump();
-  if (messages.length) drawTurns();
+  if (messages.length) { drawTurns(); askTitles(); }
 }
 
 function showMessage(node) {
@@ -986,10 +986,36 @@ function fadeTurns() {
   nav.classList.toggle("fade-bottom", nav.scrollTop + nav.clientHeight < nav.scrollHeight - 2);
 }
 
-// Consecutive messages of yours with no reply between them share one tick.
+// Short titles written by a small model, by message id. Until one arrives, a turn shows its own words.
+let titles = {};
+let titlesFor = null;
+let titleTimer = 0;
+const titleTried = new Set(); // asked once, so a failing model is not asked in a loop
+
+function askTitles() {
+  clearTimeout(titleTimer);
+  titleTimer = setTimeout(async () => {
+    const id = currentId;
+    const missing = [...$("thread").querySelectorAll(".msg.mine")].map((node) => node.dataset.id).filter((key) => !(key in titles) && !titleTried.has(id + key));
+    if (!id || document.hidden || !missing.length || $("turns").hidden) return;
+    for (const key of missing) titleTried.add(id + key);
+    try {
+      for (let more = true; more; ) {
+        const data = await api("/api/chats/" + encodeURIComponent(id) + "/titles", { method: "POST" });
+        if (currentId !== id) return;
+        titles = data.titles;
+        more = data.more;
+        drawTurns();
+      }
+    } catch {} // the messages' own words stay
+  }, 1500);
+}
+
+// Consecutive messages of yours with no reply between them share one tick, and so do turns about one subject.
 function drawTurns() {
+  if (titlesFor !== currentId) { titles = {}; titlesFor = currentId; }
   const nodes = [...$("thread").querySelectorAll(".msg")];
-  const steps = [];
+  let steps = [];
   const mine = nodes.filter((node) => node.classList.contains("mine"));
   for (let i = 0; i < mine.length; ) {
     const run = [mine[i]];
@@ -1000,9 +1026,13 @@ function drawTurns() {
       run.push(mine[j]);
       j++;
     }
-    steps.push(turnStep(run.map(turnLabel).join(" · "), run));
     i = j;
+    const title = run.map((node) => titles[node.dataset.id]).find(Boolean);
+    const last = steps.at(-1);
+    if (title && last?.title?.toLowerCase() === title.toLowerCase()) last.nodes.push(...run);
+    else steps.push({ title, nodes: run });
   }
+  steps = steps.map(({ title, nodes }) => turnStep(title || nodes.map(turnLabel).join(" · "), nodes));
   $("turns").hidden = steps.length < 2;
   $("turns").replaceChildren(...steps);
   fadeTurns();
@@ -2392,6 +2422,31 @@ $("text").addEventListener("keydown", (e) => {
     $("composer").requestSubmit();
   }
 });
+// A new line inside a list starts with the next number or the same bullet; on an empty item it ends the list.
+$("text").addEventListener("beforeinput", (e) => {
+  if (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph") return;
+  const box = $("text");
+  const at = box.selectionStart;
+  if (at !== box.selectionEnd) return;
+  const lines = box.value.slice(0, at).split("\n");
+  const line = lines.pop();
+  const [, indent, mark, number, dot, rest] = /^([ \t]*)((\d{1,3})([.)])(?=\s|$)|[-*•](?=\s))\s*(.*)$/.exec(line) || [];
+  if (!mark) return;
+  const inList = /^[ \t]*(\d{1,3}[.)]|[-*•])\s/.test(lines.at(-1) || "");
+  e.preventDefault();
+  if (!rest && (inList || !number)) {
+    box.setSelectionRange(at - line.length, at);
+    if (!document.execCommand("delete")) typeInto(box, "");
+  } else {
+    const next = "\n" + indent + (number ? Number(number) + 1 + dot : mark) + " ";
+    if (!document.execCommand("insertText", false, next)) typeInto(box, next);
+  }
+});
+// For a browser without execCommand, which is otherwise used because it keeps undo working.
+function typeInto(box, text) {
+  box.setRangeText(text, box.selectionStart, box.selectionEnd, "end");
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+}
 $("enter-sends").checked = enterSends;
 $("enter-sends").addEventListener("change", () => {
   enterSends = $("enter-sends").checked;
