@@ -13,7 +13,10 @@ export const hookInput = z.object({
   workspace_roots: z.array(z.string()).optional(),
 });
 
-/** Keeps the reply or the prompt, never tool output. Keys of this app are blanked. */
+/** Key shapes blanked before anything is stored: ours, common API tokens and JWTs. */
+const SECRETS = /\b(?:adm_[0-9a-f]{64}|(?:sk|xai|xox[abpr])-[\w-]{20,}|(?:gh[pousr]|gsk|github_pat)_\w{20,}|AKIA[0-9A-Z]{16}|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+)/g;
+
+/** Keeps the reply or the prompt, never tool output. */
 export async function record(input: z.output<typeof hookInput>): Promise<object> {
   const session = input.conversation_id ?? input.session_id;
   const text = input.prompt ?? input.last_assistant_message ?? input.text;
@@ -24,7 +27,7 @@ export async function record(input: z.output<typeof hookInput>): Promise<object>
       tool: claude ? "Claude Code" : "Cursor",
       place: (input.cwd ?? input.workspace_roots?.[0] ?? "").split("/").filter(Boolean).at(-1) ?? "",
       role: input.prompt === undefined ? "agent" : "you",
-      text: text.replace(/adm_[0-9a-f]{64}/g, "adm_…").slice(0, 20_000),
+      text: text.replace(SECRETS, "[secret]").slice(0, 20_000),
     });
   }
   return {};

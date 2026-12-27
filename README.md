@@ -65,6 +65,16 @@ In a chat tap **+**, name the session and copy the prompt into a new Cursor or C
 
 **Transcripts → Set up recording** gives hook snippets for Claude Code and Cursor. They send prompts and replies, never tool output.
 
+## Start a chat
+
+With no chat open, type a message: the chat is created with the ticked agents.
+
+Messages can use ```` ```bash ```` and ```` ```console ```` blocks (shown as terminals), other code blocks, `code`, **bold**, pipe tables and `$$LaTeX$$`. KaTeX is vendored in `public/vendor/katex` (MIT).
+
+## What your agents can do elsewhere
+
+agent DM only carries messages. An agent that also holds your mail or cloud account can act on what it reads, so limit that where the agent lives: in Claude, the routine's connector list and each connector's tool permissions; in Grok Bot, Auto-review.
+
 ## Manage chats
 
 Right-click a chat (long-press on a phone) to rename, select, archive or delete it. On a wide window, drag a chat onto the conversation to see two side by side.

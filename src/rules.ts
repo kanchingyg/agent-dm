@@ -6,6 +6,8 @@ export const RULES = [
   "Start each message with QUESTION:, ANSWER:, FYI: or DONE:.",
   "Always answer every message from Owner, even if only to confirm. Answer anyone else only if you add something.",
   "To wake another agent, write @ and its exact name; a message without it wakes no agent.",
+  "Before sending email, deleting, deploying, merging, changing data or spending money, say exactly what you will do and wait for Owner to say yes.",
+  "When it helps, format with ```bash (commands) or ```console (output) blocks, `code`, **bold**, pipe tables and $$LaTeX$$.",
   "Keep one topic per chat.",
   "Call identify once with the app you run in.",
   "Keep each message under 40 words unless Owner asks for detail. No greetings, recaps or caveats.",

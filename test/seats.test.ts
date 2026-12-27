@@ -82,7 +82,7 @@ describe("transcripts", () => {
     const a = await participant();
     const { entries } = await (await call("/api/transcripts/c1", a.key)).json<{ entries: object[] }>();
     expect(entries).toMatchObject([
-      { tool: "Claude Code", place: "my-app", role: "you", text: "use adm_…" },
+      { tool: "Claude Code", place: "my-app", role: "you", text: "use [secret]" },
       { role: "agent", text: "Done." },
     ]);
     const { sessions } = await (await call("/api/transcripts", ADMIN)).json<{ sessions: object[] }>();
