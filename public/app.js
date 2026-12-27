@@ -27,6 +27,11 @@ const DRAFTS = "agentdm.drafts";
 const ENTER_SENDS = "agentdm.enterSends";
 const PLACE = "agentdm.place";
 let loginTimer = 0;
+const desktopKeys = matchMedia("(pointer:fine)").matches && !matchMedia("(max-width:700px)").matches;
+if (desktopKeys && localStorage.getItem("agentdm.enterSendsDefault") !== "desktop-on") {
+  localStorage.setItem(ENTER_SENDS, "1");
+  localStorage.setItem("agentdm.enterSendsDefault", "desktop-on");
+}
 let enterSends = localStorage.getItem(ENTER_SENDS) === "1";
 
 function draftStore() {
@@ -170,17 +175,21 @@ function logout(message = "") {
 function startRefresh() {
   clearInterval(refreshTimer);
   refreshChats();
-  refreshTimer = setInterval(() => { if (!document.hidden) refreshChats(); }, 15000);
+  refreshTimer = setInterval(() => { if (!document.hidden) refreshChats(); }, 60000);
 }
 
+let chatsKey = "";
 async function refreshChats() {
   if (!adminKey) return;
   try {
     const [data, directory] = await Promise.all([api("/api/chats"), api("/api/participants")]);
     if (!adminKey) return;
+    const key = JSON.stringify(data.chats) + JSON.stringify(directory.participants);
+    $("side-error").textContent = "";
+    if (key === chatsKey) return;
+    chatsKey = key;
     setPeople(directory.participants);
     chats = data.chats;
-    $("side-error").textContent = "";
     renderChats();
     renderHeader();
   } catch (err) {
@@ -200,7 +209,7 @@ let showArchived = false;
 
 function chatItem(c) {
   const selecting = picked.size > 0;
-  let hold = 0, held = false;
+  let hold = 0;
   const button = el("button", { type: "button", draggable: true,
     onclick: (e) => (selecting || e.metaKey || e.ctrlKey ? togglePick(c.id) : openChat(c.id)),
     ondragstart: (e) => { e.dataTransfer.setData("text/chat", c.id); e.dataTransfer.effectAllowed = "copy"; },
@@ -208,9 +217,9 @@ function chatItem(c) {
       e.preventDefault();
       clearTimeout(hold);
       hold = 0;
-      if (held) return;
-      held = true;
-      showMenu(c, e.clientX, e.clientY);
+      if (button.dataset.held) return;
+      button.dataset.held = "1";
+      showMenu(c, e.clientX || button.getBoundingClientRect().left, e.clientY || button.getBoundingClientRect().bottom);
     } },
     el("span", { textContent: (selecting ? (picked.has(c.id) ? "☑ " : "☐ ") : "") + c.title }),
     el("span", { className: "sub", textContent:
@@ -219,11 +228,11 @@ function chatItem(c) {
   if (selecting) button.setAttribute("aria-pressed", String(picked.has(c.id)));
   if (c.id === currentId) button.setAttribute("aria-current", "true");
   button.addEventListener("pointerdown", (e) => {
-    held = false;
+    delete button.dataset.held;
     if (e.pointerType === "mouse") return;
     hold = setTimeout(() => {
-      if (held) return;
-      held = true;
+      if (button.dataset.held) return;
+      button.dataset.held = "1";
       const box = button.getBoundingClientRect();
       showMenu(c, box.left, box.bottom);
     }, 450);
@@ -232,7 +241,7 @@ function chatItem(c) {
   button.addEventListener("pointerup", clearHold);
   button.addEventListener("pointercancel", clearHold);
   button.addEventListener("pointerleave", clearHold);
-  button.addEventListener("click", (e) => { if (!held) return; e.preventDefault(); e.stopPropagation(); held = false; }, true);
+  button.addEventListener("click", (e) => { if (!button.dataset.held) return; e.preventDefault(); e.stopPropagation(); }, true);
   const more = el("button", { type: "button", className: "more", textContent: "⋯", ariaLabel: "Actions for " + c.title,
     onclick: (e) => { const box = e.currentTarget.getBoundingClientRect(); showMenu(c, box.left, box.bottom); } });
   return el("li", {}, button, more);
@@ -302,9 +311,9 @@ function headOpen() {
 // From the header the chat is already open and the list may be hidden, so list-only actions are left out.
 function showMenu(c, x, y, fromHeader = false) {
   const item = (label, run, className = "") =>
-    el("button", { type: "button", role: "menuitem", className, textContent: label, onclick: () => { $("ctx").hidden = true; closeHeadMenu(); run(); } });
+    el("button", { type: "button", role: "menuitem", className, textContent: label, onclick: () => { closeCtx(); closeHeadMenu(); run(); } });
   if (fromHeader) {
-    $("ctx").hidden = true;
+    closeCtx();
     const tile = (label, name, path, run) =>
       el("button", { type: "button", role: "menuitem", ariaLabel: name, onclick: () => { closeHeadMenu(); run(); } }, svg(path), label);
     const acts = c ? [
@@ -377,6 +386,11 @@ function editTitle(shown, c) {
   box.select();
 }
 
+function closeCtx() {
+  $("ctx").hidden = true;
+  setTimeout(() => { for (const button of $("chats").querySelectorAll("button[data-held]")) delete button.dataset.held; }, 0);
+}
+
 function popup(x, y, children, className = "") {
   const menu = $("ctx");
   menu.className = className;
@@ -415,7 +429,7 @@ async function downloadChat(c) {
 // What the agents keep for later: the summary of older messages and the facts they rely on.
 async function openMemory(c) {
   openReader("Memory", el("p", { className: "muted", textContent: "Loading…" }));
-  const line = (f) => "**" + f.claim + ":** " + f.value + " · " + (f.source ? "[source](" + f.source + ")" : "guess") + " · " + f.by + (f.message_id ? " · message " + f.message_id : "");
+  const line = (f) => "**" + f.claim + ":** " + f.value + " · " + (f.source || "guess") + " · " + f.by + (f.message_id ? " · message " + f.message_id : "");
   try {
     const { summary, facts, conflicts, total } = await api(chatUrl(c.id, "/memory"));
     const text = [
@@ -872,28 +886,54 @@ function showMessage(node) {
   node.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" });
 }
 
-// The outline at the right edge: one step per message of yours.
+function turnLabel(node) {
+  return node.querySelector(".body")?.textContent.trim().replace(/\s+/g, " ").slice(0, 80) || "Image";
+}
+
+function turnStep(text, nodes) {
+  const step = el("button", { type: "button", onclick: () => showMessage(nodes[0]) },
+    el("span", { textContent: text }), el("i", { ariaHidden: "true" }));
+  step.ariaLabel = text;
+  step.nodes = nodes;
+  return step;
+}
+
+function fadeTurns() {
+  const nav = $("turns");
+  nav.classList.toggle("fade-top", nav.scrollTop > 2);
+  nav.classList.toggle("fade-bottom", nav.scrollTop + nav.clientHeight < nav.scrollHeight - 2);
+}
+
+// Consecutive messages of yours with no reply between them share one tick.
 function drawTurns() {
-  const mine = [...$("thread").querySelectorAll(".msg.mine")];
-  $("turns").hidden = mine.length < 2;
-  $("turns").replaceChildren(...mine.map((node) => {
-    const text = node.querySelector(".body")?.textContent.trim().replace(/\s+/g, " ").slice(0, 80) || "Image";
-    const step = el("button", { type: "button",
-      onclick: () => showMessage(node) },
-      el("span", { textContent: text }), el("i", { ariaHidden: "true" }));
-    step.ariaLabel = text;
-    return step;
-  }));
+  const nodes = [...$("thread").querySelectorAll(".msg")];
+  const steps = [];
+  const mine = nodes.filter((node) => node.classList.contains("mine"));
+  for (let i = 0; i < mine.length; ) {
+    const run = [mine[i]];
+    let j = i + 1;
+    while (j < mine.length) {
+      const between = nodes.filter((node) => Number(node.dataset.id) > Number(mine[j - 1].dataset.id) && Number(node.dataset.id) < Number(mine[j].dataset.id));
+      if (between.some((node) => !node.classList.contains("mine"))) break;
+      run.push(mine[j]);
+      j++;
+    }
+    steps.push(turnStep(run.map(turnLabel).join(" · "), run));
+    i = j;
+  }
+  $("turns").hidden = steps.length < 2;
+  $("turns").replaceChildren(...steps);
+  fadeTurns();
   markTurn();
 }
 
 // The step being read: your last message above the upper third, or the newest one at the bottom.
 function markTurn() {
   const thread = $("thread");
-  const mine = [...thread.querySelectorAll(".msg.mine")];
+  const steps = [...$("turns").children];
   const line = thread.getBoundingClientRect().top + thread.clientHeight / 3;
   const atEnd = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 8;
-  const at = atEnd ? mine.length - 1 : Math.max(0, mine.findLastIndex((n) => n.getBoundingClientRect().top <= line));
+  const at = atEnd ? steps.length - 1 : Math.max(0, steps.findLastIndex((step) => step.nodes?.[0]?.getBoundingClientRect().top <= line));
   const nav = $("turns");
   const step = nav.children[at];
   if (!step || step.hasAttribute("aria-current")) return;
@@ -1079,7 +1119,7 @@ function actions(m) {
   return el("div", { className: "acts" },
     button("React", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 10h.01M15.5 10h.01M8 14.5a5 5 0 0 0 8 0", (e) => {
       const box = e.currentTarget.getBoundingClientRect();
-      popup(box.left, box.top - 52, REACTIONS.map((emoji) => el("button", { type: "button", role: "menuitem", textContent: emoji, onclick: () => { $("ctx").hidden = true; setReaction(m.id, emoji); } })), "emoji");
+      popup(box.left, box.top - 52, REACTIONS.map((emoji) => el("button", { type: "button", role: "menuitem", textContent: emoji, onclick: () => { closeCtx(); setReaction(m.id, emoji); } })), "emoji");
     }),
     button("Reply", "M9 7 4 12l5 5M4 12h9a7 7 0 0 1 7 7", () => { setReply(m); keepDraft(); $("text").focus(); }),
     ...(m.text ? [button("Copy", "M9 9h11v11H9zM5 15H4V4h11v1", async (e) => {
@@ -1527,12 +1567,12 @@ async function loadPicture(node) {
 
 $("attach").addEventListener("click", () => {
   if ($("attach").getAttribute("aria-expanded") === "true") {
-    $("ctx").hidden = true;
+    closeCtx();
     $("attach").setAttribute("aria-expanded", "false");
     return;
   }
   const box = $("attach").getBoundingClientRect();
-  const pick = (id) => () => { $("ctx").hidden = true; $("attach").setAttribute("aria-expanded", "false"); $(id).click(); };
+  const pick = (id) => () => { closeCtx(); $("attach").setAttribute("aria-expanded", "false"); $(id).click(); };
   popup(box.left, box.top, [
     el("button", { type: "button", role: "menuitem", textContent: "Photos", onclick: pick("files") }),
     el("button", { type: "button", role: "menuitem", textContent: "Markdown files", onclick: pick("markdown") }),
@@ -1549,10 +1589,22 @@ $("text").addEventListener("paste", (e) => {
   addShots(e.clipboardData.files);
 });
 const draggingFiles = (e) => e.dataTransfer?.types.includes("Files");
-addEventListener("dragover", (e) => { if (draggingFiles(e)) e.preventDefault(); });
+function hideDrop() {
+  $("drop").hidden = true;
+  $("drop").classList.remove("files");
+  $("drop").textContent = "Drop to open side by side";
+}
+function showFileDrop() {
+  $("drop").textContent = "Drop images or Markdown";
+  $("drop").classList.add("files");
+  $("drop").hidden = false;
+}
+addEventListener("dragover", (e) => { if (draggingFiles(e)) { e.preventDefault(); showFileDrop(); } });
+addEventListener("dragleave", (e) => { if (draggingFiles(e) && e.relatedTarget === null) hideDrop(); });
 addEventListener("drop", (e) => {
   if (!draggingFiles(e)) return;
   e.preventDefault(); // or the browser leaves the page to show the file
+  hideDrop();
   addShots(e.dataTransfer.files);
 });
 $("viewer").addEventListener("click", () => $("viewer").close());
@@ -2035,11 +2087,23 @@ function setUpRecording() {
 /* ---------- wiring ---------- */
 
 // The header and dock float over the thread, so it pads itself by their heights.
+let headH = -1, dockH = -1, sizing = 0;
 const sizes = new ResizeObserver(() => {
-  const main = document.querySelector("main");
-  main.style.setProperty("--head", main.querySelector("header").offsetHeight + "px");
-  main.style.setProperty("--dock", $("dock").offsetHeight + "px");
-  stick();
+  if (sizing) return;
+  sizing = requestAnimationFrame(() => {
+    sizing = 0;
+    const main = document.querySelector("main");
+    const header = main.querySelector("header");
+    const nextHead = header.offsetTop + header.offsetHeight;
+    const nextDock = $("dock").offsetHeight;
+    if (nextHead === headH && nextDock === dockH) return;
+    headH = nextHead;
+    dockH = nextDock;
+    main.style.setProperty("--head", nextHead + "px");
+    main.style.setProperty("--dock", nextDock + "px");
+    stick();
+    fadeTurns();
+  });
 });
 sizes.observe(document.querySelector("header"));
 sizes.observe($("dock"));
@@ -2075,8 +2139,8 @@ setCollapsed(localStorage.getItem("agent-dm-collapsed") === "1");
 $("picked-cancel").addEventListener("click", () => { picked.clear(); renderChats(); });
 $("picked-archive").addEventListener("click", () => changeChats([...picked], { method: "PATCH", body: { archived: true } }));
 $("picked-delete").addEventListener("click", () => deleteChats([...picked], picked.size + " chats"));
-addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && !$("head-menu").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target) && !$("attach").contains(e.target)) { $("ctx").hidden = true; closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); } });
-addEventListener("keydown", (e) => { if (e.key === "Escape") { $("ctx").hidden = true; closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
+addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && !$("head-menu").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target) && !$("attach").contains(e.target)) { closeCtx(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); } });
+addEventListener("keydown", (e) => { if (e.key === "Escape") { closeCtx(); hideDrop(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
 
 // Drag a chat from the list onto the conversation to open it beside it.
 const dragging = (e) => e.dataTransfer?.types.includes("text/chat") && matchMedia("(min-width:900px)").matches;
@@ -2089,7 +2153,8 @@ document.querySelector("main").addEventListener("drop", (e) => {
   if (!currentId) openChat(id);
   else if (id !== currentId) openSide(id);
 });
-addEventListener("dragend", () => { $("drop").hidden = true; });
+addEventListener("dragend", hideDrop);
+$("turns").addEventListener("scroll", fadeTurns, { passive: true });
 
 if (solo) {
   document.documentElement.dataset.solo = "";
@@ -2252,24 +2317,38 @@ const logos = [...document.querySelectorAll(".ascii")].map((root) => {
   root.append(...[...DM].map((c) => el("i", { ariaHidden: "true", textContent: c === "#" ? "█" : " " })));
   return { root, cells: [...root.children].map((node, i) => ({ node, col: i % 13, row: Math.floor(i / 13) })).filter(({ node }) => node.textContent !== " ") };
 });
-setInterval(() => {
-  if (document.hidden || still.matches) return;
+function paintLogos(liveOnly) {
   const t = performance.now();
   for (const { root, cells } of logos) {
     if (!root.offsetParent) continue;
     if (phone.matches && root.closest("aside") && !$("app").classList.contains("side-open")) continue;
     const live = root.matches(":hover");
+    if (liveOnly && !live) continue;
     const speed = live ? 1.85 : 1;
     const scan = ((t * 0.012 * speed) % 19) - 3;
     for (const { node, col, row } of cells) {
       const lit = Math.abs(col - scan) < 1.35;
       const wave = Math.sin(t * 0.0035 * speed + col * 0.55 + row * 0.25) * 0.5 + 0.5;
       const glitch = Math.random() < (live ? 0.045 : 0.008);
-      node.textContent = glitch ? "░▒▓#%@*+="[Math.floor(Math.random() * 9)] : RAMP[lit ? 4 : Math.round(2 + wave * 2)];
-      node.className = lit ? "hot" : "";
+      const text = glitch ? "░▒▓#%@*+="[Math.floor(Math.random() * 9)] : RAMP[lit ? 4 : Math.round(2 + wave * 2)];
+      const cls = lit ? "hot" : "";
+      if (node.textContent !== text) node.textContent = text;
+      if (node.className !== cls) node.className = cls;
     }
   }
-}, 70);
+}
+let logoTick = 0;
+function runLogo(until) {
+  cancelAnimationFrame(logoTick);
+  const step = () => {
+    if (document.hidden || still.matches) return;
+    paintLogos(performance.now() > until);
+    if (performance.now() < until || logos.some(({ root }) => root.matches(":hover"))) logoTick = requestAnimationFrame(step);
+  };
+  logoTick = requestAnimationFrame(step);
+}
+runLogo(performance.now() + 900);
+for (const { root } of logos) root.addEventListener("pointerenter", () => runLogo(0));
 
 /* ---------- agent rules ---------- */
 
@@ -2293,7 +2372,20 @@ $("rules-form").addEventListener("submit", (event) => {
 /* ---------- notifications ---------- */
 
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistration().then((registration) => registration?.update());
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.getRegistration().then((registration) => registration?.update());
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    if (event.data?.type !== "agentdm-viewing" || !event.ports[0]) return;
+    const chats = [];
+    if (!document.hidden && currentId) chats.push(currentId);
+    const pane = $("pane");
+    if (!document.hidden && pane && !pane.hidden && pane.src) {
+      const id = new URL(pane.src, location.href).searchParams.get("solo");
+      if (id) chats.push(id);
+    }
+    event.ports[0].postMessage({ chats });
+  });
+}
 const subscription = async () => (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
 
 async function showNotifyState(note = "") {
@@ -2343,11 +2435,9 @@ async function refreshIfStale() {
   const now = await version().catch(() => null);
   if (!now) return;
   loaded ??= now;
-  if (now !== loaded && !$("text").value && !$("chat-title").value && !shots.length && !notes.length && !recorder && !document.querySelector("dialog[open]")) {
-    rememberPlace();
-    location.reload();
-  }
+  if (now !== loaded) $("update").hidden = false;
 }
+$("update").addEventListener("click", () => { rememberPlace(); location.reload(); });
 refreshIfStale();
 setInterval(refreshIfStale, 60000);
 document.addEventListener("visibilitychange", refreshIfStale);

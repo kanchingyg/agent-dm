@@ -657,14 +657,14 @@ describe("safeguards", () => {
     const doneCall = spy.mock.calls.find(([url]) => String(url) === endpoint)!;
     expect((doneCall[1] as RequestInit).headers).toMatchObject({ "Content-Encoding": "aes128gcm" });
     const doneBody = (doneCall[1] as RequestInit).body as Uint8Array;
-    expect(await decryptNotice(doneBody, ua.privateKey, new Uint8Array((await crypto.subtle.exportKey("raw", ua.publicKey)) as ArrayBuffer), authBytes)).toEqual({ kind: "done" });
+    expect(await decryptNotice(doneBody, ua.privateKey, new Uint8Array((await crypto.subtle.exportKey("raw", ua.publicKey)) as ArrayBuffer), authBytes)).toEqual({ kind: "done", chat_id: chat.id });
     expect(new TextDecoder().decode(doneBody)).not.toContain("review branch");
 
     spy.mockClear();
     await send(chat.id, a.key, "FYI: still looking");
     await vi.waitFor(() => expect(spy.mock.calls.some(([url]) => String(url) === endpoint)).toBe(true));
     const replyCall = spy.mock.calls.find(([url]) => String(url) === endpoint)!;
-    expect(await decryptNotice((replyCall[1] as RequestInit).body as Uint8Array, ua.privateKey, new Uint8Array((await crypto.subtle.exportKey("raw", ua.publicKey)) as ArrayBuffer), authBytes)).toEqual({ kind: "reply" });
+    expect(await decryptNotice((replyCall[1] as RequestInit).body as Uint8Array, ua.privateKey, new Uint8Array((await crypto.subtle.exportKey("raw", ua.publicKey)) as ArrayBuffer), authBytes)).toEqual({ kind: "reply", chat_id: chat.id });
     spy.mockRestore();
     await call("/api/push", ADMIN, { method: "DELETE", json: { endpoint } });
   });

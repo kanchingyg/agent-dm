@@ -149,10 +149,10 @@ export function noticeKind(text: string): Notice {
 }
 
 /** Notifies Owner's devices. */
-export async function notifyOwner(kind: Notice = "reply"): Promise<void> {
+export async function notifyOwner(kind: Notice = "reply", chatId?: string): Promise<void> {
   const targets = await directory().subscriptions();
   if (!targets.length) return;
-  for (const gone of await push(targets, await directory().vapid(), kind)) await directory().unsubscribe(gone);
+  for (const gone of await push(targets, await directory().vapid(), kind, chatId)) await directory().unsubscribe(gone);
 }
 
 type Sent = { message: Message; waiting_for?: Waiting[]; next?: string; compact_due?: CompactDue & { how: string } };
@@ -205,7 +205,7 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
       replied,
     });
     await chat.refresh();
-    if (!caller.owner) waitUntil(notifyOwner(message.approval ? "question" : noticeKind(message.text)));
+    if (!caller.owner) waitUntil(notifyOwner(message.approval ? "question" : noticeKind(message.text), chatId));
     const waiting = caller.kind === "agent" ? await waitingFor(caller, chatId) : [];
     // Asked once the agent has answered, so the summary never delays a reply.
     const due = caller.kind === "agent" && !caller.seat && /^\s*(ANSWER|DONE)\b/i.test(message.text) ? await chat.compactDue(caller.name) : null;
