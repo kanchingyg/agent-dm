@@ -220,7 +220,10 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
       replied,
     });
     await chat.refresh();
-    if (!caller.owner) waitUntil(notifyOwner(message.approval ? "question" : noticeKind(message.text), chatId));
+    if (!caller.owner) {
+      // Decided here, not in the service worker: Safari expects every push to show a notification.
+      waitUntil(chat.ownerSaw(message.id).then((saw) => (saw ? undefined : notifyOwner(message.approval ? "question" : noticeKind(message.text), chatId))));
+    }
     const waiting = caller.kind === "agent" ? await waitingFor(caller, chatId) : [];
     // Asked once the agent has answered, so the summary never delays a reply.
     const due = caller.kind === "agent" && !caller.seat && /^\s*(ANSWER|DONE)\b/i.test(message.text) ? await chat.compactDue(caller.name) : null;

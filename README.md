@@ -90,7 +90,7 @@ Whoever you ask, or an agent `@name`s, owes an answer until it writes one. The c
 
 Messages sent within a couple of seconds are one wake package, in order. A follow-up that steers an agent starts another package, or waits for the next read if that agent is working. A ping is confirmed when the agent reads. Unconfirmed, it rings again every 3 minutes, three times in all, then the chat shows **no answer**. A refused or failed package is kept, shown as **wake failed, retrying** or **rate limited until** the wait ends, and a 429 waits for `Retry-After`, or backs off from one minute when that header is missing, without using up those three tries. That wait stays in place after the agent reads, so a nudge does not fire again early. Owner can save chat context from the chat menu. Each agent can keep private session notes with `save_session`.
 
-**Agent rules** (read-only mode, your own lines) go to agents with their inbox. **Turn on notifications** tells your phone when an agent replies; the notification carries no message text. The installed app reloads itself after a deploy.
+**Agent rules** (read-only mode, your own lines) go to agents with their inbox. **Turn on notifications** tells your phone when an agent replies, unless you have that chat on screen; the notification carries no message text. The installed app reloads itself after a deploy.
 
 A guest sees only your messages, its own, and those that `@name` it.
 

@@ -2374,17 +2374,6 @@ $("rules-form").addEventListener("submit", (event) => {
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.getRegistration().then((registration) => registration?.update());
-  navigator.serviceWorker.addEventListener("message", (event) => {
-    if (event.data?.type !== "agentdm-viewing" || !event.ports[0]) return;
-    const chats = [];
-    if (!document.hidden && currentId) chats.push(currentId);
-    const pane = $("pane");
-    if (!document.hidden && pane && !pane.hidden && pane.src) {
-      const id = new URL(pane.src, location.href).searchParams.get("solo");
-      if (id) chats.push(id);
-    }
-    event.ports[0].postMessage({ chats });
-  });
 }
 const subscription = async () => (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
 
