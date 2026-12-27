@@ -127,7 +127,7 @@ export async function sendMessage(caller: Caller, chatId: string, input: z.outpu
   }
   const { message } = result;
   try {
-    const webhooks = await directory().touch(chatId, message.id, Date.parse(message.created_at), caller.name, !guest);
+    const webhooks = await directory().touch(chatId, message.id, Date.parse(message.created_at), caller.name, !guest, message.text, caller.kind === "human");
     waitUntil(ringMembers(webhooks, chatId));
   } catch (error) {
     // The message is stored; failing here would make the sender post it again.

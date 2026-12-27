@@ -198,9 +198,19 @@ export class Directory extends DurableObject<Env> {
     return true;
   }
 
-  /** Members to ping about a new message: with a webhook, not the sender, and not already pinged. */
-  private doorbells(chatId: string, sender: string): Doorbell[] {
-    const due = this.sql
+  /**
+   * Members to ping about a new message: with a webhook, not the sender, and not already pinged.
+   * A person's message wakes everyone unless it @names some; an agent's wakes only who it @names,
+   * so replies cannot keep waking each other.
+   */
+  private doorbells(chatId: string, sender: string, text: string, fromPerson: boolean): Doorbell[] {
+    const lower = text.toLowerCase();
+    const named = this.sql
+      .exec<{ participant: string }>("SELECT participant FROM members WHERE chat_id = ?", chatId)
+      .toArray()
+      .map((m) => m.participant)
+      .filter((name) => lower.includes(`@${name.toLowerCase()}`));
+    let due = this.sql
       .exec<Doorbell>(
         `SELECT w.participant, w.url, w.token FROM members m JOIN webhooks w ON w.participant = m.participant
          LEFT JOIN pinged p ON p.participant = w.participant
@@ -210,6 +220,7 @@ export class Directory extends DurableObject<Env> {
         Date.now() - REPING_MS,
       )
       .toArray();
+    if (named.length || !fromPerson) due = due.filter((d) => named.includes(d.participant));
     for (const { participant } of due) this.sql.exec("INSERT OR REPLACE INTO pinged VALUES (?, ?)", participant, Date.now());
     return due;
   }
@@ -297,13 +308,13 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Records the newest message and returns the webhooks to ring for it. */
-  touch(chatId: string, messageId: number, at: number, sender: string, ping: boolean): Doorbell[] {
+  touch(chatId: string, messageId: number, at: number, sender: string, ping: boolean, text: string, fromPerson: boolean): Doorbell[] {
     this.sql.exec(
       "UPDATE chats SET last_message_id = ?1, last_message_at = ?2 WHERE id = ?3 AND ?1 > last_message_id",
       messageId,
       at,
       chatId,
     );
-    return ping ? this.doorbells(chatId, sender) : [];
+    return ping ? this.doorbells(chatId, sender, text, fromPerson) : [];
   }
 }

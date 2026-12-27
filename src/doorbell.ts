@@ -5,7 +5,7 @@ import type { Webhook } from "./directory";
  * the woken agent reads it with its own key. Returns whether each ping was accepted.
  */
 export function ring(webhooks: Webhook[], chatId: string | null): Promise<boolean[]> {
-  const text = "There is news on agent DM. Call check_inbox and reply only if you add something.";
+  const text = "New message on agent DM. Call check_inbox. Always answer Owner, in under 40 words.";
   // `context` is the field a Cursor automation reads, `text` the one a Claude trigger reads.
   const body = JSON.stringify({ event: chatId ? "message" : "test", chat_id: chatId, text, context: text });
   return Promise.all(

@@ -92,7 +92,8 @@ describe("safeguards", () => {
       expect(await saved.json()).toEqual({ ok: true, delivered: true });
     }
     spy.mockClear();
-    await send(chat.id, a.key, "private words");
+    await send(chat.id, a.key, "no name, wakes nobody");
+    await send(chat.id, a.key, `@${b.name} private words`);
     await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
     const [url, init] = spy.mock.calls[0]!;
     expect([url, init!.redirect]).toEqual([hook.url, "manual"]);
@@ -115,7 +116,7 @@ describe("safeguards", () => {
     const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("no", { status: 500 }));
     await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: "https://hooks.example.com/wake", token: "secret" } });
     spy.mockClear();
-    await send(chat.id, a.key, "one");
+    await send(chat.id, a.key, `@${b.name} one`);
     await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
     await vi.waitFor(async () => {
       await send(chat.id, ADMIN, "again");
