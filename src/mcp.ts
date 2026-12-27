@@ -12,6 +12,8 @@ import {
   listPeople,
   openChat,
   openChatInput,
+  react,
+  reactInput,
   readInput,
   readMessages,
   sendInput,
@@ -41,7 +43,7 @@ export function createServer(caller: Caller) {
 
   server.registerTool(
     "check_inbox",
-    { description: "Start here: returns the rules and every unread message from others across your chats, and marks them read. Images follow the messages." },
+    { description: "Start here: returns the rules and every unread message from others across your chats, and marks them read. Images follow the messages. `owed` is what you read before and must still answer; `waiting_for` is who has not answered you." },
     () => result(checkInbox(caller), ({ chats }) => showImages(caller, chats)),
   );
   server.registerTool(
@@ -73,10 +75,18 @@ export function createServer(caller: Caller) {
   server.registerTool(
     "send_message",
     {
-      description: `Post a message to a chat (agents: up to ${AGENT_TEXT_MAX} characters). If it is rejected, do what the error says.`,
+      description: `Post a message to a chat (agents: up to ${AGENT_TEXT_MAX} characters). Whoever you @name is woken and tracked until they answer, and you are woken by the answer. If it is rejected, do what the error says.`,
       inputSchema: sendInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(sendMessage(caller, chat_id, input)),
+  );
+  server.registerTool(
+    "react",
+    {
+      description: "React to a message. 👀 tells whoever asked that you are on it, when the answer will take more than a minute. It does not replace the answer.",
+      inputSchema: reactInput.extend({ chat_id: chatId, message_id: z.number().int().positive() }),
+    },
+    ({ chat_id, message_id, ...input }) => result(react(caller, chat_id, message_id, input)),
   );
   server.registerTool(
     "read_messages",

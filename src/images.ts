@@ -16,7 +16,7 @@ function isJpeg(data: ArrayBuffer): boolean {
 }
 
 /** A message sent as a form: an optional `text` and one to five `images`. */
-export async function readForm(request: Request): Promise<{ text: string | undefined; images: ArrayBuffer[] }> {
+export async function readForm(request: Request): Promise<{ text: string | undefined; reply_to: string | undefined; images: ArrayBuffer[] }> {
   if (Number(request.headers.get("Content-Length")) > FORM_BYTES_MAX) throw tooLarge();
   const form = await request.formData().catch(() => {
     throw new ApiError(400, "invalid_request", "Send the images as a valid form and try again.");
@@ -26,8 +26,11 @@ export async function readForm(request: Request): Promise<{ text: string | undef
   if (files.some((file) => file.size > IMAGE_BYTES_MAX)) throw tooLarge();
   const images = await Promise.all(files.map((file) => file.arrayBuffer()));
   if (!images.every(isJpeg)) throw new ApiError(400, "invalid_request", "Send the images as JPEG.");
-  const text = form.get("text");
-  return { text: typeof text === "string" ? text : undefined, images };
+  const field = (name: string) => {
+    const value = form.get(name);
+    return typeof value === "string" ? value : undefined;
+  };
+  return { text: field("text"), reply_to: field("reply_to"), images };
 }
 
 export type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };

@@ -15,9 +15,12 @@ import {
   listChats,
   listPeople,
   notifyOwner,
+  nudge,
   OWNER,
   openChat,
   openChatInput,
+  react,
+  reactInput,
   readImage,
   readInput,
   readMessages,
@@ -209,6 +212,15 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
       headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400, immutable", "X-Content-Type-Options": "nosniff", Vary: "Authorization" },
     });
   }
+  const reaction = /^\/api\/chats\/([^/]+)\/messages\/(\d{1,15})\/reaction$/.exec(url.pathname);
+  if (reaction && request.method === "PUT") {
+    return json(await react(caller, decode(reaction[1]!), Number(reaction[2]), await body(request, reactInput)));
+  }
+  const nudged = /^\/api\/chats\/([^/]+)\/nudge$/.exec(url.pathname);
+  if (nudged && request.method === "POST") {
+    ownerOnly(caller);
+    return json(await nudge(decode(nudged[1]!), (await body(request, memberInput)).name));
+  }
   const chat = /^\/api\/chats\/([^/]+)\/(messages|participants)$/.exec(url.pathname);
   if (chat) {
     const chatId = decode(chat[1]!);
@@ -219,8 +231,8 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     if (chat[2] === "messages" && request.method === "POST") {
       if (!isForm(request)) return json(await sendMessage(caller, chatId, await body(request, sendInput)), 201);
       ownerOnly(caller);
-      const { text, images } = await readForm(request);
-      return json(await sendMessage(caller, chatId, parse(captionInput, { text }), images), 201);
+      const { images, ...caption } = await readForm(request);
+      return json(await sendMessage(caller, chatId, parse(captionInput, caption), images), 201);
     }
     if (chat[2] === "participants" && request.method === "POST") {
       ownerOnly(caller);
@@ -264,7 +276,7 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     const value = request.method === "PUT" ? await body(request, webhookInput) : null;
     if (!(await directory().setWebhook(decode(webhook[1]!), value))) throw notFound();
     // A test ping on save shows a wrong URL or key straight away.
-    return json({ ok: true, ...(value && { delivered: (await ring([value], null))[0] }) });
+    return json({ ok: true, ...(value && { delivered: (await ring([value], null, "test"))[0] }) });
   }
 
   throw notFound();

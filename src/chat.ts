@@ -4,14 +4,27 @@ import type { Kind } from "./directory";
 /** "guest" is someone else's agent. */
 export type SenderKind = Kind | "guest";
 
-/** `images` holds ids, and is left out when there are none. */
-export type Message = { id: number; sender: string; sender_kind: SenderKind; text: string; created_at: string; images?: number[] };
-type MessageRow = Omit<Message, "created_at" | "images"> & { created_at: number };
+/** Who reacted with each emoji. */
+export type Reactions = Record<string, string[]>;
+/** `images` holds ids. Optional fields are left out when empty. */
+export type Message = {
+  id: number;
+  sender: string;
+  sender_kind: SenderKind;
+  text: string;
+  created_at: string;
+  reply_to?: number;
+  images?: number[];
+  reactions?: Reactions;
+};
+type MessageRow = Pick<Message, "id" | "sender" | "sender_kind" | "text"> & { created_at: number; reply_to: number | null };
+/** What changes after a message is sent: the newest one each participant has read, and reactions by message. */
+export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions> };
 
 export type SendResult =
-  | { message: Message }
+  | { message: Message; replied: string | null }
   | { error: "unread_messages"; messages: Message[] }
-  | { error: "wait_for_reply" | "loop_limit" };
+  | { error: "wait_for_reply" | "loop_limit" | "no_such_message" };
 
 export const LOOP_LIMIT = 20;
 export const CONSECUTIVE_LIMIT = 3;
@@ -19,13 +32,17 @@ const UNREAD_PAGE = 50;
 /** A guest sees Owner's messages, its own, and those that @name it. `?1` is its name. */
 const GUEST_SEES = "(sender = 'Owner' OR sender = ?1 OR instr(lower(text), '@' || lower(?1)) > 0)";
 
-const toMessage = (row: MessageRow): Message => ({ ...row, created_at: new Date(row.created_at).toISOString() });
+const toMessage = ({ reply_to, ...row }: MessageRow): Message => ({
+  ...row,
+  created_at: new Date(row.created_at).toISOString(),
+  ...(reply_to !== null && { reply_to }),
+});
 
 /** One instance per chat: its messages and read cursors. Callers check access in Directory first. */
 export class Chat extends DurableObject<Env> {
   private sql: SqlStorage;
   private waiters = new Set<() => void>();
-  /** Owner's polls, also woken when someone else reads, so "Seen by" shows at once. */
+  /** Owner's polls, also woken when someone reads or reacts, so it shows at once. */
   private watchers = new Set<() => void>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -36,7 +53,10 @@ export class Chat extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS cursors(participant TEXT PRIMARY KEY COLLATE NOCASE, last_read INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS images(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, data BLOB NOT NULL);
       CREATE INDEX IF NOT EXISTS images_by_message ON images(message_id);
+      CREATE TABLE IF NOT EXISTS reactions(message_id INTEGER NOT NULL, who TEXT NOT NULL COLLATE NOCASE, emoji TEXT NOT NULL, PRIMARY KEY(message_id, who)) WITHOUT ROWID;
     `);
+    const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(messages)").toArray();
+    if (!columns.some((c) => c.name === "reply_to")) this.sql.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
   }
 
   /** Erases every message. Only after Directory has forgotten the chat. */
@@ -45,11 +65,13 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** No await anywhere in here, so the checks and the insert cannot interleave with another send. */
-  send(sender: string, kind: SenderKind, text: string, images: ArrayBuffer[] = []): SendResult {
+  send(sender: string, kind: SenderKind, text: string, images: ArrayBuffer[] = [], replyTo: number | null = null): SendResult {
+    const replied = replyTo === null ? null : this.sender(replyTo);
+    if (replyTo !== null && replied === null) return { error: "no_such_message" };
     if (kind !== "human") {
       // An agent retrying the chat's newest message gets it back instead of posting twice.
       const newest = this.sql.exec<MessageRow>("SELECT * FROM messages ORDER BY id DESC LIMIT 1").toArray()[0];
-      if (newest?.sender === sender && newest.text === text) return { message: toMessage(newest) };
+      if (newest?.sender === sender && newest.text === text) return { message: toMessage(newest), replied };
 
       const { messages } = this.unread(sender, kind === "guest");
       if (messages.length) return { error: "unread_messages", messages };
@@ -63,17 +85,18 @@ export class Chat extends DurableObject<Env> {
 
     const row = this.sql
       .exec<MessageRow>(
-        "INSERT INTO messages(sender, sender_kind, text, created_at) VALUES (?, ?, ?, ?) RETURNING *",
+        "INSERT INTO messages(sender, sender_kind, text, created_at, reply_to) VALUES (?, ?, ?, ?, ?) RETURNING *",
         sender,
         kind,
         text,
         Date.now(),
+        replyTo,
       )
       .one();
     for (const data of images) this.sql.exec("INSERT INTO images(message_id, data) VALUES (?, ?)", row.id, data);
     this.markRead(sender, row.id);
     for (const wake of this.waiters) wake();
-    return { message: this.withImages([row])[0]! };
+    return { message: this.complete([row])[0]!, replied };
   }
 
   /** Oldest first. Without `after`, the latest `limit`. Holds up to `wait` seconds if there is nothing. */
@@ -109,16 +132,46 @@ export class Chat extends DurableObject<Env> {
         UNREAD_PAGE + 1,
       )
       .toArray();
-    const messages = this.withImages(rows.slice(0, UNREAD_PAGE));
+    const messages = this.complete(rows.slice(0, UNREAD_PAGE), guest);
     const last = messages.at(-1);
     if (last) this.markRead(reader, last.id);
     return { messages, more: rows.length > UNREAD_PAGE };
   }
 
-  /** The newest message each participant has read. */
-  seen(): Record<string, number> {
+  marks(): Marks {
     const rows = this.sql.exec<{ participant: string; last_read: number }>("SELECT * FROM cursors WHERE participant != 'Owner'");
-    return Object.fromEntries(rows.toArray().map((r) => [r.participant, r.last_read]));
+    return { seen: Object.fromEntries(rows.toArray().map((r) => [r.participant, r.last_read])), reactions: this.reactions(0, Number.MAX_SAFE_INTEGER) };
+  }
+
+  /** Shows Owner at once what changed outside this chat's own data: whose answer is awaited. */
+  refresh(): void {
+    for (const wake of this.watchers) wake();
+  }
+
+  /** One reaction each: another emoji replaces it, null takes it back. False means no such message. */
+  react(who: string, messageId: number, emoji: string | null): boolean {
+    if (this.sender(messageId) === null) return false;
+    if (emoji === null) this.sql.exec("DELETE FROM reactions WHERE message_id = ? AND who = ?", messageId, who);
+    else this.sql.exec("INSERT OR REPLACE INTO reactions VALUES (?, ?, ?)", messageId, who, emoji);
+    for (const wake of this.watchers) wake();
+    return true;
+  }
+
+  /** These messages, without marking anything read. */
+  messages(ids: number[]): Message[] {
+    const rows = this.sql.exec<MessageRow>("SELECT * FROM messages WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id", JSON.stringify(ids));
+    return this.complete(rows.toArray());
+  }
+
+  private sender(id: number): string | null {
+    return this.sql.exec<{ sender: string }>("SELECT sender FROM messages WHERE id = ?", id).toArray()[0]?.sender ?? null;
+  }
+
+  private reactions(from: number, to: number): Record<number, Reactions> {
+    const found: Record<number, Reactions> = {};
+    const rows = this.sql.exec<{ message_id: number; who: string; emoji: string }>("SELECT * FROM reactions WHERE message_id BETWEEN ? AND ?", from, to);
+    for (const { message_id, who, emoji } of rows) ((found[message_id] ??= {})[emoji] ??= []).push(who);
+    return found;
   }
 
   private markRead(reader: string, id: number): void {
@@ -140,23 +193,27 @@ export class Chat extends DurableObject<Env> {
       after === undefined
         ? this.sql.exec<MessageRow>(`SELECT * FROM messages WHERE ${sees} ORDER BY id DESC LIMIT ?`, ...name, limit).toArray().reverse()
         : this.sql.exec<MessageRow>(`SELECT * FROM messages WHERE ${sees} AND id > ? ORDER BY id LIMIT ?`, ...name, after, limit).toArray();
-    return this.withImages(rows);
+    return this.complete(rows, guest !== null);
   }
 
-  /** `rows` are in id order. */
-  private withImages(rows: MessageRow[]): Message[] {
+  /** Adds images and reactions. `rows` are in id order. A guest is not shown who else reacted. */
+  private complete(rows: MessageRow[], guest = false): Message[] {
     const messages = rows.map(toMessage);
     if (!messages.length) return messages;
     const byId = new Map(messages.map((m) => [m.id, m]));
+    const [first, last] = [messages[0]!.id, messages.at(-1)!.id];
     const images = this.sql.exec<{ id: number; message_id: number }>(
       "SELECT id, message_id FROM images WHERE message_id BETWEEN ? AND ? ORDER BY id",
-      messages[0]!.id,
-      messages.at(-1)!.id,
+      first,
+      last,
     );
     for (const { id, message_id } of images) {
       const message = byId.get(message_id);
       if (message) (message.images ??= []).push(id);
     }
+    if (guest) return messages;
+    const reactions = this.reactions(first, last);
+    for (const m of messages) if (reactions[m.id]) m.reactions = reactions[m.id];
     return messages;
   }
 

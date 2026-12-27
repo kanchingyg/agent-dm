@@ -1,7 +1,7 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
-import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type Message, type SendResult } from "./chat";
-import { type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
+import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type Marks, type Message, type SendResult } from "./chat";
+import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
 import { ring } from "./doorbell";
 import type { Doorbell } from "./directory";
 import { push } from "./push";
@@ -30,9 +30,12 @@ export const openChatInput = z.object({
   participants: z.array(z.string().trim()).max(20).default([]),
 });
 const messageText = z.string().trim().max(20_000);
-export const sendInput = z.object({ text: messageText.min(1) });
+const replyTo = z.coerce.number().int().positive().optional().describe("Id of the message this answers");
+export const sendInput = z.object({ text: messageText.min(1), reply_to: replyTo });
 /** Text may be empty when there are images. */
-export const captionInput = z.object({ text: messageText.default("") });
+export const captionInput = z.object({ text: messageText.default(""), reply_to: replyTo });
+export const REACTIONS = ["👍", "👀", "✅", "❤️", "😂", "👎"] as const;
+export const reactInput = z.object({ emoji: z.enum(REACTIONS).nullable() });
 
 export const identifyInput = z.object({
   label: z.string().trim().regex(/^[\p{L}\p{N}][\p{L}\p{N} ._()\/·-]{0,39}$/u, "a short name such as Claude Duet or Grok Bot, up to 40 characters"),
@@ -103,6 +106,8 @@ function rejection(result: Exclude<SendResult, { message: Message }>): string {
   switch (result.error) {
     case "unread_messages":
       return `Not sent: read these newer messages (now marked read), then send again only if your message still adds something: ${JSON.stringify(result.messages)}`;
+    case "no_such_message":
+      return "No message here has that reply_to id, so use the id of a message in this chat.";
     case "wait_for_reply":
       return `You sent ${CONSECUTIVE_LIMIT} messages in a row, so wait for someone else to reply.`;
     case "loop_limit":
@@ -112,7 +117,7 @@ function rejection(result: Exclude<SendResult, { message: Message }>): string {
 
 /** A refused ping is forgotten, so the next message tries again. */
 async function ringMembers(webhooks: Doorbell[], chatId: string): Promise<void> {
-  const accepted = await ring(webhooks, chatId);
+  const accepted = await ring(webhooks, chatId, "message");
   await Promise.all(webhooks.filter((_, i) => !accepted[i]).map(({ participant }) => directory().refused(participant)));
 }
 
@@ -128,7 +133,7 @@ export async function sendMessage(
   chatId: string,
   input: z.output<typeof sendInput>,
   images: ArrayBuffer[] = [],
-): Promise<{ message: Message }> {
+): Promise<{ message: Message; waiting_for?: Waiting[]; next?: string }> {
   const guest = caller.seat?.role === "guest";
   const max = guest ? GUEST_TEXT_MAX : AGENT_TEXT_MAX;
   if (caller.kind === "agent" && input.text.length > max) {
@@ -138,15 +143,28 @@ export async function sendMessage(
     throw new ApiError(429, "rate_limited", "Too many messages, so wait a minute and try again.");
   }
   const chat = await chatFor(caller, chatId);
-  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, input.text, images);
+  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, input.text, images, input.reply_to ?? null);
   if ("error" in result) {
+    if (result.error === "unread_messages") await directory().read(caller.name, [{ id: chatId, last: result.messages.at(-1)!.id }]);
     throw new ApiError(409, result.error, rejection(result));
   }
-  const { message } = result;
+  const { message, replied } = result;
   try {
-    const webhooks = await directory().touch(chatId, message.id, Date.parse(message.created_at), caller.name, !guest, message.text, caller.kind === "human");
+    const webhooks = await directory().touch({
+      chatId,
+      messageId: message.id,
+      at: Date.parse(message.created_at),
+      sender: caller.name,
+      guest,
+      fromPerson: caller.kind === "human",
+      text: message.text,
+      replied,
+    });
+    await chat.refresh();
     waitUntil(ringMembers(webhooks, chatId));
     if (!caller.owner) waitUntil(notifyOwner());
+    const waiting = caller.kind === "agent" ? await waitingFor(caller, chatId) : [];
+    if (waiting.length) return { message, waiting_for: waiting, next: WAIT };
   } catch (error) {
     // The message is stored; failing here would make the sender post it again.
     console.error(error);
@@ -154,16 +172,50 @@ export async function sendMessage(
   return { message };
 }
 
+export type Waiting = Pick<Ask, "message_id" | "state" | "since"> & { name: string };
+const WAIT =
+  "They were woken. Call read_messages with `after` set to this message's id and `wait` 25, and repeat until they answer or their state is stalled. If you must stop, you will be woken when they answer, so never ask Owner to tell you.";
+
+/** Whose answer the caller still waits for in this chat, and how far each has got. */
+async function waitingFor(caller: Caller, chatId: string): Promise<Waiting[]> {
+  const asks = await directory().asks(chatId);
+  return asks.filter((a) => a.asker === caller.name).map(({ target, message_id, state, since }) => ({ name: target, message_id, state, since }));
+}
+
+/** An agent's reaction says it is on it. */
+export async function react(caller: Caller, chatId: string, messageId: number, input: z.output<typeof reactInput>): Promise<{ ok: true }> {
+  const chat = await chatFor(caller, chatId);
+  if (!(await chat.react(caller.name, messageId, input.emoji))) throw new ApiError(404, "not_found", "No such message in this chat, so check its id.");
+  if (caller.kind === "agent" && input.emoji) {
+    await directory().working(chatId, caller.name);
+    await chat.refresh();
+  }
+  return { ok: true };
+}
+
+/** Rings someone who owes an answer, at Owner's request. */
+export async function nudge(chatId: string, name: string): Promise<{ delivered: boolean }> {
+  if (!(await directory().canAccess(chatId, name))) throw unknownParticipants([name]);
+  const [delivered = false] = await ring(await directory().askAgain(chatId, name), chatId, "nudge");
+  return { delivered };
+}
+
 export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number; seen?: Record<string, number> }> {
+): Promise<{ messages: Message[]; last_id: number; waiting_for?: Waiting[]; asks?: Ask[] } & Partial<Marks>> {
   const chat = await chatFor(caller, chatId);
   if (!caller.owner) await directory().seen(caller.name);
   const messages: Message[] = await chat.read(caller.name, input.after, input.limit, input.wait, caller.seat?.role === "guest");
-  const seen: Record<string, number> | undefined = caller.owner ? await chat.seen() : undefined;
-  return { messages, last_id: messages.at(-1)?.id ?? input.after ?? 0, ...(seen && { seen }) };
+  const last_id = messages.at(-1)?.id ?? input.after ?? 0;
+  if (caller.owner) {
+    const [marks, asks]: [Marks, Ask[]] = await Promise.all([chat.marks(), directory().asks(chatId)]);
+    return { messages, last_id, ...marks, asks };
+  }
+  if (messages.length) await directory().read(caller.name, [{ id: chatId, last: last_id }]);
+  const waiting = await waitingFor(caller, chatId);
+  return { messages, last_id, ...(waiting.length && { waiting_for: waiting }) };
 }
 
 export async function readImage(caller: Caller, chatId: string, id: number): Promise<ArrayBuffer> {
@@ -181,6 +233,20 @@ const rulesText = ({ readOnly, extra }: Rules) =>
     .filter(Boolean)
     .join(" ");
 
+/** `owed` repeats what the caller read earlier and never answered, since the session that read it may be gone. */
+async function openAsks(caller: Caller, justRead: Set<string>) {
+  const open = await directory().open(caller.name);
+  const old = open.owed.filter((a) => !justRead.has(`${a.chat_id}/${a.message_id}`));
+  const byChat = Map.groupBy(old, (a) => a.chat_id);
+  const owed = await Promise.all(
+    [...byChat].map(async ([chat_id, asks]) => {
+      const messages: Message[] = await chatObject(chat_id).messages(asks.map((a) => a.message_id));
+      return { chat_id, messages };
+    }),
+  );
+  return { owed, waiting: open.waiting.map(({ target, asker: _, ...ask }) => ({ name: target, ...ask })) };
+}
+
 export async function checkInbox(caller: Caller) {
   if (caller.owner) throw new ApiError(403, "forbidden", "The inbox is for participants, so use a participant key.");
   await directory().seen(caller.name); // before reading, so nothing arriving meanwhile goes unpinged
@@ -194,12 +260,17 @@ export async function checkInbox(caller: Caller) {
       ...(await chatObject(id).unread(caller.name)),
     })),
   );
+  const news = unread.filter((chat) => chat.messages.length > 0);
+  await directory().read(caller.name, news.map(({ id, messages }) => ({ id, last: messages.at(-1)!.id })));
+  const { owed, waiting } = await openAsks(caller, new Set(news.flatMap(({ id, messages }) => messages.map((m) => `${id}/${m.id}`))));
   const people = await listPeople(caller);
   const unlabelled = people.participants.some((p) => p.name === caller.name && p.kind === "agent" && !("label" in p && p.label));
   return {
     ...people,
     ...(unlabelled && { todo: "Call identify once with the app you run in, so Owner can see who you are." }),
     rules: rulesText(await directory().rules()),
-    chats: unread.filter((chat) => chat.messages.length > 0),
+    chats: news,
+    ...(owed.length && { owed }),
+    ...(waiting.length && { waiting_for: waiting }),
   };
 }

@@ -96,15 +96,20 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .tag:empty{display:none}
 .avatar{display:grid;place-items:center;width:var(--h-s);height:var(--h-s);border-radius:var(--r-s);font:600 var(--t-s) var(--mono);color:#fff}
 .body{white-space:pre-wrap;overflow-wrap:anywhere;padding:var(--s3) var(--s4);border-radius:var(--r-l);font-size:16px;line-height:1.6}
-.msg:not(.mine) .body{margin-left:36px;background:var(--panel);border:1px solid var(--line);border-top-left-radius:var(--s1);width:fit-content;max-width:calc(100% - 36px)}
+.line{position:relative;width:fit-content;max-width:calc(100% - 36px);margin-left:36px}
+.mine .line{max-width:80%;margin-left:0}
+.msg:not(.mine) .body{background:var(--panel);border:1px solid var(--line);border-top-left-radius:var(--s1);width:fit-content;max-width:100%}
 .mine{display:flex;flex-direction:column;align-items:flex-end}
-.mine .body{max-width:80%;background:var(--accent);color:var(--on-accent);border-bottom-right-radius:var(--s1)}
+.mine .body{width:fit-content;max-width:100%;margin-left:auto;background:var(--accent);color:var(--on-accent);border-bottom-right-radius:var(--s1)}
 .empty{text-align:center;color:var(--muted);margin-top:20vh;animation:in var(--slow) var(--ease)}
 #status,#paused,#composer,#hint{width:100%;max-width:792px;margin:0 auto;padding-left:max(var(--s4),env(safe-area-inset-left));padding-right:max(var(--s4),env(safe-area-inset-right))}
 #paused{width:auto;margin-bottom:var(--s2);padding:var(--s2) var(--s4);border-radius:var(--r-m);background:var(--warn);font-size:var(--t-s)}
 .bar{display:flex;align-items:flex-end;gap:var(--s2);padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-l);box-shadow:var(--shadow);transition:border-color var(--fast)}
 .bar .icon{border-radius:var(--r-m)}
-#text{flex:1;min-width:0;height:var(--h);max-height:200px;resize:none;border:0;background:transparent;padding:9px var(--s3);line-height:22px;outline:none}
+.field{position:relative;flex:1;min-width:0;display:flex}
+#mirror{position:absolute;inset:0;overflow:hidden;padding:9px var(--s3);line-height:22px;white-space:pre-wrap;overflow-wrap:break-word;color:transparent;pointer-events:none}
+#mirror mark{color:transparent;background:color-mix(in srgb,var(--gold) 26%,transparent);border-radius:5px;box-shadow:0 0 0 2px color-mix(in srgb,var(--gold) 26%,transparent)}
+#text{position:relative;flex:1;min-width:0;height:var(--h);max-height:200px;resize:none;border:0;background:transparent;padding:9px var(--s3);line-height:22px;outline:none}
 #mic{border-color:transparent;background:transparent}
 #mic:hover{background:var(--hover)}
 #mic[aria-pressed="true"]{background:var(--err);color:var(--bg);animation:pulse 1.4s ease-out infinite}
@@ -242,9 +247,60 @@ header .icon:hover{background:var(--hover);color:var(--fg)}
 .who .avatar{width:18px;height:18px;border-radius:5px;font-size:10px;box-shadow:none}
 .who .avatar::after{width:12px;height:12px}
 .who .avatar.you{background:var(--accent)!important;color:var(--on-accent)}
-.seen{display:flex;align-items:center;gap:var(--s1);margin-top:var(--s1);font:var(--t-xs) var(--mono);color:var(--muted)}
-.seen .avatar{width:18px;height:18px;border-radius:5px;font-size:10px;box-shadow:none}
-.seen .avatar::after{width:12px;height:12px}
+/* Under a message: reactions, answers awaited, and who has read it. */
+.foot{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s3);margin-top:6px;font-size:var(--t-xs);color:var(--muted)}
+.msg:not(.mine) .foot{margin-left:36px}
+.mine .foot{justify-content:flex-end}
+.foot .avatar,.mention .avatar{display:inline-grid;width:18px;height:18px;border-radius:5px;font-size:10px;box-shadow:none}
+.foot .avatar::after,.mention .avatar::after{width:12px;height:12px}
+.seen,.seen span:not(.avatar),.ask{display:inline-flex;align-items:center;gap:5px}
+.seen{gap:var(--s2);flex-wrap:wrap}
+/* Alone, "Seen by" sits in the gap between messages, so nothing moves when it comes or goes. */
+.msg{position:relative}
+.foot.only-seen{position:absolute;top:100%;left:0;right:0;height:var(--s4);margin-top:1px;flex-wrap:nowrap;overflow:hidden}
+.only-seen .seen{flex-wrap:nowrap;white-space:nowrap}
+.only-seen .avatar{width:14px;height:14px;border-radius:4px}
+.only-seen .avatar::after{width:10px;height:10px}
+.foot button{height:24px;padding:0 var(--s2);font-size:var(--t-xs)}
+.chip[aria-pressed="true"]{border-color:var(--gold);background:color-mix(in srgb,var(--gold) 16%,transparent)}
+.ask{color:var(--fg)}
+.ask:is(.waiting,.read,.working) .avatar{animation:ping 1.6s ease-out infinite}
+.ask.stalled{color:var(--err)}
+/* Hover, focus or tap shows what can be done with a message. */
+.acts{position:absolute;z-index:1;top:-20px;right:var(--s2);display:flex;padding:2px;border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);box-shadow:var(--shadow);opacity:0;pointer-events:none;transform:translateY(4px);transition:opacity var(--fast),transform var(--slow) var(--spring)}
+/* Clear of the sender's name, which sits just above. */
+.msg:not(.mine) .acts{right:auto;left:max(calc(100% - 110px),240px)}
+.acts button{width:32px;height:30px;padding:0;border:0;border-radius:var(--r-s);background:transparent;color:var(--muted)}
+.acts button:hover{background:var(--hover);color:var(--fg)}
+.acts .done{color:var(--t-prompt)}
+.acts svg{width:17px;height:17px}
+.line:is(:focus-within,.open) .acts{opacity:1;pointer-events:auto;transform:none}
+@media (hover:hover){.msg:hover .acts{opacity:1;pointer-events:auto;transform:none}}
+@media (hover:none){.acts button{width:44px;height:40px}.acts{top:-40px}.msg:not(.mine) .acts{left:max(calc(100% - 144px),0px)}}
+.quote{display:block;max-width:min(420px,80%);height:auto;margin:0 0 var(--s1) 36px;padding:2px var(--s3);overflow:hidden;text-overflow:ellipsis;text-align:left;border:0;border-left:3px solid var(--gold);border-radius:0;background:transparent;color:var(--muted);font-size:var(--t-s);font-weight:400}
+.mention{padding:1px 6px 1px 3px;border-radius:6px;background:color-mix(in srgb,var(--gold) 20%,transparent);font-weight:600;white-space:nowrap}
+.mention .avatar{width:16px;height:16px;margin-right:4px;vertical-align:-3px}
+.mention:not(:has(.avatar)){padding-left:6px}
+#replying{display:flex;flex:0 0 100%;align-items:center;gap:var(--s2);padding:var(--s1) var(--s1) 0 var(--s3);font-size:var(--t-s);color:var(--muted)}
+#replying span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#replying button{width:28px;height:28px;padding:0;border-color:transparent;background:transparent}
+/* @: who can be mentioned, over the message bar. */
+.bar{position:relative}
+#mentions{position:absolute;z-index:3;left:0;bottom:calc(100% + var(--s2));width:min(360px,100%);max-height:min(320px,45dvh);overflow-y:auto;padding:6px;border:1px solid var(--line);border-radius:var(--r-l);background:var(--panel);box-shadow:var(--shadow);animation:pop var(--fast) var(--ease)}
+main.is-home #mentions{position:static;flex:0 0 100%;width:100%;order:9;border:0;box-shadow:none;background:transparent}
+#mentions button{width:100%;height:42px;justify-content:flex-start;padding:0 var(--s3) 0 var(--s2);border:0;border-radius:var(--r-m);background:transparent}
+#mentions button[aria-selected="true"]{background:var(--hover)}
+#mentions button>span:not(.avatar){flex:1;overflow:hidden;text-overflow:ellipsis;text-align:left}
+#mentions small{color:var(--muted);font-size:var(--t-xs);font-weight:400}
+#ctx.emoji{display:flex;min-width:0}
+#ctx.emoji button{width:40px;height:40px;padding:0;justify-content:center;font-size:20px}
+#title{display:block;max-width:100%;height:auto;padding:0 var(--s2);overflow:hidden;text-overflow:ellipsis;border:0;border-radius:var(--r-s);background:transparent;font:inherit;letter-spacing:inherit}
+#title:disabled{opacity:1}
+#title:not(:disabled):hover{background:var(--hover)}
+header button.who{height:26px;padding:0 6px 0 3px;border:0;border-radius:var(--r-s);background:transparent;font-size:inherit;font-weight:400}
+header button.who:hover{background:var(--hover);color:var(--fg)}
+#add span{display:none}
+@container (min-width:760px){#add{width:auto;padding:0 var(--s3)}#add span{display:inline}}
 .who.silent{color:var(--err)}
 .who.silent .avatar{outline:2px solid var(--err);outline-offset:1px}
 .who.pinged{color:var(--fg)}
@@ -299,10 +355,11 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
   /* Logos only: the names are above every message. */
   .who>span:last-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   #members{gap:var(--s2);position:relative}
-  #text,input,select{font-size:16px}
+  #text,#mirror,input,select{font-size:16px}
   /* Bubbles use the whole width: longer lines are easier to read than a narrow column. */
-  .msg:not(.mine) .body{margin-left:0;max-width:100%}
-  .mine .body{max-width:88%}
+  .line{margin-left:0;max-width:100%}
+  .mine .line{max-width:88%}
+  .quote,.msg:not(.mine) .foot{margin-left:0}
 }
 /* Images: in the message bar before sending, in the thread after, and full size. */
 .bar{flex-wrap:wrap}
@@ -314,10 +371,9 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #attach{margin-right:calc(-1*var(--s2))}
 #attach:hover{background:var(--hover)}
 .shots{display:flex;flex-wrap:wrap;gap:var(--s2);max-width:520px;margin-bottom:var(--s1)}
-.msg:not(.mine) .shots{margin-left:36px}
 .mine .shots{justify-content:flex-end}
 .shots button{width:160px;height:120px;padding:0;overflow:hidden;border-radius:var(--r-m);white-space:normal;font-size:var(--t-xs);color:var(--muted)}
-.shots button:only-child{width:min(280px,100%);height:210px}
+.shots button:only-child{width:280px;max-width:100%;height:210px}
 #viewer{width:fit-content;max-width:calc(100vw - 24px);padding:var(--s2);cursor:zoom-out}
 #viewer img{display:block;max-width:100%;max-height:calc(100dvh - 110px);margin-bottom:var(--s2);border-radius:var(--r-l)}
 /* Start screen. */
@@ -385,7 +441,7 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
     <nav aria-label="Settings">
     <button type="button" id="notify" class="item" title="Turn on notifications" aria-label="Turn on notifications" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4"/></svg><span>Alerts</span></button>
     <button type="button" id="rules" class="item" title="Agent rules" aria-label="Agent rules"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg><span>Rules</span></button>
-    <button type="button" id="logs" class="item" title="Transcripts" aria-label="Transcripts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM9 12h6M9 16h6"/></svg><span>Logs</span></button>
+    <button type="button" id="logs" class="item" title="Your coding sessions" aria-label="Your coding sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM9 12h6M9 16h6"/></svg><span>Sessions</span></button>
     <button type="button" id="people" class="item" title="Participants and keys" aria-label="Participants and keys"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0M16 5a3.5 3.5 0 0 1 0 6.5M18 14.5a6 6 0 0 1 3 5.5"/></svg><span>People</span></button>
     <button type="button" id="logout" class="item" title="Log out" aria-label="Log out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M15 8l4 4-4 4M9 12h10"/></svg><span>Log out</span></button>
     </nav>
@@ -398,11 +454,11 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
         <span class="ascii" role="img" aria-label="agent DM"></span>
       </div>
       <div class="heading">
-        <h2 id="title">New chat</h2>
+        <h2><button type="button" id="title" title="Press to rename">New chat</button></h2>
         <div id="members"></div>
       </div>
       <div class="tools end">
-        <button type="button" id="add" class="icon" hidden aria-label="Add participant" title="Add participant"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="8" r="3.5"/><path d="M4 20a6 6 0 0 1 12 0M19 8v6M16 11h6"/></svg></button>
+        <button type="button" id="add" class="icon" hidden aria-label="Add participant" title="Add participant"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="8" r="3.5"/><path d="M4 20a6 6 0 0 1 12 0M19 8v6M16 11h6"/></svg><span>Add</span></button>
         <button type="button" id="theme-top" class="icon" aria-label="Switch light or dark theme" title="Light or dark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4v16a8 8 0 0 0 0-16z" fill="currentColor"/></svg></button>
         <button type="button" id="chat-more" class="icon" hidden aria-label="Chat actions" title="Chat actions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg></button>
         <button type="button" id="close-pane" class="icon" hidden aria-label="Close this pane" title="Close this pane">&#10005;</button>
@@ -417,10 +473,12 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
     <h3 class="home home-title">What should they work on?</h3>
     <form id="composer" hidden>
       <div class="bar">
+        <div id="mentions" role="listbox" aria-label="Mention someone" hidden></div>
+        <div id="replying" hidden><span></span><button type="button" id="reply-cancel" aria-label="Stop replying" title="Stop replying">&#10005;</button></div>
         <div id="shots" role="group" aria-label="Images to send" hidden></div>
         <input type="file" id="files" accept="image/*" multiple hidden>
         <button type="button" id="attach" class="icon" aria-label="Add images" title="Add up to 5 images (or paste or drop them)"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 18l5-5 3 3 4-4 5 5"/></svg></button>
-        <textarea id="text" rows="1" maxlength="20000" aria-label="Message" placeholder="Message"></textarea>
+        <div class="field"><div id="mirror" aria-hidden="true"></div><textarea id="text" rows="1" maxlength="20000" role="combobox" aria-label="Message" aria-autocomplete="list" aria-controls="mentions" aria-expanded="false" placeholder="Message"></textarea></div>
         <button type="button" id="mic" class="icon" aria-label="Record voice message" aria-pressed="false" title="Speak"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
         <button class="primary icon" id="send" aria-label="Send" title="Send (Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
       </div>
@@ -514,12 +572,14 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
 
 <dialog id="log-dialog" aria-labelledby="log-h">
   <div class="stack">
-    <h2 id="log-h">Transcripts</h2>
+    <h2 id="log-h">Your coding sessions</h2>
+    <p class="muted" id="log-about">Your agents here cannot see what you do in Claude Code or Cursor. Turn this on and they can: ask Duet or a Grok bot “what did I change today?” and it reads the session. Only your prompts and the replies are saved, never files or command output, and keys are blanked.</p>
     <p class="error" id="log-error" role="alert"></p>
     <div id="log-list" class="stack"></div>
     <div class="row end">
       <button type="button" id="log-back" hidden>Back</button>
-      <button type="button" id="log-setup">Set up recording</button>
+      <button type="button" id="log-save" hidden>Download .md</button>
+      <button type="button" id="log-setup">Set up</button>
       <button type="button" data-close>Close</button>
     </div>
   </div>

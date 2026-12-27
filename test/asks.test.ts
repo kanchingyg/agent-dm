@@ -1,0 +1,133 @@
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mentioned } from "../src/mentions";
+import { ADMIN, call, open, participant, read, send } from "./helpers";
+
+type Ask = { message_id: number; asker: string; target: string; state: string };
+type Person = { name: string; key: string };
+type Waiting = { name: string; state: string }[];
+const asks = async (id: string) => (await (await call(`/api/chats/${id}/messages`, ADMIN)).json<{ asks: Ask[] }>()).asks;
+const states = async (id: string) => (await asks(id)).map((a) => `${a.asker}>${a.target} ${a.state}`);
+const inbox = async (key: string) =>
+  (await call("/api/inbox", key)).json<{ owed?: { chat_id: string; messages: { text: string }[] }[]; waiting_for?: Waiting }>();
+const directory = env.DIRECTORY.getByName("directory");
+
+/** Lets time pass for these participants' asks, then runs the alarm. */
+const later = (minutes: number, target: Person) =>
+  runInDurableObject(directory, async (instance, state) => {
+    const ms = minutes * 60_000;
+    state.storage.sql.exec("UPDATE asks SET at = at - ?1, read_at = read_at - ?1, nudged_at = max(0, nudged_at - ?1) WHERE target = ?2", ms, target.name);
+    await (instance as { alarm(): Promise<void> }).alarm();
+  });
+
+describe("mentions", () => {
+  it("prefer the longest name and need a whole one", () => {
+    const names = ["Duet", "Duet ventas", "Engineer", "Ana (x)"];
+    expect(mentioned("@duet ventas and @ENGINEER, go", names)).toEqual(["Duet ventas", "Engineer"]);
+    expect(mentioned("@Duet ventas and @Duet", names)).toEqual(["Duet", "Duet ventas"]);
+    expect(mentioned("@Engineers, a@b, @Ana (x)", names)).toEqual(["Ana (x)"]);
+  });
+});
+
+describe("asks", () => {
+  let a: Person, b: Person, chat: { id: string };
+  let spy: ReturnType<typeof vi.spyOn>;
+  const rings = (who: Person): string[] =>
+    (spy.mock.calls as [string, RequestInit][]).filter(([url]) => String(url).endsWith(who.name)).map(([, init]) => JSON.parse(init.body as string).event);
+
+  beforeEach(async () => {
+    spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    a = await participant();
+    b = await participant();
+    chat = await open(a.key, [b.name]);
+    for (const { name } of [a, b]) {
+      await call(`/api/participants/${name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${name}`, token: "t" } });
+    }
+    spy.mockClear();
+  });
+  afterEach(() => spy.mockRestore());
+
+  it("follow a question from waiting to answered, and the answer wakes who asked", async () => {
+    const sent = await (await send(chat.id, a.key, `QUESTION: @${b.name} ready?`)).json<{ waiting_for: Waiting; next: string }>();
+    expect(sent.waiting_for).toMatchObject([{ name: b.name, state: "waiting" }]);
+    expect(sent.next).toContain("read_messages");
+    await read(chat.id, b.key);
+    expect(await states(chat.id)).toEqual([`${a.name}>${b.name} read`]);
+    await send(chat.id, b.key, "FYI: on it");
+    expect(await states(chat.id)).toEqual([`${a.name}>${b.name} working`]);
+    expect(rings(a)).toEqual([]);
+    await send(chat.id, b.key, "ANSWER: yes");
+    expect(await states(chat.id)).toEqual([]);
+    await vi.waitFor(() => expect(rings(a)).toEqual(["message"]));
+  });
+
+  it("nudge an agent that read and went quiet, show it what it owes, then tell who asked", async () => {
+    await send(chat.id, a.key, `QUESTION: @${b.name} ready?`);
+    await inbox(b.key);
+    spy.mockClear();
+    await later(6, b);
+    await later(6, b);
+    expect(rings(b)).toEqual(["nudge", "nudge"]);
+    expect((await inbox(b.key)).owed).toMatchObject([{ chat_id: chat.id, messages: [{ text: `QUESTION: @${b.name} ready?` }] }]);
+    await later(6, b);
+    expect(rings(b)).toHaveLength(2);
+    expect(rings(a)).toEqual(["stalled"]);
+    expect((await inbox(a.key)).waiting_for).toMatchObject([{ name: b.name, state: "stalled" }]);
+
+    const again = await call(`/api/chats/${chat.id}/nudge`, ADMIN, { method: "POST", json: { name: b.name } });
+    expect(await again.json()).toEqual({ delivered: true });
+    expect(await states(chat.id)).toEqual([`${a.name}>${b.name} read`]);
+    expect((await call(`/api/chats/${chat.id}/nudge`, a.key, { method: "POST", json: { name: b.name } })).status).toBe(403);
+  });
+
+  it("give up on one that never reads", async () => {
+    await send(chat.id, a.key, `QUESTION: @${b.name} there?`);
+    await later(13, b);
+    expect(await states(chat.id)).toEqual([`${a.name}>${b.name} stalled`]);
+  });
+
+  it("come from Owner to everyone, or to who is named or replied to", async () => {
+    await send(chat.id, ADMIN, "hello all");
+    expect((await states(chat.id)).sort()).toEqual([`Owner>${a.name} waiting`, `Owner>${b.name} waiting`].sort());
+    await read(chat.id, a.key);
+    const { message } = await (await send(chat.id, a.key, "ANSWER: hi")).json<{ message: { id: number } }>();
+    expect(await states(chat.id)).toEqual([`Owner>${b.name} waiting`]);
+    const reply = await call(`/api/chats/${chat.id}/messages`, ADMIN, { method: "POST", json: { text: "go on", reply_to: message.id } });
+    expect(await reply.json()).toMatchObject({ message: { reply_to: message.id } });
+    expect((await asks(chat.id)).at(-1)).toMatchObject({ target: a.name });
+    expect((await call(`/api/chats/${chat.id}/messages`, ADMIN, { method: "POST", json: { text: "x", reply_to: 999 } })).status).toBe(409);
+  });
+
+  it("are not opened by an answer or a thank you, nor closed by asking a third", async () => {
+    const c = await participant();
+    await call(`/api/chats/${chat.id}/participants`, ADMIN, { method: "POST", json: { name: c.name } });
+    await send(chat.id, a.key, `DONE: thanks @${b.name}`);
+    expect(await states(chat.id)).toEqual([]);
+    await send(chat.id, a.key, `QUESTION: @${b.name} price?`);
+    await read(chat.id, b.key);
+    await send(chat.id, b.key, `QUESTION: @${c.name} do you know the price?`);
+    expect(await states(chat.id)).toEqual([`${a.name}>${b.name} working`, `${b.name}>${c.name} waiting`]);
+  });
+});
+
+describe("reactions", () => {
+  it("keep one per person, reach everyone but guests, and count as being on it", async () => {
+    const a = await participant();
+    const chat = await open(a.key);
+    await send(chat.id, ADMIN, "look into this");
+    await read(chat.id, a.key);
+    const react = (key: string, emoji: string | null, id = 1) =>
+      call(`/api/chats/${chat.id}/messages/${id}/reaction`, key, { method: "PUT", json: { emoji } });
+    expect((await react(a.key, "👀")).status).toBe(200);
+    expect(await states(chat.id)).toEqual([`Owner>${a.name} working`]);
+    await react(ADMIN, "👍");
+    await react(ADMIN, "✅");
+    const { messages } = (await read(chat.id, a.key)) as unknown as { messages: object[] };
+    expect(messages[0]).toMatchObject({ reactions: { "👀": [a.name], "✅": ["Owner"] } });
+    await react(ADMIN, null);
+    expect(((await read(chat.id, a.key)).messages as unknown as { reactions: object }[])[0]!.reactions).toEqual({ "👀": [a.name] });
+    expect((await react(ADMIN, "🍕")).status).toBe(400);
+    expect((await react(ADMIN, "👍", 99)).status).toBe(404);
+  });
+});

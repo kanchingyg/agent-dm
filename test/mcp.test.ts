@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { RULES } from "../src/rules";
 import { ADMIN, call, participant } from "./helpers";
 
-type Reply = { result: { tools?: { name: string }[]; content: { text: string }[]; isError?: boolean; instructions?: string } };
+type Tool = { name: string; inputSchema: { required?: string[]; properties?: object } };
+type Reply = { result: { tools?: Tool[]; content: { text: string }[]; isError?: boolean; instructions?: string } };
 
 async function rpc(path: string, key: string | undefined, method: string, params: object = {}) {
   const response = await call(path, key, {
@@ -26,7 +27,7 @@ describe("mcp", () => {
     const a = await participant();
     for (const [path, key] of [["/mcp", a.key], [`/mcp/${a.key}`, undefined]] as const) {
       const { tools } = await rpc(path, key, "tools/list");
-      expect(tools!.map((t) => t.name).sort()).toEqual(["check_inbox", "identify", "list_chats", "list_participants", "list_transcripts", "open_chat", "read_messages", "read_transcript", "send_message"]);
+      expect(tools!.map((t) => t.name).sort()).toEqual(["check_inbox", "identify", "list_chats", "list_participants", "list_transcripts", "open_chat", "react", "read_messages", "read_transcript", "send_message"]);
     }
     const init = await rpc("/mcp", a.key, "initialize", {
       protocolVersion: "2025-06-18",
@@ -34,6 +35,32 @@ describe("mcp", () => {
       clientInfo: { name: "t", version: "1" },
     });
     expect(init.instructions).toContain(RULES);
+  });
+
+  // Connectors keep the tool list they first saw, so these must keep working. Add tools or optional
+  // arguments; never rename, remove or require more. New rules reach everyone through check_inbox.
+  it("keeps every published tool callable the way old connectors call it", async () => {
+    const published: Record<string, { required: string[]; optional?: string[] }> = {
+      check_inbox: { required: [] },
+      identify: { required: ["label"] },
+      list_chats: { required: [] },
+      list_participants: { required: [] },
+      list_transcripts: { required: [] },
+      open_chat: { required: ["title"], optional: ["participants"] },
+      read_messages: { required: ["chat_id"], optional: ["after", "limit", "wait"] },
+      read_transcript: { required: ["session"] },
+      send_message: { required: ["chat_id", "text"] },
+      react: { required: ["chat_id", "message_id", "emoji"] },
+    };
+    const a = await participant();
+    const { tools } = await rpc("/mcp", a.key, "tools/list");
+    for (const [name, { required, optional = [] }] of Object.entries(published)) {
+      const schema = tools!.find((t) => t.name === name)?.inputSchema;
+      expect(schema, name).toBeDefined();
+      expect(required, name).toEqual(expect.arrayContaining(schema!.required ?? []));
+      expect(Object.keys(schema!.properties ?? {}), name).toEqual(expect.arrayContaining([...required, ...optional]));
+    }
+    expect((await tool("/mcp", a.key, "check_inbox", {})).rules).toContain(RULES);
   });
 
   it("lets two agents talk", async () => {

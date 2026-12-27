@@ -185,20 +185,46 @@ const deleteChats = (ids, what) => {
 function showMenu(c, x, y, fromHeader = false) {
   const item = (label, run, className = "") =>
     el("button", { type: "button", role: "menuitem", className, textContent: label, onclick: () => { $("ctx").hidden = true; run(); } });
-  $("ctx").replaceChildren(
+  popup(x, y, [
     ...(!fromHeader && matchMedia("(min-width:900px)").matches ? [item("Open to the side", () => openSide(c.id))] : []),
-    item("Rename", () => {
-      const title = prompt("New name", c.title)?.trim();
-      if (title) changeChats([c.id], { method: "PATCH", body: { title } });
-    }),
+    item("Rename", () => rename(c)),
+    item("Download as Markdown", () => downloadChat(c)),
     ...(fromHeader ? [] : [item("Select", () => togglePick(c.id))]),
     item(c.archived ? "Unarchive" : "Archive", () => changeChats([c.id], { method: "PATCH", body: { archived: !c.archived } })),
-    item("Delete", () => deleteChats([c.id], '"' + c.title + '"'), "danger"));
+    item("Delete", () => deleteChats([c.id], '"' + c.title + '"'), "danger"),
+  ]);
+}
+
+function rename(c) {
+  const title = prompt("New name", c.title)?.trim();
+  if (title) changeChats([c.id], { method: "PATCH", body: { title } });
+}
+
+function popup(x, y, children, className = "") {
   const menu = $("ctx");
+  menu.className = className;
+  menu.replaceChildren(...children);
   menu.hidden = false;
-  menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 8) + "px";
-  menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 8) + "px";
+  menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + "px";
   menu.firstElementChild.focus();
+}
+
+function download(name, text) {
+  const link = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/markdown" })), download: name.replace(/[^\p{L}\p{N} ._-]+/gu, " ").trim().slice(0, 60) + ".md" });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+async function downloadChat(c) {
+  try {
+    const all = [];
+    for (let after = 0, page; page = await api(chatUrl(c.id, "/messages?limit=200&after=" + after)), page.messages.length; after = page.last_id) all.push(...page.messages);
+    download(c.title, ["# " + c.title, "With " + (c.participants.join(", ") || "nobody else"),
+      ...all.map((m) => "## " + m.sender + " · " + new Date(m.created_at).toLocaleString() + "\n\n" + [m.text, m.images && "_" + m.images.length + " image(s), not included_"].filter(Boolean).join("\n\n"))].join("\n\n") + "\n");
+  } catch (err) {
+    $("status").textContent = describe(err);
+  }
 }
 
 /* ---------- side by side ---------- */
@@ -234,6 +260,22 @@ function setSide(open) {
 
 /* ---------- thread ---------- */
 
+// The thread stays at the newest message until the owner scrolls up by hand. Anything else that moves it is undone.
+let pinned = true;
+let lastTop = 0;
+let touchedAt = 0;
+for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) $("thread").addEventListener(type, () => { touchedAt = Date.now(); }, { passive: true });
+const stick = () => { if (pinned) $("thread").scrollTop = $("thread").scrollHeight; };
+const growth = new ResizeObserver(stick);
+growth.observe($("thread"));
+$("thread").addEventListener("scroll", () => {
+  const { scrollTop, scrollHeight, clientHeight } = $("thread");
+  if (scrollHeight - scrollTop - clientHeight < 80) pinned = true;
+  else if (scrollTop < lastTop && Date.now() - touchedAt < 1500) pinned = false;
+  else if (pinned) stick();
+  lastTop = scrollTop;
+}, { passive: true });
+
 // With no chat open, the composer starts a new one.
 const skipped = new Set(); // agents unticked on the start screen
 let withNames = "";
@@ -251,15 +293,19 @@ function renderHome() {
       el("span", { textContent: c.title }), el("time", { textContent: when(c.last_message_at || c.created_at) }))));
 }
 
+// Pinged, and has not read this chat's newest message. The poll knows it was read before the participant list does.
+const isPinged = (name) => !!people.get(name)?.pinged && !(marks.seen[name] >= Number($("thread").querySelector(".msg:last-of-type")?.dataset.id));
+
 function renderHeader() {
   const chat = current();
   $("title").textContent = chat ? chat.title : "New chat";
   $("members").replaceChildren(...(chat ? ["You", ...chat.participants] : []).map((name) => {
     const p = people.get(name);
-    const state = p?.silent ? " silent" : p?.pinged ? " pinged" : p?.wakes ? " wakes" : "";
-    return el("span", { className: "who" + state, title: p?.silent ? "Pinged three times and never read: check its webhook or routine" : p?.pinged ? "Pinged, has not read yet" : p?.wakes ? "Gets pinged" : "" },
-      name === "You" ? el("span", { className: "avatar you", ariaHidden: "true", textContent: "Y" }) : avatar(name), el("span", { textContent: name + (p?.silent ? " · no answer" : p?.pinged ? " · pinged" : "") }));
+    const state = p?.silent ? " silent" : isPinged(name) ? " pinged" : p?.wakes ? " wakes" : "";
+    return el(name === "You" ? "span" : "button", { type: "button", className: "who" + state, onclick: name === "You" ? null : () => mention(name), title: (name === "You" ? "" : "Press to mention. ") + (p?.silent ? "Pinged three times and never read: check its webhook or routine" : isPinged(name) ? "Pinged, has not read yet" : p?.wakes ? "Wakes on new messages" : "") },
+      name === "You" ? el("span", { className: "avatar you", ariaHidden: "true", textContent: "Y" }) : avatar(name), el("span", { textContent: name + (p?.silent ? " · no answer" : isPinged(name) ? " · pinged" : "") }));
   }));
+  $("title").disabled = !chat;
   $("add").hidden = !chat;
   $("chat-more").hidden = !chat || !!solo;
   const home = !currentId && !solo;
@@ -286,7 +332,11 @@ function closeChat() {
   poll = null;
   currentId = null;
   lastId = 0;
+  pinned = true;
   $("text").value = "";
+  resizeText();
+  setReply(null);
+  marks = { seen: {}, reactions: {}, asks: [] };
   setShots([]);
   for (const url of pictures.values()) URL.revokeObjectURL(url);
   pictures.clear();
@@ -354,6 +404,7 @@ function setPeople(list) {
     const tag = node.querySelector(".tag");
     if (!tag) continue; // the owner's own messages
     tag.textContent = tagText(node.dataset.sender, node.dataset.kind);
+    if (node.dataset.brand === brandOf(node.dataset.sender)) continue;
     node.dataset.brand = brandOf(node.dataset.sender);
     node.querySelector(".avatar").replaceWith(avatar(node.dataset.sender));
   }
@@ -405,14 +456,30 @@ function inline(parent, text) {
     // Display math is its own line already, so the line breaks around it would only add gaps.
     const block = (dollars ?? brackets) !== undefined;
     const before = text.slice(from, m.index);
-    parent.append(block ? before.replace(/\n$/, "") : before,
+    parent.append(...plain(block ? before.replace(/\n$/, "") : before),
       code ? el("code", { className: "tick", textContent: code }) :
       bold ? el("strong", { textContent: bold }) :
       math(all, dollars ?? brackets ?? parens, block));
     from = m.index + all.length;
     if (block && text[from] === "\n") from++;
   }
-  parent.append(text.slice(from));
+  parent.append(...plain(text.slice(from)));
+}
+
+// The same rule as the server's: the longest name wins, and only a whole one.
+function mentionPattern() {
+  const names = [...people.keys(), "Owner"].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp("@(" + names.join("|") + ")(?![\\p{L}\\p{N}_])", "giu");
+}
+const properName = (name) => [...people.keys(), "Owner"].find((n) => n.toLowerCase() === name.toLowerCase());
+
+function plain(text) {
+  if (!text.includes("@")) return [text];
+  return text.split(mentionPattern()).map((part, i) => {
+    if (i % 2 === 0) return part;
+    const name = properName(part);
+    return el("span", { className: "mention" }, ...(name === "Owner" ? ["@You"] : [avatar(name), name]));
+  });
 }
 
 // KaTeX loads only once a message has math.
@@ -448,7 +515,6 @@ function codeBlock(lang, code) {
 
 function addMessages(messages) {
   const thread = $("thread");
-  const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
   if (messages.length) thread.querySelector(".empty")?.remove();
   for (const m of messages) {
     if (thread.querySelector('[data-id="' + Number(m.id) + '"]')) continue;
@@ -458,8 +524,11 @@ function addMessages(messages) {
     else meta.append(avatar(m.sender), el("b", { textContent: m.sender }), el("span", { className: "tag", textContent: tagText(m.sender, m.sender_kind) }), time);
     const node = el("article", { className: m.sender === "Owner" ? "msg mine" : "msg" },
       meta,
-      ...(m.images ? [el("div", { className: "shots" }, ...m.images.map(picture))] : []),
-      ...(m.text ? [el("div", { className: "body" }, rich(m.text))] : []));
+      ...(m.reply_to ? [quote(m.reply_to)] : []),
+      el("div", { className: "line" },
+        ...(m.images ? [el("div", { className: "shots" }, ...m.images.map(picture))] : []),
+        ...(m.text ? [el("div", { className: "body" }, rich(m.text))] : []),
+        actions(m)));
     node.dataset.id = m.id;
     node.dataset.kind = m.sender_kind;
     node.dataset.sender = m.sender;
@@ -468,11 +537,18 @@ function addMessages(messages) {
     let before = null;
     for (let n = thread.lastElementChild; n && Number(n.dataset.id) > m.id; n = n.previousElementSibling) before = n;
     thread.insertBefore(node, before);
+    growth.observe(node);
   }
   const tail = [...thread.querySelectorAll(".msg")].slice(-20);
   $("paused").hidden = !(tail.length === 20 && tail.every((n) => n.dataset.kind !== "human"));
-  if (atBottom) thread.scrollTop = thread.scrollHeight;
+  stick();
   if (messages.length) drawTurns();
+}
+
+function showMessage(node) {
+  touchedAt = Date.now();
+  pinned = false;
+  node.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" });
 }
 
 // The outline at the right edge: one step per message of yours.
@@ -482,7 +558,7 @@ function drawTurns() {
   $("turns").replaceChildren(...mine.map((node) => {
     const text = node.querySelector(".body")?.textContent.trim().replace(/\s+/g, " ").slice(0, 80) || "Image";
     const step = el("button", { type: "button",
-      onclick: () => node.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" }) },
+      onclick: () => showMessage(node) },
       el("span", { textContent: text }), el("i", { ariaHidden: "true" }));
     step.ariaLabel = text;
     return step;
@@ -505,28 +581,209 @@ function markTurn() {
   if (!nav.matches(":hover")) nav.scrollTop = step.offsetTop - nav.clientHeight / 2;
 }
 
-// Each reader shows under the newest of your messages it has read.
-function showSeen(seen = {}) {
-  const thread = $("thread");
-  const mine = [...thread.querySelectorAll(".msg.mine")];
-  const under = new Map();
-  for (const [name, last] of Object.entries(seen)) {
-    const node = mine.findLast((n) => Number(n.dataset.id) <= last);
-    if (node) under.set(node, [...(under.get(node) || []), name]);
+// What changes after a message is sent: who has read, who reacted, and whose answer is awaited.
+let marks = { seen: {}, reactions: {}, asks: [] };
+
+const ago = (iso) => {
+  const minutes = Math.floor((Date.now() - new Date(iso)) / 60000);
+  return minutes < 1 ? "just now" : minutes < 60 ? minutes + " min ago" : Math.floor(minutes / 60) + " h ago";
+};
+
+function askText({ target, state, since }) {
+  if (state === "stalled") return target + " has not answered";
+  if (state === "working") return target + " is on it, since " + when(since);
+  if (state === "read") return target + " read it, no answer yet · " + ago(since);
+  return people.get(target)?.wakes ? "Waking " + target + "… · " + ago(since) : target + " must be told to check its inbox";
+}
+
+// Under each message: reactions, the answers still awaited, and who has read up to here and written nothing since.
+function renderMarks() {
+  const nodes = [...$("thread").querySelectorAll(".msg")];
+  const byId = new Map(nodes.map((n) => [Number(n.dataset.id), n]));
+  const foot = new Map();
+  const at = (node) => foot.get(node) || foot.set(node, { reactions: [], asks: [], seen: [] }).get(node);
+  for (const [id, reactions] of Object.entries(marks.reactions)) if (byId.has(Number(id))) at(byId.get(Number(id))).reactions = Object.entries(reactions);
+  const newest = new Map(marks.asks.map((a) => [a.target, a])); // an answer closes them all, so one line each is enough
+  for (const a of newest.values()) {
+    const read = a.state === "waiting" && marks.seen[a.target] >= a.message_id;
+    if (byId.has(a.message_id)) at(byId.get(a.message_id)).asks.push(read ? { ...a, state: "read" } : a);
   }
-  for (const node of mine) {
-    const names = (under.get(node) || []).sort();
-    const key = names.map((n) => n + " " + brandOf(n)).join();
-    const row = node.querySelector(".seen");
-    if ((row?.dataset.key || "") === key) continue;
-    row?.remove();
-    if (!key) continue;
-    const next = el("div", { className: "seen", title: "Seen by " + names.join(", ") }, el("span", { textContent: "Seen by" }),
-      ...names.map((name) => { const a = avatar(name); a.ariaHidden = null; a.role = "img"; a.ariaLabel = name; return a; }));
-    next.dataset.key = key;
-    node.append(next);
+  for (const [name, last] of Object.entries(marks.seen)) {
+    const node = nodes.findLast((n) => Number(n.dataset.id) <= last);
+    if (node && node.dataset.sender !== name && newest.get(name)?.message_id !== Number(node.dataset.id)) at(node).seen.push(name);
   }
-  if (pinned) thread.scrollTop = thread.scrollHeight;
+  for (const node of nodes) {
+    const { reactions, asks, seen } = foot.get(node) || { reactions: [], asks: [], seen: [] };
+    const key = JSON.stringify([reactions, asks.map((a) => [a.target, a.state, askText(a)]), seen.sort(), [...seen, ...asks.map((a) => a.target)].map(brandOf)]);
+    if ((node.dataset.foot || "[[],[],[],[]]") === key) continue;
+    node.dataset.foot = key;
+    node.querySelector(".foot")?.remove();
+    if (!reactions.length && !asks.length && !seen.length) continue;
+    node.append(el("div", { className: "foot" + (reactions.length || asks.length ? "" : " only-seen") },
+      ...reactions.map(([emoji, who]) => {
+        const mine = who.includes("Owner");
+        const chip = el("button", { type: "button", className: "chip", textContent: emoji + (who.length > 1 ? " " + who.length : ""), title: who.map((w) => (w === "Owner" ? "You" : w)).join(", "),
+          onclick: () => setReaction(Number(node.dataset.id), mine ? null : emoji) });
+        chip.setAttribute("aria-pressed", String(mine));
+        return chip;
+      }),
+      ...asks.map((a) => el("span", { className: "ask " + a.state }, avatar(a.target), el("span", { textContent: askText(a) }),
+        ...(a.state === "stalled" ? [el("button", { type: "button", textContent: "Ask again", onclick: (e) => askAgain(a.target, e.currentTarget) })] : []))),
+      ...(seen.length ? [el("span", { className: "seen" }, "Seen by", ...seen.map((name) => el("span", {}, avatar(name), name)))] : [])));
+  }
+  // Only when it changed: redrawing would take the focus from a name.
+  const pinged = (current()?.participants || []).some((name) => people.get(name)?.pinged && !isPinged(name));
+  if (pinged && $("members").querySelector(".pinged")) renderHeader();
+  stick();
+}
+
+async function setReaction(id, emoji) {
+  const chat = currentId;
+  try {
+    await api(chatUrl(chat, "/messages/" + id + "/reaction"), { method: "PUT", body: { emoji } });
+    if (currentId !== chat) return;
+    const others = Object.entries(marks.reactions[id] || {}).map(([e, who]) => [e, who.filter((w) => w !== "Owner")]);
+    const next = new Map(others.filter(([, who]) => who.length));
+    if (emoji) next.set(emoji, [...(next.get(emoji) || []), "Owner"]);
+    marks.reactions[id] = Object.fromEntries(next);
+    renderMarks();
+  } catch (err) {
+    $("status").textContent = describe(err);
+  }
+}
+
+async function askAgain(name, button) {
+  const chat = currentId;
+  button.disabled = true;
+  try {
+    const { delivered } = await api(chatUrl(chat, "/nudge"), { method: "POST", body: { name } });
+    if (currentId !== chat) return;
+    $("status").textContent = delivered ? "" : name + " could not be woken. Check its pings under People.";
+    startPoll();
+  } catch (err) {
+    $("status").textContent = describe(err);
+    button.disabled = false;
+  }
+}
+
+/* ---------- message actions ---------- */
+
+const REACTIONS = ["👍", "👀", "✅", "❤️", "😂", "👎"]; // the server takes only these
+
+function icon(path) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const line = document.createElementNS(svg.namespaceURI, "path");
+  line.setAttribute("d", path);
+  svg.append(line);
+  return svg;
+}
+
+function actions(m) {
+  const button = (label, path, onclick) => el("button", { type: "button", title: label, ariaLabel: label, onclick }, icon(path));
+  return el("div", { className: "acts" },
+    button("React", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 10h.01M15.5 10h.01M8 14.5a5 5 0 0 0 8 0", (e) => {
+      const box = e.currentTarget.getBoundingClientRect();
+      popup(box.left, box.top - 52, REACTIONS.map((emoji) => el("button", { type: "button", role: "menuitem", textContent: emoji, onclick: () => { $("ctx").hidden = true; setReaction(m.id, emoji); } })), "emoji");
+    }),
+    button("Reply", "M9 7 4 12l5 5M4 12h9a7 7 0 0 1 7 7", () => { setReply(m); $("text").focus(); }),
+    ...(m.text ? [button("Copy", "M9 9h11v11H9zM5 15H4V4h11v1", async (e) => {
+      const target = e.currentTarget;
+      try { await navigator.clipboard.writeText(m.text); target.title = "Copied"; target.classList.add("done"); setTimeout(() => { target.title = "Copy"; target.classList.remove("done"); }, 1200); }
+      catch { $("status").textContent = "Could not copy. Select the text instead."; }
+    })] : []));
+}
+
+// Without a mouse there is no hover: a tap on the message shows its actions.
+$("thread").addEventListener("click", (e) => {
+  if (!matchMedia("(hover: none)").matches || e.target.closest("button, a")) return;
+  const line = e.target.closest(".line");
+  for (const open of $("thread").querySelectorAll(".line.open")) if (open !== line) open.classList.remove("open");
+  line?.classList.toggle("open");
+});
+
+const snippet = (text) => text.trim().replace(/\s+/g, " ").slice(0, 120) || "Image";
+let replyTo = null; // the message being answered
+
+function setReply(m) {
+  replyTo = m;
+  $("replying").hidden = !m;
+  if (m) $("replying").firstElementChild.textContent = "Replying to " + (m.sender === "Owner" ? "yourself" : m.sender) + ": " + snippet(m.text);
+}
+$("reply-cancel").addEventListener("click", () => { setReply(null); $("text").focus(); });
+
+function quote(id) {
+  const node = $("thread").querySelector('[data-id="' + Number(id) + '"]');
+  const who = node?.dataset.sender;
+  return el("button", { type: "button", className: "quote", disabled: !node, onclick: () => showMessage(node),
+    textContent: node ? (who === "Owner" ? "You" : who) + ": " + snippet(node.querySelector(".body")?.textContent || "") : "An earlier message" });
+}
+
+/* ---------- mentions ---------- */
+
+let choices = [];
+let chosen = 0;
+
+// The @ being typed, up to the caret.
+function typedMention() {
+  const box = $("text");
+  if (box.selectionStart !== box.selectionEnd) return null;
+  const found = /(?:^|[\s(])@([^\n@]{0,40})$/u.exec(box.value.slice(0, box.selectionStart));
+  return found && { query: found[1].toLowerCase(), from: box.selectionStart - found[1].length - 1 };
+}
+
+function showChoices() {
+  const typed = typedMention();
+  const members = new Set(current()?.participants || []);
+  choices = !typed ? [] : [...people.values()]
+    .filter((p) => (members.has(p.name) || (!p.seat && !solo)) && p.name.toLowerCase().includes(typed.query))
+    .sort((a, b) => members.has(b.name) - members.has(a.name) || b.name.toLowerCase().startsWith(typed.query) - a.name.toLowerCase().startsWith(typed.query));
+  chosen = 0;
+  $("mentions").hidden = !choices.length;
+  $("text").setAttribute("aria-expanded", String(choices.length > 0));
+  $("mentions").replaceChildren(...choices.map((p, i) => el("button", { type: "button", role: "option", id: "mention-" + i, tabIndex: -1,
+    onpointerdown: (e) => e.preventDefault(), // keeps the caret in the box
+    onpointermove: () => choose(i), onclick: () => mention(p.name) },
+    avatar(p.name), el("span", { textContent: p.name }),
+    el("small", { textContent: currentId && !members.has(p.name) ? "Adds to this chat" : p.kind === "human" ? "Person" : labelOf(p.name) || (p.wakes ? "Wakes" : "No pings") }))));
+  choose(0);
+}
+
+function choose(i) {
+  chosen = i;
+  [...$("mentions").children].forEach((node, n) => node.setAttribute("aria-selected", String(n === i)));
+  if (!choices.length) return $("text").removeAttribute("aria-activedescendant");
+  $("text").setAttribute("aria-activedescendant", "mention-" + i);
+  $("mentions").children[i].scrollIntoView({ block: "nearest" });
+}
+
+// Puts the name at the @ being typed, or at the caret.
+async function mention(name) {
+  const box = $("text");
+  const from = typedMention()?.from ?? box.selectionStart;
+  const before = box.value.slice(0, from);
+  box.setRangeText((before && !/\s$/.test(before) ? " " : "") + "@" + name + " ", from, box.selectionEnd, "end");
+  box.focus();
+  resizeText();
+  showChoices();
+  if (!currentId) {
+    skipped.delete(name);
+    for (const tick of $("with").querySelectorAll("input")) if (tick.value === name) tick.checked = true;
+  } else if (!current()?.participants.includes(name)) {
+    await addToChat(currentId, name).catch((err) => { $("status").textContent = describe(err); });
+  }
+}
+
+function pickWithKeys(e) {
+  if ($("mentions").hidden || e.isComposing) return false;
+  if (e.key === "ArrowDown") choose((chosen + 1) % choices.length);
+  else if (e.key === "ArrowUp") choose((chosen + choices.length - 1) % choices.length);
+  else if (e.key === "Enter" || e.key === "Tab") mention(choices[chosen].name);
+  else if (e.key === "Escape") $("mentions").hidden = true;
+  else return false;
+  e.preventDefault();
+  return true;
 }
 
 async function startPoll() {
@@ -541,7 +798,8 @@ async function startPoll() {
       if (ac.signal.aborted) return;
       lastId = data.last_id;
       addMessages(data.messages);
-      showSeen(data.seen);
+      marks = { seen: data.seen, reactions: data.reactions, asks: data.asks };
+      renderMarks();
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
       const empty = $("thread").querySelector(".empty");
       if (empty) empty.textContent = "No messages yet. Write one, then ask each agent to check its inbox.";
@@ -560,6 +818,8 @@ function resizeText() {
   const t = $("text");
   t.style.height = "auto";
   if (t.scrollHeight) t.style.height = t.scrollHeight + 2 + "px";
+  // A copy of the text sits behind the box, so names in it can be marked.
+  $("mirror").replaceChildren(...t.value.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)), "\n");
 }
 
 async function send(event) {
@@ -567,6 +827,7 @@ async function send(event) {
   let id = currentId;
   const text = $("text").value;
   const sending = [...shots];
+  const answering = replyTo;
   if ((!text.trim() && !sending.length) || $("send").disabled) return;
   setSending(true);
   $("status").textContent = "";
@@ -578,22 +839,27 @@ async function send(event) {
       const title = text.trim().split("\n")[0].slice(0, 60) || "Image";
       const { chat } = await api("/api/chats", { method: "POST", body: { title, participants } });
       chats = [chat, ...chats];
+      const attached = shots; // may hold more by now
       openChat(chat.id);
       id = chat.id;
       $("text").value = text; // still there if the send fails
-      setShots(sending);
+      setShots(attached);
+      resizeText();
       setSending(true);
     }
-    const { message } = await api(chatUrl(id, "/messages"), { method: "POST", body: blobs.length ? messageForm(text, blobs) : { text } });
+    const { message } = await api(chatUrl(id, "/messages"), { method: "POST", body: blobs.length ? messageForm(text, blobs, answering?.id) : { text, reply_to: answering?.id } });
     drafts.delete(id);
-    shotDrafts.delete(id);
+    const unsent = (list) => (list || []).filter((s) => !sending.includes(s)); // pasted while this was on its way
+    shotDrafts.set(id, unsent(shotDrafts.get(id)));
     if (currentId === id) {
       message.images?.forEach((image, i) => { if (!pictures.has(image)) pictures.set(image, sending[i].url); }); // shown without downloading
-      setShots([]);
+      setShots(unsent(shots));
+      setReply(null);
       $("text").value = "";
       resizeText();
+      pinned = true;
       addMessages([message]);
-      $("thread").scrollTop = $("thread").scrollHeight;
+      stick(); // the poll may have added it already
     }
     refreshChats();
   } catch (err) {
@@ -653,7 +919,7 @@ function setShots(next) {
 
 // Compressed as soon as it is added, so sending has nothing left to do but upload.
 function addShots(files) {
-  if ($("send").disabled || $("composer").hidden) return;
+  if ($("composer").hidden) return;
   const images = [...files].filter((f) => f.type.startsWith("image/"));
   const room = SHOTS_MAX - shots.length;
   $("status").textContent = images.length > room ? "Up to " + SHOTS_MAX + " images per message." : images.length ? "" : "Only images can be added.";
@@ -674,9 +940,10 @@ function addShots(files) {
   $("text").focus();
 }
 
-function messageForm(text, blobs) {
+function messageForm(text, blobs, reply) {
   const form = new FormData();
   form.append("text", text);
+  if (reply) form.append("reply_to", reply);
   for (const blob of blobs) form.append("images", blob, "image.jpg");
   return form;
 }
@@ -1132,8 +1399,9 @@ function createInvite(event) {
 
 async function showLogs() {
   $("log-error").textContent = "";
-  $("log-h").textContent = "Transcripts";
-  $("log-back").hidden = true;
+  $("log-h").textContent = "Your coding sessions";
+  $("log-about").hidden = false;
+  $("log-back").hidden = $("log-save").hidden = true;
   $("log-list").replaceChildren("Loading…");
   if (!$("log-dialog").open) $("log-dialog").showModal();
   try {
@@ -1142,7 +1410,7 @@ async function showLogs() {
       el("button", { type: "button", onclick: () => showLog(t) },
         el("span", { textContent: t.started }),
         el("span", { className: "muted", textContent: [t.tool, t.place, when(new Date(t.at).toISOString())].filter(Boolean).join(" · ") })))
-      : [el("p", { className: "muted", textContent: "Nothing recorded yet. Set up recording once, then your sessions show up here." })]));
+      : [el("p", { className: "muted", textContent: "No sessions yet. Press Set up, run one command, and the next one you start shows up here." })]));
   } catch (err) {
     $("log-list").replaceChildren();
     $("log-error").textContent = describe(err);
@@ -1153,7 +1421,10 @@ async function showLog(t) {
   try {
     const { entries } = await api("/api/transcripts/" + encodeURIComponent(t.session));
     $("log-h").textContent = [t.tool, t.place].filter(Boolean).join(" · ");
-    $("log-back").hidden = false;
+    $("log-about").hidden = true;
+    $("log-back").hidden = $("log-save").hidden = false;
+    $("log-save").onclick = () => download([t.tool, t.place, new Date(t.at).toISOString().slice(0, 10)].filter(Boolean).join(" "),
+      ["# " + t.tool + (t.place ? " in " + t.place : ""), ...entries.map((e) => "## " + (e.role === "you" ? "You" : "Agent") + " · " + new Date(e.at).toLocaleString() + "\n\n" + e.text)].join("\n\n") + "\n");
     $("log-list").replaceChildren(...entries.map((e) =>
       el("div", { className: "entry " + e.role },
         el("div", { className: "muted", textContent: (e.role === "you" ? "You" : "Agent") + " · " + when(new Date(e.at).toISOString()) }),
@@ -1164,6 +1435,24 @@ async function showLog(t) {
   }
 }
 
+// Adds our hooks to a settings file, keeping everything else in it. Running it again replaces only ours.
+const installHooks = (path, settings, url) => `python3 - <<'AGENTDM'
+import json, os, shutil
+path = os.path.expanduser("${path}")
+new = json.loads(r'''${JSON.stringify(settings)}''')
+old = {}
+if os.path.exists(path):
+    with open(path) as f: old = json.load(f)
+    shutil.copy(path, path + ".before-agent-dm")
+hooks = old.setdefault("hooks", {})
+for event, ours in new.pop("hooks").items():
+    hooks[event] = [h for h in hooks.get(event, []) if "${url}" not in json.dumps(h)] + ours
+for name, value in new.items(): old.setdefault(name, value)
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(path, "w") as f: json.dump(old, f, indent=2, ensure_ascii=False)
+print("Recording is on. Start a new session.")
+AGENTDM`;
+
 function setUpRecording() {
   if (!confirm("Make a new recording key? An earlier one stops working.")) return;
   guard($("log-setup"), "log-error", async () => {
@@ -1171,11 +1460,11 @@ function setUpRecording() {
     const url = location.origin + "/api/transcript";
     const http = { hooks: [{ type: "http", url, headers: { Authorization: "Bearer " + key } }] };
     const curl = (bearer) => "curl -s -m 5 -o /dev/null -X POST " + url + ' -H "Authorization: Bearer ' + bearer + '" -H "Content-Type: application/json" --data-binary @- || true; echo \'{"continue":true}\'';
-    const cursor = (bearer) => JSON.stringify({ version: 1, hooks: { beforeSubmitPrompt: [{ command: curl(bearer) }], afterAgentResponse: [{ command: curl(bearer) }] } });
+    const cursor = (bearer) => ({ version: 1, hooks: { beforeSubmitPrompt: [{ command: curl(bearer) }], afterAgentResponse: [{ command: curl(bearer) }] } });
     showRows("Record your sessions", [
-      { label: "Claude Code: merge into ~/.claude/settings.json (all projects) or a project's .claude/settings.local.json", value: JSON.stringify({ hooks: { UserPromptSubmit: [http], Stop: [http] } }), button: "Copy" },
-      { label: "Cursor on your Mac: ~/.cursor/hooks.json", value: cursor(key), button: "Copy" },
-      { label: "Cursor cloud: commit as .cursor/hooks.json (holds no key)", value: cursor("$AGENT_DM_RECORDER_KEY"), button: "Copy" },
+      { label: "Claude Code: run this in Terminal once", value: installHooks("~/.claude/settings.json", { hooks: { UserPromptSubmit: [http], Stop: [http] } }, url), button: "Copy command" },
+      { label: "Cursor on your Mac: run this in Terminal once", value: installHooks("~/.cursor/hooks.json", cursor(key), url), button: "Copy command" },
+      { label: "Cursor cloud: commit as .cursor/hooks.json (holds no key)", value: JSON.stringify(cursor("$AGENT_DM_RECORDER_KEY")), button: "Copy" },
       { label: "Cursor cloud: add as the secret AGENT_DM_RECORDER_KEY", value: key, button: "Copy key" },
     ]);
   });
@@ -1188,6 +1477,7 @@ const sizes = new ResizeObserver(() => {
   const main = document.querySelector("main");
   main.style.setProperty("--head", main.querySelector("header").offsetHeight + "px");
   main.style.setProperty("--dock", $("dock").offsetHeight + "px");
+  stick();
 });
 sizes.observe(document.querySelector("header"));
 sizes.observe($("dock"));
@@ -1259,17 +1549,17 @@ $("hook-copy").addEventListener("click", async (e) => {
     button.textContent = "Select the text and copy";
   }
 });
-// Stay at the newest message when the keyboard or the composer changes the thread's size.
-let pinned = true;
-$("thread").addEventListener("scroll", () => { pinned = $("thread").scrollHeight - $("thread").scrollTop - $("thread").clientHeight < 80; }, { passive: true });
-const stick = () => { if (pinned) $("thread").scrollTop = $("thread").scrollHeight; };
 $("thread").addEventListener("scroll", markTurn, { passive: true });
-new ResizeObserver(stick).observe($("thread"));
 $("add").addEventListener("click", () => showPeople(currentId));
 $("person-form").addEventListener("submit", createPerson);
 $("composer").addEventListener("submit", send);
-$("text").addEventListener("input", resizeText);
+$("text").addEventListener("input", () => { resizeText(); showChoices(); });
+$("text").addEventListener("click", showChoices);
+$("text").addEventListener("blur", () => { $("mentions").hidden = true; });
+$("text").addEventListener("scroll", () => { $("mirror").scrollTop = $("text").scrollTop; }, { passive: true });
+$("title").addEventListener("click", () => rename(current()));
 $("text").addEventListener("keydown", (e) => {
+  if (pickWithKeys(e)) return;
   // keyCode 229: Safari reports the Enter that ends IME composition this way.
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
@@ -1311,14 +1601,14 @@ setInterval(() => {
 // The DM wordmark, from fxapy's: wave, scan band and the odd glitch; livelier under the pointer.
 const DM = ["####  #     #", "#   # ##   ##", "#   # # # # #", "#   # #  #  #", "#   # #     #", "####  #     #"].join("");
 const RAMP = "·░▒▓█";
-const marks = [...document.querySelectorAll(".ascii")].map((root) => {
+const logos = [...document.querySelectorAll(".ascii")].map((root) => {
   root.append(...[...DM].map((c) => el("i", { ariaHidden: "true", textContent: c === "#" ? "█" : " " })));
   return { root, cells: [...root.children].map((node, i) => ({ node, col: i % 13, row: Math.floor(i / 13) })).filter(({ node }) => node.textContent !== " ") };
 });
 setInterval(() => {
   if (document.hidden || still.matches) return;
   const t = performance.now();
-  for (const { root, cells } of marks) {
+  for (const { root, cells } of logos) {
     if (!root.offsetParent) continue;
     const live = root.matches(":hover");
     const speed = live ? 1.85 : 1;
