@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "types": ["@cloudflare/vitest-plugin/types"]
   },
-  "include": ["worker-configuration.d.ts", "src", "test", "test/voice-core-mjs.d.ts", "vitest.config.ts"]
+  "include": ["worker-configuration.d.ts", "src", "test", "vitest.config.ts"]
 }

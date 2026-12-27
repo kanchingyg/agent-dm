@@ -1,6 +1,6 @@
 // Cache the shell and logos so an installed phone picks up a deploy, then always revalidate.
 const CACHE = "agent-dm-avatars-7";
-const SHELL = ["/", "/app.js", "/voice-core.mjs", "/theme.js", "/logos/grok.svg", "/logos/engineer.png", "/logos/duet.svg", "/logos/duet-line.svg", "/logos/claude.svg", "/logos/cursor.svg", "/icon-192.png"];
+const SHELL = ["/", "/app.js", "/theme.js", "/logos/grok.svg", "/logos/engineer.png", "/logos/duet.svg", "/logos/duet-line.svg", "/logos/claude.svg", "/logos/cursor.svg", "/icon-192.png"];
 const NOTICE = { done: "An agent finished.", question: "An agent asked a question.", reply: "An agent replied." };
 
 self.addEventListener("install", (event) => {
