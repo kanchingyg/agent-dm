@@ -184,7 +184,10 @@ export async function sendMessage(
       replied,
     });
     await chat.refresh();
-    if (!caller.owner) waitUntil(notifyOwner(noticeKind(message.text), chatId));
+    if (!caller.owner) {
+      // Decided here, not in the service worker: Safari expects every push to show a notification.
+      waitUntil(chat.ownerSaw(message.id).then((saw) => (saw ? undefined : notifyOwner(noticeKind(message.text), chatId))));
+    }
     const waiting = caller.kind === "agent" ? await waitingFor(caller, chatId) : [];
     if (waiting.length) return { message, waiting_for: waiting, next: WAIT };
   } catch (error) {

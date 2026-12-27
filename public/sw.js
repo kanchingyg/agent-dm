@@ -19,34 +19,14 @@ self.addEventListener("fetch", (event) => {
   }).catch(() => caches.match(event.request)));
 });
 
-function viewing(client, chatId) {
-  return new Promise((resolve) => {
-    if (client.visibilityState !== "visible") return resolve(false);
-    const channel = new MessageChannel();
-    const timer = setTimeout(() => resolve(false), 400);
-    channel.port1.onmessage = (event) => {
-      clearTimeout(timer);
-      resolve(Array.isArray(event.data?.chats) && event.data.chats.includes(chatId));
-    };
-    client.postMessage({ type: "agentdm-viewing" }, [channel.port2]);
-  });
-}
-
 self.addEventListener("push", (event) => {
   let kind = "reply";
-  let chatId = "";
   try {
     const data = event.data?.json();
     if (data?.kind === "done" || data?.kind === "question") kind = data.kind;
-    if (typeof data?.chat_id === "string") chatId = data.chat_id;
   } catch { /* a payload-less push keeps the default notice */ }
-  event.waitUntil((async () => {
-    if (chatId) {
-      const open = await clients.matchAll({ type: "window", includeUncontrolled: true });
-      if ((await Promise.all(open.map((client) => viewing(client, chatId)))).some(Boolean)) return;
-    }
-    await self.registration.showNotification("agent DM", { body: NOTICE[kind], icon: "/icon-192.png", tag: kind, renotify: true });
-  })());
+  // Always shown, at once: Safari ends the subscription when a push shows nothing. The server skips the push while Owner is watching.
+  event.waitUntil(self.registration.showNotification("agent DM", { body: NOTICE[kind], icon: "/icon-192.png", tag: kind, renotify: true }));
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
