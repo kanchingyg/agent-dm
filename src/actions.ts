@@ -6,7 +6,8 @@ import { type Alike, embed, type Fact, type factInput, FACTS_FIRST, type listFac
 import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
 import { dropChatSession, readSession, sessionProblem, writeSession } from "./session";
 import { type Notice, push } from "./push";
-import { FILES_MAX, noteProblem, type Note } from "./files";
+import { FILES_MAX, noteProblem, planOnlyProblem, type Note } from "./files";
+import { bareNames } from "./mentions";
 import { RULES } from "./rules";
 
 export type Caller = { name: string; kind: Kind; owner: boolean; seat?: Seat | null };
@@ -175,6 +176,20 @@ export async function sendMessage(
   if (input.approval && (guest || caller.kind !== "agent")) throw new ApiError(403, "forbidden", "Only Owner's own agents can ask for an approval, so send this as a plain message.");
   const problem = noteProblem(files);
   if (problem) throw new ApiError(problem.status, problem.code, problem.message);
+  const planOnly = planOnlyProblem(input.text, files, caller.kind === "agent");
+  if (planOnly) throw new ApiError(planOnly.status, planOnly.code, planOnly.message);
+  if (caller.kind === "agent" && /^\s*(QUESTION|FYI|ANSWER)\s*:/i.test(input.text)) {
+    const others = (await directory().agentMembers(chatId)).filter((name) => name !== caller.name);
+    const missing = bareNames(input.text, others);
+    if (missing.length) {
+      const names = missing.map((name) => `@${name}`).join(" and ");
+      throw new ApiError(
+        409,
+        "missing_mention",
+        `Not sent: ${missing.join(" and ")} will not wake without ${names} in the message. Add the @names and send again.`,
+      );
+    }
+  }
   if (caller.kind === "agent" && input.text.length > max) {
     throw new ApiError(400, "invalid_request", `Shorten the message to ${max} characters or fewer and send it again.`);
   }

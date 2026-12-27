@@ -554,7 +554,8 @@ describe("safeguards", () => {
     spy.mockClear();
     await send(chat.id, ADMIN, `@${b.name} stop`);
     await runInDurableObject(env.DIRECTORY.getByName("directory"), (instance) => (instance as { alarm(): Promise<void> }).alarm());
-    expect(spy).toHaveBeenCalledTimes(1);
+    // The real alarm may have taken the package first, so its ring can still be on the way.
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
     const ping = JSON.parse(spy.mock.calls[0]![1]!.body as string);
     expect(ping.messages.map((line: { text: string }) => line.text)).toEqual([`@${b.name} stop`]);
     spy.mockRestore();
