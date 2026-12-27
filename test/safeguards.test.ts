@@ -670,6 +670,36 @@ describe("safeguards", () => {
     await call("/api/push", ADMIN, { method: "DELETE", json: { endpoint } });
   });
 
+  it("drops an invalid push subscription, still notifies a valid one, and keeps it after a transient failure", async () => {
+    const valid = "https://push.example/still-good";
+    const broken = "not a url";
+    const directory = env.DIRECTORY.getByName("directory");
+    const endpoints = () => runInDurableObject(directory, (instance) => instance.subscriptions().map((row) => row.endpoint));
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 201 }));
+    expect((await call("/api/push", ADMIN, { method: "PUT", json: { endpoint: valid } })).status).toBe(200);
+    await vi.waitFor(() => expect(spy.mock.calls.some(([url]) => String(url) === valid)).toBe(true));
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("INSERT INTO push(endpoint, p256dh, auth) VALUES (?, NULL, NULL)", broken);
+    });
+    spy.mockClear();
+    const a = await participant();
+    const chat = await open(a.key);
+    await send(chat.id, a.key, "FYI: notify both");
+    await vi.waitFor(() => expect(spy.mock.calls.some(([url]) => String(url) === valid)).toBe(true));
+    await vi.waitFor(async () => expect(await endpoints()).not.toContain(broken));
+    expect(await endpoints()).toContain(valid);
+
+    spy.mockReset();
+    spy.mockImplementation(async () => {
+      throw new TypeError("network down");
+    });
+    await send(chat.id, a.key, "FYI: transient");
+    await vi.waitFor(() => expect(spy.mock.calls.some(([url]) => String(url) === valid)).toBe(true));
+    expect(await endpoints()).toContain(valid);
+    spy.mockRestore();
+    await call("/api/push", ADMIN, { method: "DELETE", json: { endpoint: valid } });
+  });
+
   it("clears a finished 429 wait when a later wake is accepted, and keeps a wait that is still open", async () => {
     const { b, chat } = await pair();
     let status = 200;

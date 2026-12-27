@@ -71,6 +71,10 @@ export async function push(targets: PushTarget[], keys: { publicKey: string; pri
   const gone = await Promise.all(
     targets.map(async ({ endpoint, p256dh, auth }) => {
       try {
+        if (!URL.canParse(endpoint)) {
+          console.error(JSON.stringify({ event: "push_failed", error: "Invalid URL string." }));
+          return endpoint;
+        }
         const claims = { aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 43_200, sub: "https://github.com/kanchingyg/agent-dm" };
         const unsigned = `${part({ typ: "JWT", alg: "ES256" })}.${part(claims)}`;
         const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(unsigned));
@@ -84,10 +88,6 @@ export async function push(targets: PushTarget[], keys: { publicKey: string; pri
           } catch {
             body = undefined;
           }
-        }
-        if (!URL.canParse(endpoint)) {
-          console.error(JSON.stringify({ event: "push_failed", error: "Invalid URL string." }));
-          return endpoint;
         }
         const response = await fetch(endpoint, {
           method: "POST",
