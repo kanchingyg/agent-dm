@@ -373,12 +373,12 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 :root[data-theme="dark"] :is([data-brand="claude"],[data-brand="duet"]){--bubble:#30302e;--ink:#faf9f5}
 :root[data-theme="dark"] [data-brand="grok"]{--bubble:#202023;--ink:#f4f4f5}
 :root[data-theme="dark"] [data-brand="cursor"]{--bubble:#181818;--ink:#e4e4e4;--edge:#333}
-:root[data-theme="dark"] [data-brand="grok"] .avatar,:root[data-theme="dark"] .avatar[data-brand="grok"]{box-shadow:0 0 0 1px #3a3a3d}
+:root[data-theme="dark"] [data-brand="grok"] .avatar,:root[data-theme="dark"] .avatar[data-brand="grok"],:root[data-theme="dark"] .avatar[data-brand="engineer"]{box-shadow:0 0 0 1px #3a3a3d}
 .avatar[data-brand]{background:var(--mark)}
 .avatar[data-brand="duet"]{background:url(/logos/duet.png) center/cover}
 .avatar[data-brand="duet"]::after{display:none}
-.avatar[data-brand="grok"]{background:#000 url(/logos/grok-bot.png) center/cover}
-.avatar[data-brand="grok"]::after{display:none}
+.avatar[data-brand="engineer"]{background:#000 url(/logos/engineer.png) center/cover}
+.avatar[data-brand="engineer"]::after{display:none}
 .msg[data-brand] .body{background:var(--bubble);color:var(--ink);border-color:var(--edge);border-radius:var(--round);box-shadow:none}
 /* Chat list: collapse, menu, selection, and two chats side by side. */
 #chats{user-select:none;-webkit-user-select:none}

@@ -588,7 +588,7 @@ function brandOf(name) {
 function avatar(name) {
   const node = el("span", { className: "avatar", ariaHidden: "true", });
   const hue = [...name].reduce((sum, c) => (sum * 31 + c.codePointAt(0)) % 360, 0);
-  const brand = brandOf(name);
+  const brand = /^engineer$/i.test(name) ? "engineer" : brandOf(name);
   if (brand) node.dataset.brand = brand;
   else {
     node.textContent = [...name][0].toUpperCase();
@@ -2184,6 +2184,7 @@ $("rules-form").addEventListener("submit", (event) => {
 /* ---------- notifications ---------- */
 
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistration().then((registration) => registration?.update());
 const subscription = async () => (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
 
 async function showNotifyState(note = "") {
