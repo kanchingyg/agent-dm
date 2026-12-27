@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { composeAtCaret } from "../src/voice-text";
+import { composeAtCaret, syncDictationAnchorsFromValue } from "../src/voice-text";
 import appJs from "../public/app.js?raw";
 
 const keepBlock = appJs.match(/\/\* voice-stop-keep-start \*\/([\s\S]*?)\/\* voice-stop-keep-end \*\//)?.[1]?.trim();
+const anchorBlock = appJs.match(/\/\* voice-anchor-start \*\/([\s\S]*?)\/\* voice-anchor-end \*\//)?.[1]?.trim();
 const endStart = appJs.indexOf("function endVoiceSession(keepText)");
-const endFn = endStart >= 0 ? appJs.slice(endStart, appJs.indexOf("function restartSpeech", endStart)) : "";
+const endFn = endStart >= 0 ? appJs.slice(endStart, appJs.indexOf("function wireSpeechHandlers", endStart)) : "";
 
 function shouldKeep(keepText: boolean, chatId: string | null, current: string | null) {
   const run = new Function("keepText", "chatId", "currentChatId", `${keepBlock}\nreturn shouldKeepComposerOnVoiceEnd(keepText, chatId, currentChatId);`) as (
@@ -41,6 +42,29 @@ describe("stop dictation preserves visible text", () => {
   it("interim stays after stop policy", () => {
     const visible = composeAtCaret("", "", "", "hola esto ya apareció");
     expect(visible).toBe("hola esto ya apareció");
+  });
+});
+
+describe("dictation anchors", () => {
+  function syncAnchor(session: Record<string, string>, value: string) {
+    const run = new Function("session", "textareaValue", `${anchorBlock}\nreturn syncDictationAnchors(session, textareaValue);`) as (
+      session: Record<string, string>,
+      value: string,
+    ) => Record<string, string>;
+    return run(session, value);
+  }
+
+  it("restarts append to existing composer text", () => {
+    const anchors = syncDictationAnchorsFromValue("ya dictado");
+    expect(composeAtCaret(anchors.before, anchors.after, "más", "")).toBe("ya dictado más");
+    const session = syncAnchor({ before: "x", after: "y", committed: "z", interim: "i" }, "ya dictado");
+    expect(session).toEqual({ before: "ya dictado", after: "", committed: "", interim: "" });
+  });
+
+  it("auto-restart spins a new WebSpeech instance", () => {
+    expect(appJs).toContain("function spinSpeechRestart");
+    expect(appJs).toMatch(/session\.recognition = new WebSpeech\(\)/);
+    expect(appJs).toContain("syncDictationAnchors(session, $(\"text\").value)");
   });
 });
 

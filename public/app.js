@@ -1862,6 +1862,7 @@ const WebSpeech = window.SpeechRecognition || window.webkitSpeechRecognition;
 let voiceOn = null; // unknown until asked (server fallback only)
 let voiceSession = null;
 let voiceEpoch = 0;
+let speechRestartTimer = 0;
 
 /* voice-guard-start */
 function voiceLive(session) {
@@ -1874,6 +1875,16 @@ function shouldKeepComposerOnVoiceEnd(keepText, chatId, currentChatId) {
   return keepText !== false && chatId === currentChatId;
 }
 /* voice-stop-keep-end */
+
+/* voice-anchor-start */
+function syncDictationAnchors(session, textareaValue) {
+  session.before = textareaValue;
+  session.after = "";
+  session.committed = "";
+  session.interim = "";
+  return session;
+}
+/* voice-anchor-end */
 
 function abortVoiceSession() {
   voiceEpoch++;
@@ -1929,6 +1940,7 @@ function resizeTextVoice(session, before, committed, interim, after) {
 function endVoiceSession(keepText) {
   const s = voiceSession;
   if (!s) return;
+  clearTimeout(speechRestartTimer);
   if (s.mode === "speech") {
     try {
       s.recognition.onresult = null;
@@ -1952,31 +1964,7 @@ function endVoiceSession(keepText) {
   }
 }
 
-function restartSpeech(session) {
-  if (!session.want || !session.alive || session.epoch !== voiceEpoch) return;
-  try {
-    session.recognition.start();
-  } catch {
-    setTimeout(() => {
-      if (session.want) restartSpeech(session);
-    }, 250);
-  }
-}
-
-function startWebSpeech() {
-  const t = $("text");
-  const session = {
-    mode: "speech",
-    want: true,
-    alive: true,
-    chatId: currentId,
-    before: t.value.slice(0, t.selectionStart),
-    after: t.value.slice(t.selectionEnd),
-    committed: "",
-    epoch: voiceEpoch,
-    recognition: new WebSpeech(),
-  };
-  voiceSession = session;
+function wireSpeechHandlers(session) {
   const rec = session.recognition;
   rec.continuous = true;
   rec.interimResults = true;
@@ -1989,6 +1977,7 @@ function startWebSpeech() {
       if (e.results[i].isFinal) session.committed += bit;
       else interim += bit;
     }
+    session.interim = interim;
     resizeTextVoice(session, session.before, session.committed, interim, session.after);
   };
   rec.onerror = (e) => {
@@ -1999,10 +1988,52 @@ function startWebSpeech() {
     endVoiceSession(true);
   };
   rec.onend = () => {
-    if (session.want && session.alive) restartSpeech(session);
+    if (!session.want || !session.alive || session.epoch !== voiceEpoch || voiceSession !== session) return;
+    syncDictationAnchors(session, $("text").value);
+    queueSpeechRestart(session);
   };
+}
+
+function queueSpeechRestart(session, delay = 150) {
+  clearTimeout(speechRestartTimer);
+  speechRestartTimer = setTimeout(() => spinSpeechRestart(session, 0), delay);
+}
+
+function spinSpeechRestart(session, attempt) {
+  if (!session.want || !session.alive || session.epoch !== voiceEpoch || voiceSession !== session) return;
+  if (attempt > 12) return;
+  try {
+    session.recognition = new WebSpeech();
+    wireSpeechHandlers(session);
+    session.recognition.start();
+    setMicListening(true);
+  } catch {
+    setTimeout(() => spinSpeechRestart(session, attempt + 1), Math.min(300 * (attempt + 1), 2400));
+  }
+}
+
+function startWebSpeech() {
+  const t = $("text");
+  const end = t.value.length;
+  if (end) t.setSelectionRange(end, end);
+  const session = {
+    mode: "speech",
+    want: true,
+    alive: true,
+    chatId: currentId,
+    before: "",
+    after: "",
+    committed: "",
+    interim: "",
+    epoch: voiceEpoch,
+    recognition: null,
+  };
+  syncDictationAnchors(session, t.value);
+  voiceSession = session;
+  session.recognition = new WebSpeech();
+  wireSpeechHandlers(session);
   setMicListening(true);
-  rec.start();
+  session.recognition.start();
   t.focus();
 }
 
