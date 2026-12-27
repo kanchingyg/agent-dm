@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { killSession, voiceLive } from "../src/voice-guard";
+// Bundled at test time so the worker sandbox can read it (fs.readFileSync cannot).
+import appJs from "../public/app.js?raw";
+const block = appJs.match(/\/\* voice-guard-start \*\/([\s\S]*?)\/\* voice-guard-end \*\//)?.[1]?.trim();
+if (!block) throw new Error("voice-guard block missing from public/app.js");
+
+function appVoiceLive(session: unknown, active: unknown, current: string | null) {
+  const run = new Function("session", "voiceSession", "currentId", `${block}\nreturn voiceLive(session);`) as (
+    session: unknown,
+    voiceSession: unknown,
+    currentId: string | null,
+  ) => boolean;
+  return run(session, active, current);
+}
+
+describe("voiceLive in public/app.js", () => {
+  it("accepts active session on same chat", () => {
+    const session = { alive: true, chatId: "c1", want: true };
+    expect(appVoiceLive(session, session, "c1")).toBe(true);
+  });
+
+  it("rejects after send abort (active cleared)", () => {
+    const session = { alive: false, chatId: "c1", want: false };
+    expect(appVoiceLive(session, null, "c1")).toBe(false);
+  });
+
+  it("rejects late result after chat switch", () => {
+    const session = { alive: true, chatId: "c1", want: true };
+    expect(appVoiceLive(session, session, "c2")).toBe(false);
+  });
+});
+
+describe("voiceLive module (same contract)", () => {
+  it("matches send abort", () => {
+    const session = { alive: true, chatId: "c1", want: true };
+    killSession(session as { want: boolean; alive: boolean });
+    expect(voiceLive(session, null, "c1")).toBe(false);
+  });
+});

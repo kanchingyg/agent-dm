@@ -722,6 +722,7 @@ function closeChat() {
 
 function openChat(id) {
   keepDraft();
+  endVoiceSession(false);
   closeChat();
   currentId = id;
   rememberPlace();
@@ -1448,16 +1449,30 @@ async function startPoll() {
   }
 }
 
-function resizeText() {
+const COMPOSER_MAX_PX = 200;
+const COMPOSER_PAD_PX = 2;
+
+function resizeText(opts = {}) {
   const t = $("text");
+  const mirror = $("mirror");
   t.style.height = "auto";
-  if (t.scrollHeight) t.style.height = t.scrollHeight + 2 + "px";
-  // A copy of the text sits behind the box, so names in it can be marked.
-  $("mirror").replaceChildren(...t.value.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)), "\n");
+  const natural = t.scrollHeight + COMPOSER_PAD_PX;
+  const h = Math.min(natural, COMPOSER_MAX_PX);
+  t.style.height = h + "px";
+  t.style.overflowY = natural > COMPOSER_MAX_PX ? "auto" : "hidden";
+  mirror.style.height = h + "px";
+  mirror.style.overflow = "hidden";
+  if (opts.mirrorParts) mirror.replaceChildren(...opts.mirrorParts, "\n");
+  else mirror.replaceChildren(...t.value.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)), "\n");
+  if (opts.stickBottom || natural > COMPOSER_MAX_PX) {
+    t.scrollTop = t.scrollHeight;
+    mirror.scrollTop = t.scrollTop;
+  }
 }
 
 async function send(event) {
   event.preventDefault();
+  endVoiceSession(false);
   let id = currentId;
   const fromHome = !id;
   const text = $("text").value;
@@ -1837,6 +1852,12 @@ const WebSpeech = window.SpeechRecognition || window.webkitSpeechRecognition;
 let voiceOn = null; // unknown until asked (server fallback only)
 let voiceSession = null;
 
+/* voice-guard-start */
+function voiceLive(session) {
+  return voiceSession === session && session.alive !== false && session.chatId === currentId;
+}
+/* voice-guard-end */
+
 function askVoiceKey(why = "") {
   voiceOn = false;
   $("voice-form").reset();
@@ -1860,11 +1881,7 @@ function setMicListening(on) {
 }
 
 function resizeTextVoice(before, committed, interim, after) {
-  const t = $("text");
-  const value = composeAtCaret(before, after, committed, interim);
-  t.value = value;
-  t.style.height = "auto";
-  if (t.scrollHeight) t.style.height = t.scrollHeight + 2 + "px";
+  $("text").value = composeAtCaret(before, after, committed, interim);
   const spoken = committed + interim;
   const gapBefore = before.length > 0 && spoken && !/\s$/.test(before) && !/^\s/.test(spoken) ? " " : "";
   const gapAfter = after.length > 0 && spoken && !/\s$/.test(spoken) && !/^\s/.test(after) ? " " : "";
@@ -1874,20 +1891,15 @@ function resizeTextVoice(before, committed, interim, after) {
   if (head) parts.push(...head.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)));
   if (interim) parts.push(el("span", { className: "voice-interim", textContent: interim }));
   if (tail) parts.push(...tail.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)));
-  $("mirror").replaceChildren(...parts, "\n");
-}
-
-function clearVoiceHint() {
-  $("status").textContent = "";
-  $("status").classList.remove("voice-hint");
+  resizeText({ mirrorParts: parts, stickBottom: true });
 }
 
 function endVoiceSession(keepText) {
   const s = voiceSession;
   if (!s) return;
-  voiceSession = null;
   s.want = false;
-  clearVoiceHint();
+  s.alive = false;
+  voiceSession = null;
   setMicListening(false);
   if (s.mode === "speech") {
     try {
@@ -1910,7 +1922,7 @@ function endVoiceSession(keepText) {
 }
 
 function restartSpeech(session) {
-  if (!session.want) return;
+  if (!session.want || !session.alive) return;
   try {
     session.recognition.start();
   } catch {
@@ -1925,6 +1937,7 @@ function startWebSpeech() {
   const session = {
     mode: "speech",
     want: true,
+    alive: true,
     chatId: currentId,
     before: t.value.slice(0, t.selectionStart),
     after: t.value.slice(t.selectionEnd),
@@ -1937,33 +1950,26 @@ function startWebSpeech() {
   rec.interimResults = true;
   rec.lang = defaultSpeechLang();
   rec.onresult = (e) => {
-    if (!voiceSession || voiceSession !== session) return;
+    if (!voiceLive(session)) return;
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const bit = e.results[i][0].transcript;
       if (e.results[i].isFinal) session.committed += bit;
       else interim += bit;
     }
-    if (session.chatId !== currentId) return;
     resizeTextVoice(session.before, session.committed, interim, session.after);
-    if (interim) {
-      $("status").textContent = interim;
-      $("status").classList.add("voice-hint");
-    } else clearVoiceHint();
   };
   rec.onerror = (e) => {
-    if (!voiceSession || voiceSession !== session) return;
+    if (!session.alive) return;
     const retry = e.error === "no-speech" || e.error === "network" || e.error === "aborted";
     if (retry && session.want) return;
     if (e.error === "not-allowed") $("status").textContent = "Allow microphone access to use voice.";
-    else if (e.error !== "no-speech") $("status").textContent = "";
     endVoiceSession(true);
   };
   rec.onend = () => {
-    if (session.want) restartSpeech(session);
+    if (session.want && session.alive) restartSpeech(session);
   };
   setMicListening(true);
-  $("status").textContent = "Listening…";
   rec.start();
   t.focus();
 }
@@ -1983,10 +1989,11 @@ async function transcribeChunk(blob, type) {
 async function uploadChunk(session, blob, type) {
   if (!blob.size) return;
   session.queue = session.queue.then(async () => {
-    if (!session.want && session !== voiceSession) return;
+    if (session.alive === false) return;
+    if (!voiceLive(session)) return;
     try {
       const text = await transcribeChunk(blob, type);
-      if (session.chatId !== currentId) return;
+      if (!voiceLive(session)) return;
       $("text").value = appendTranscript($("text").value, text);
       resizeText();
     } catch (err) {
@@ -2005,7 +2012,6 @@ async function startMediaFallback() {
   if (!voiceOn) voiceOn = await api("/api/voice").then((d) => d.on, () => null);
   if (voiceOn === false) return askVoiceKey();
   const chatId = currentId;
-  clearVoiceHint();
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -2016,6 +2022,7 @@ async function startMediaFallback() {
   const session = {
     mode: "record",
     want: true,
+    alive: true,
     chatId,
     stream,
     queue: Promise.resolve(),
@@ -2033,13 +2040,13 @@ async function startMediaFallback() {
   recorder.onstop = () => {
     clearTimeout(session.limit);
     stream.getTracks().forEach((tr) => tr.stop());
-    if (voiceSession === session) voiceSession = null;
-    setMicListening(false);
-    clearVoiceHint();
+    if (voiceSession === session) {
+      voiceSession = null;
+      setMicListening(false);
+    }
   };
   recorder.start(3000);
   setMicListening(true);
-  $("status").textContent = "Listening…";
   $("text").focus();
 }
 
