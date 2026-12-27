@@ -1,8 +1,8 @@
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 
-/** How alike two claims must be to be shown as possibly the same. A starting value: tune it on real pairs from a chat. */
-export const ALIKE = 0.75;
+/** How alike two claims must be to be shown as possibly the same. At 0.75 the model also matched most different claims in an 18-pair check; at 0.9 it matched 5 of 8 same and 1 of 10 different ones. */
+export const ALIKE = 0.9;
 /** Facts an agent gets when a session starts. `list_facts` has the rest. */
 export const FACTS_FIRST = 20;
 export const FACTS_LISTED = 100;
