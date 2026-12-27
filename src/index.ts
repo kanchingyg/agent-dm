@@ -35,6 +35,7 @@ const participantInput = z.object({
   kind: z.enum(["human", "agent"]),
 });
 const webhookInput = z.object({ url: z.url({ protocol: /^https$/ }).max(2_000), token: z.string().trim().min(1).max(500) });
+const voiceInput = z.object({ key: z.string().trim().max(200).regex(/^gsk_\w+$/, "a Groq key starts with gsk_") });
 const memberInput = z.object({ name: z.string().trim().min(1) });
 const inviteInput = z.object({ name: participantInput.shape.name, role: z.enum(["session", "guest"]) });
 
@@ -145,9 +146,20 @@ async function api(request: Request, url: URL, caller: Caller, env: Env): Promis
 
   if (route === "POST /api/identify") return json(await identify(caller, await body(request, identifyInput)));
   if (route === "GET /api/directory") return json(await listPeople(caller));
+  // A key pasted in the app wins over the Worker secret, so a bad secret can be replaced from a phone.
+  const voiceKey = async () => (await directory().voiceKey()) ?? env.GROQ_API_KEY;
   if (route === "POST /api/transcribe") {
     ownerOnly(caller);
-    return json(await transcribe(request, env.GROQ_API_KEY));
+    return json(await transcribe(request, await voiceKey()));
+  }
+  if (route === "GET /api/voice") {
+    ownerOnly(caller);
+    return json({ on: Boolean(await voiceKey()) });
+  }
+  if (route === "PUT /api/voice") {
+    ownerOnly(caller);
+    await directory().setVoiceKey((await body(request, voiceInput)).key);
+    return json({ on: true });
   }
   if (route === "GET /api/inbox") return json(await checkInbox(caller));
   if (route === "GET /api/chats") return json(await listChats(caller));

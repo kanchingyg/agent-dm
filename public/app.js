@@ -515,10 +515,30 @@ async function send(event) {
 /* ---------- voice ---------- */
 
 let recorder = null;
+let voiceOn = null; // unknown until asked
+
+function askVoiceKey(why = "") {
+  voiceOn = false;
+  $("voice-form").reset();
+  $("voice-error").textContent = why;
+  $("voice-dialog").showModal();
+}
+
+$("voice-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  guard($("voice-save"), "voice-error", async () => {
+    await api("/api/voice", { method: "PUT", body: { key: $("voice-key").value } });
+    voiceOn = true;
+    $("voice-dialog").close();
+    $("status").textContent = "Key saved. Press the microphone to talk.";
+  });
+});
 
 // The transcript goes into the box for review and is never sent by itself.
 async function toggleRecording() {
   if (recorder) return recorder.stop();
+  if (!voiceOn) voiceOn = await api("/api/voice").then((d) => d.on, () => null);
+  if (voiceOn === false) return askVoiceKey();
   const id = currentId;
   $("status").textContent = "";
   let stream;
@@ -543,6 +563,10 @@ async function toggleRecording() {
     try {
       const res = await fetch("/api/transcribe", { method: "POST", headers: { Authorization: "Bearer " + adminKey, "Content-Type": type }, body: new Blob(chunks, { type }) });
       const data = await res.json();
+      if (data.error?.code === "voice_off") {
+        $("status").textContent = "";
+        return askVoiceKey(data.error.message);
+      }
       if (!res.ok) throw Object.assign(new Error(data.error.message), { status: res.status });
       $("status").textContent = "";
       if (currentId === id) {

@@ -70,6 +70,7 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, tool TEXT NOT NULL, place TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS entries_session ON entries(session, id);
       CREATE TABLE IF NOT EXISTS archived(chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
     `);
   }
 
@@ -165,6 +166,15 @@ export class Directory extends DurableObject<Env> {
       .exec<Entry>("SELECT session, tool, place, role, text, at FROM entries WHERE session = ? ORDER BY id DESC LIMIT 100", session)
       .toArray()
       .reverse();
+  }
+
+  /** The speech-to-text key Owner pasted in the app. Never sent back to a browser. */
+  voiceKey(): string | null {
+    return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE name = 'voice_key'").toArray()[0]?.value ?? null;
+  }
+
+  setVoiceKey(key: string): void {
+    this.sql.exec("INSERT OR REPLACE INTO settings VALUES ('voice_key', ?)", key);
   }
 
   /** How a participant describes itself. */
