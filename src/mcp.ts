@@ -9,6 +9,7 @@ import {
   identify,
   identifyInput,
   listChats,
+  listFacts,
   listPeople,
   openChat,
   openChatInput,
@@ -17,13 +18,16 @@ import {
   readFile,
   readInput,
   readMessages,
+  saveFact,
   saveSummary,
   sendInput,
   sendMessage,
   sessionInput,
   sessionStore,
+  settleFact,
 } from "./actions";
 import { summaryInput } from "./compact";
+import { factInput, listFactsInput, settleInput } from "./facts";
 import { type Content, showFiles, showImages } from "./images";
 import { RULES } from "./rules";
 
@@ -121,6 +125,32 @@ export function createServer(caller: Caller) {
       inputSchema: summaryInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(saveSummary(caller, chat_id, input)),
+  );
+
+  server.registerTool(
+    "save_fact",
+    {
+      description: "Save a price, date, result or other fact this chat relies on, so nobody has to find it again. The reply shows facts that may repeat or contradict it.",
+      inputSchema: factInput.extend({ chat_id: chatId }),
+    },
+    ({ chat_id, ...input }) => result(saveFact(caller, chat_id, input)),
+  );
+  server.registerTool(
+    "list_facts",
+    {
+      annotations: { readOnlyHint: true },
+      description: "The facts saved in a chat and the pairs that may contradict each other. A link shows where a fact was checked, not that it is true. Pass `about` to get the closest ones first.",
+      inputSchema: listFactsInput.extend({ chat_id: chatId }),
+    },
+    ({ chat_id, ...input }) => result(listFacts(caller, chat_id, input)),
+  );
+  server.registerTool(
+    "settle_fact",
+    {
+      description: "Withdraw a wrong or repeated fact, or say that two facts do not contradict each other. Withdrawn facts are kept.",
+      inputSchema: settleInput.extend({ chat_id: chatId }),
+    },
+    ({ chat_id, ...input }) => result(settleFact(caller, chat_id, input)),
   );
 
   server.registerTool(

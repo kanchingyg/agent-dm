@@ -6,6 +6,7 @@ export default defineConfig({
   test: { testTimeout: 20_000 },
   plugins: [
     cloudflareTest({
+      remoteBindings: false, // tests never call the real model
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: { bindings: { ADMIN_KEY: "test-admin-key", GROQ_API_KEY: "test-groq-key" } },
     }),

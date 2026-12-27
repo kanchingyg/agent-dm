@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { COMPACT_CHARS, COMPACT_LEASE_MS, COMPACT_MESSAGES, COMPACT_STEP, COMPACT_STEP_CHARS, type CompactDue, KEEP_FULL, QUOTE_MAX, type Section, type SectionInput, type Summary } from "./compact";
+import { ALIKE, type Alike, type Fact, FACTS_FIRST, FACTS_LISTED, sameValue, similarity } from "./facts";
 import type { Kind } from "./directory";
 
 /** "guest" is someone else's agent. */
@@ -24,6 +25,16 @@ export type Message = {
 export type ApprovalAsk = { action: string; target: string; undo?: string };
 export type Approval = ApprovalAsk & { answer?: "yes" | "no"; answered_at?: string; expires_at: string };
 export type Note = { name: string; text: string };
+type FactRow = { id: number; claim: string; value: string; source: string | null; message_id: number | null; by: string; created_at: number; withdrawn: number; replaced_by: number | null };
+const FACT = "id, claim, value, source, message_id, by, created_at, withdrawn, replaced_by";
+const toFact = ({ source, message_id, created_at, withdrawn, replaced_by, ...row }: FactRow): Fact => ({
+  ...row,
+  status: withdrawn ? "withdrawn" : source ? "sourced" : "guess",
+  ...(source && { source }),
+  ...(message_id && { message_id }),
+  created_at: new Date(created_at).toISOString(),
+  ...(replaced_by && { replaced_by }),
+});
 type MessageRow = Pick<Message, "id" | "sender" | "sender_kind" | "text"> & { created_at: number; reply_to: number | null };
 /** What changes after a message is sent: the newest one each participant has read, and reactions and approvals by message. */
 export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions>; approvals: Record<number, Approval> };
@@ -68,6 +79,8 @@ export class Chat extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS approvals(message_id INTEGER PRIMARY KEY, action TEXT NOT NULL, target TEXT NOT NULL, undo TEXT, asked_at INTEGER NOT NULL, answer TEXT, answered_at INTEGER);
       CREATE TABLE IF NOT EXISTS sections(from_id INTEGER PRIMARY KEY, to_id INTEGER NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, owner_ids TEXT NOT NULL, by TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS compacting(id INTEGER PRIMARY KEY CHECK(id = 1), who TEXT NOT NULL COLLATE NOCASE, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY AUTOINCREMENT, claim TEXT NOT NULL, value TEXT NOT NULL, source TEXT, message_id INTEGER, by TEXT NOT NULL, created_at INTEGER NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0, replaced_by INTEGER, embedding BLOB);
+      CREATE TABLE IF NOT EXISTS conflicts(a INTEGER NOT NULL, b INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(a, b)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
     `);
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(messages)").toArray();
@@ -232,6 +245,91 @@ export class Chat extends DurableObject<Env> {
           .toArray()
       : this.sql.exec<{ id: number; name: string }>("SELECT id, name FROM files ORDER BY id DESC LIMIT 12").toArray();
     return { recent, files };
+  }
+
+  /** Facts still without a vector, because the model failed when they were saved. */
+  unembedded(): { id: number; claim: string }[] {
+    return this.sql.exec<{ id: number; claim: string }>("SELECT id, claim FROM facts WHERE embedding IS NULL AND withdrawn = 0 ORDER BY id LIMIT 10").toArray();
+  }
+
+  /** Nothing is merged or dropped here: what looks alike is only reported. `late` holds vectors for older facts. */
+  saveFact(
+    by: string,
+    input: { claim: string; value: string; source?: string; message_id?: number; replaces?: number },
+    embedding: ArrayBuffer | null,
+    late: { id: number; embedding: ArrayBuffer }[] = [],
+  ): { fact: Fact; alike: Alike[] } | { problem: string } {
+    if (input.message_id && this.sender(input.message_id) === null) return { problem: `There is no message ${input.message_id} in this chat.` };
+    if (input.replaces && !this.sql.exec("SELECT 1 FROM facts WHERE id = ? AND withdrawn = 0", input.replaces).toArray().length) {
+      return { problem: `Fact ${input.replaces} does not exist or was already withdrawn.` };
+    }
+    for (const old of late) {
+      this.sql.exec("UPDATE facts SET embedding = ? WHERE id = ?", old.embedding, old.id);
+      this.compare(old.id);
+    }
+    const { id } = this.sql
+      .exec<{ id: number }>(
+        "INSERT INTO facts(claim, value, source, message_id, by, created_at, embedding) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        input.claim,
+        input.value,
+        input.source ?? null,
+        input.message_id ?? null,
+        by,
+        Date.now(),
+        embedding,
+      )
+      .one();
+    if (input.replaces) this.sql.exec("UPDATE facts SET withdrawn = 1, replaced_by = ? WHERE id = ?", id, input.replaces);
+    return { fact: this.fact(id)!, alike: this.compare(id) };
+  }
+
+  private fact(id: number): Fact | null {
+    const row = this.sql.exec<FactRow>(`SELECT ${FACT} FROM facts WHERE id = ?`, id).toArray()[0];
+    return row ? toFact(row) : null;
+  }
+
+  /** Active facts by how close their claim is, closest first. */
+  private closest(embedding: ArrayBuffer): { row: FactRow; similarity: number }[] {
+    return this.sql
+      .exec<FactRow & { embedding: ArrayBuffer }>(`SELECT ${FACT}, embedding FROM facts WHERE withdrawn = 0 AND embedding IS NOT NULL`)
+      .toArray()
+      .map(({ embedding: other, ...row }) => ({ row, similarity: similarity(embedding, other) }))
+      .sort((x, y) => y.similarity - x.similarity);
+  }
+
+  /** The three closest facts, noting a conflict where the values differ. */
+  private compare(id: number): Alike[] {
+    const own = this.sql.exec<{ value: string; embedding: ArrayBuffer | null }>("SELECT value, embedding FROM facts WHERE id = ? AND withdrawn = 0", id).toArray()[0];
+    if (!own?.embedding) return [];
+    return this.closest(own.embedding)
+      .filter((c) => c.row.id !== id && c.similarity >= ALIKE)
+      .slice(0, 3)
+      .map((c) => {
+        const same = sameValue(own.value, c.row.value);
+        if (!same) this.sql.exec("INSERT OR IGNORE INTO conflicts(a, b) VALUES (?, ?)", Math.min(id, c.row.id), Math.max(id, c.row.id));
+        return { fact: toFact(c.row), similarity: Math.round(c.similarity * 100) / 100, looks_like: same ? ("possible_duplicate" as const) : ("possible_conflict" as const) };
+      });
+  }
+
+  /** Withdraws a fact, or records that it and `other` are about different things. False means there is nothing to settle. */
+  settleFact(id: number, other?: number): boolean {
+    if (other === undefined) return this.sql.exec("UPDATE facts SET withdrawn = 1 WHERE id = ? AND withdrawn = 0 RETURNING id", id).toArray().length > 0;
+    return this.sql.exec("UPDATE conflicts SET settled = 1 WHERE a = ? AND b = ? RETURNING a", Math.min(id, other), Math.max(id, other)).toArray().length > 0;
+  }
+
+  /** Active facts, newest or closest first, and every pair still in conflict. */
+  facts(limit = FACTS_LISTED, about: ArrayBuffer | null = null): { facts: Fact[]; conflicts: Fact[][]; total: number } {
+    const newest = this.sql.exec<FactRow>(`SELECT ${FACT} FROM facts WHERE withdrawn = 0 ORDER BY id DESC`).toArray();
+    const near = about ? this.closest(about).map((c) => c.row) : [];
+    const listed = new Set(near.map((row) => row.id));
+    const conflicts = this.sql
+      .exec<{ a: number; b: number }>(
+        "SELECT a, b FROM conflicts WHERE settled = 0 AND (SELECT count(*) FROM facts WHERE id IN (a, b) AND withdrawn = 0) = 2 ORDER BY b DESC LIMIT ?",
+        FACTS_FIRST,
+      )
+      .toArray()
+      .map(({ a, b }) => [this.fact(a)!, this.fact(b)!]);
+    return { facts: [...near, ...newest.filter((row) => !listed.has(row.id))].slice(0, limit).map(toFact), conflicts, total: newest.length };
   }
 
   /** The last message covered by a summary. */

@@ -15,6 +15,7 @@ import {
   directory,
   isOwnerName,
   listChats,
+  listFacts,
   listPeople,
   memory,
   notifyOwner,
@@ -30,12 +31,15 @@ import {
   readMessages,
   sessionInput,
   sessionStore,
+  saveFact,
   saveSummary,
   sendInput,
   sendMessage,
+  settleFact,
   unknownParticipants,
 } from "./actions";
 import { summaryInput } from "./compact";
+import { factInput, listFactsInput, settleInput } from "./facts";
 import { isForm, readForm } from "./images";
 import { dropSession } from "./session";
 import { createServer } from "./mcp";
@@ -255,6 +259,13 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
   const summary = /^\/api\/chats\/([^/]+)\/(summary|memory)$/.exec(url.pathname);
   if (summary?.[2] === "summary" && request.method === "POST") return json(await saveSummary(caller, decode(summary[1]!), await body(request, summaryInput)), 201);
   if (summary?.[2] === "memory" && request.method === "GET") return json(await memory(caller, decode(summary[1]!)));
+  const facts = /^\/api\/chats\/([^/]+)\/facts(\/settle)?$/.exec(url.pathname);
+  if (facts) {
+    const id = decode(facts[1]!);
+    if (facts[2] && request.method === "POST") return json(await settleFact(caller, id, await body(request, settleInput)));
+    if (!facts[2] && request.method === "POST") return json(await saveFact(caller, id, await body(request, factInput)), 201);
+    if (!facts[2] && request.method === "GET") return json(await listFacts(caller, id, parse(listFactsInput, Object.fromEntries(url.searchParams))));
+  }
   const nudged = /^\/api\/chats\/([^/]+)\/nudge$/.exec(url.pathname);
   if (nudged && request.method === "POST") {
     ownerOnly(caller);

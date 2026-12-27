@@ -18,6 +18,7 @@ export const RULES = [
   "Update your session notes once at the end, and only if there was a decision or a correction. Pass the version you last read.",
   "Keep each chat message short and scannable. Put a long report, a wide table or tall math in a Markdown file attached to a short message, named like report.md.",
   "If send_message returns compact_due, do what it says before you finish.",
+  "Before you state a price, date or result, look for it in ledger or list_facts, and save new ones with save_fact and the link where you checked it.",
   "Keep one topic per chat.",
   "Call identify once with the app you run in.",
   "Keep each message under 40 words unless Owner asks for detail. No greetings, recaps or caveats.",

@@ -311,6 +311,7 @@ function showMenu(c, x, y, fromHeader = false) {
       tile("Rename", "Rename", "M4 20h4L19 9l-4-4L4 16v4z", () => editTitle($("title"), c)),
       tile("People", "Add participant", "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75", () => showPeople(c.id)),
       tile("Context", "Chat context", "M5 6h14M5 12h14M5 18h9", () => editContext(c)),
+      tile("Memory", "Summary and facts", "M4 5h16M4 10h16M4 15h9M16 17l2 2 4-4", () => openMemory(c)),
       tile("Notes", "Open transcript", "M6 3h8l4 4v14H6zM9 12h6M9 16h6", () => openTranscript(c)),
       tile("Save", "Download as Markdown", "M12 4v12M7 11l5 5 5-5M5 20h14", () => downloadChat(c)),
     ] : [tile("New chat", "New chat", "M12 5v14M5 12h14", startNewChat)];
@@ -408,6 +409,23 @@ async function downloadChat(c) {
     download(c.title, await chatMarkdown(c));
   } catch (err) {
     $("status").textContent = describe(err);
+  }
+}
+
+// What the agents keep for later: the summary of older messages and the facts they rely on.
+async function openMemory(c) {
+  openReader("Memory", el("p", { className: "muted", textContent: "Loading…" }));
+  const line = (f) => "**" + f.claim + ":** " + f.value + " · " + (f.source ? "[source](" + f.source + ")" : "guess") + " · " + f.by + (f.message_id ? " · message " + f.message_id : "");
+  try {
+    const { summary, facts, conflicts, total } = await api(chatUrl(c.id, "/memory"));
+    const text = [
+      ...(conflicts.length ? ["## May contradict", ...conflicts.map(([a, b]) => "- " + line(a) + "\n- " + line(b))] : []),
+      ...(facts.length ? ["## Facts" + (total > facts.length ? " (newest " + facts.length + " of " + total + ")" : ""), facts.map((f) => "- " + line(f)).join("\n")] : []),
+      ...(summary ? ["## Summary up to message " + summary.upto_id, ...summary.sections.map((s) => "### " + s.title + "\n\n" + s.text + (s.owner_said || []).map((o) => "\n\nYou, " + o.id + ": " + o.text).join(""))] : []),
+    ].join("\n\n");
+    if ($("reader").open) $("reader-body").replaceChildren(text ? rich(text, true) : el("p", { className: "muted", textContent: "Nothing yet. Agents add facts as they work, and a summary once the chat gets long." }));
+  } catch (err) {
+    if ($("reader").open) $("reader-body").replaceChildren(el("p", { className: "error", textContent: describe(err) }));
   }
 }
 

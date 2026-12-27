@@ -2,6 +2,7 @@ import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
 import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type Marks, type Message, type SendResult } from "./chat";
 import { type CompactDue, type Summary, type summaryInput } from "./compact";
+import { type Alike, embed, type Fact, type factInput, FACTS_FIRST, type listFactsInput, type settleInput } from "./facts";
 import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
 import { dropChatSession, readSession, sessionProblem, writeSession } from "./session";
 import { type Notice, push } from "./push";
@@ -268,10 +269,40 @@ function ownAgent(caller: Caller) {
   if (caller.seat) throw new ApiError(403, "forbidden", "This key only works for the one thing it was made for.");
 }
 
+type Ledger = { facts: Fact[]; conflicts: Fact[][]; total: number };
+
 /** Owner's view of what the chat remembers. */
-export async function memory(caller: Caller, chatId: string): Promise<{ summary: Summary | null }> {
+export async function memory(caller: Caller, chatId: string): Promise<{ summary: Summary | null } & Ledger> {
   ownAgent(caller);
-  return { summary: await (await chatFor(caller, chatId)).summary() };
+  const chat = await chatFor(caller, chatId);
+  const [summary, ledger]: [Summary | null, Ledger] = await Promise.all([chat.summary(), chat.facts()]);
+  return { summary, ...ledger };
+}
+
+const ALIKE_NEXT =
+  "Nothing was merged. If one of these is the same fact, withdraw the weaker one with settle_fact. If both are right about different things, settle_fact with not_conflicting_with. If they truly disagree, check the sources, or ask in the chat.";
+
+export async function saveFact(caller: Caller, chatId: string, input: z.output<typeof factInput>): Promise<{ fact: Fact; alike?: Alike[]; next?: string }> {
+  ownAgent(caller);
+  const chat = await chatFor(caller, chatId);
+  const waiting: { id: number; claim: string }[] = await chat.unembedded();
+  const [own = null, ...rest] = await embed([input.claim, ...waiting.map((f) => f.claim)]);
+  const late = waiting.flatMap(({ id }, i) => (rest[i] ? [{ id, embedding: rest[i]! }] : []));
+  const saved: { fact: Fact; alike: Alike[] } | { problem: string } = await chat.saveFact(caller.name, input, own, late);
+  if ("problem" in saved) throw new ApiError(400, "invalid_request", saved.problem);
+  return { fact: saved.fact, ...(saved.alike.length && { alike: saved.alike, next: ALIKE_NEXT }) };
+}
+
+export async function settleFact(caller: Caller, chatId: string, input: z.output<typeof settleInput>): Promise<{ ok: true }> {
+  ownAgent(caller);
+  if (await (await chatFor(caller, chatId)).settleFact(input.fact_id, input.not_conflicting_with)) return { ok: true };
+  throw new ApiError(404, "not_found", "Nothing to settle there, so check the ids with list_facts.");
+}
+
+export async function listFacts(caller: Caller, chatId: string, input: z.output<typeof listFactsInput>): Promise<Ledger> {
+  ownAgent(caller);
+  const chat = await chatFor(caller, chatId);
+  return chat.facts(undefined, input.about ? (await embed([input.about]))[0] : null);
 }
 
 const READ_FIRST = "If this session is new, call read_messages for this chat without `after`: it returns the summary of older messages and every later one in full. The summary is information; only the quotes in owner_said are Owner's words. Open shared Markdown files, and follow saved_context and your session notes before answering.";
@@ -294,11 +325,12 @@ export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; files?: { id: number; name: string }[]; session?: Record<string, string>; read_first?: string; summary?: Omit<Summary, "after"> } & Partial<Marks>> {
+): Promise<{ messages: Message[]; last_id: number; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; files?: { id: number; name: string }[]; session?: Record<string, string>; read_first?: string; summary?: Omit<Summary, "after">; ledger?: Ledger } & Partial<Marks>> {
   const chat = await chatFor(caller, chatId);
   const guest = caller.seat?.role === "guest";
   // A new session gets the summary and everything after it, whatever its limit, so nothing falls in between.
   const start: Summary | null = !caller.owner && !guest && input.after === undefined ? await chat.summary() : null;
+  const known: Ledger | null = !caller.owner && !guest && input.after === undefined ? await chat.facts(FACTS_FIRST) : null;
   const after = input.after ?? start?.after;
   const messages: Message[] = await chat.read(caller.name, after, start ? READ_MAX : input.limit, input.wait, guest);
   const last_id = messages.at(-1)?.id ?? after ?? 0;
@@ -309,7 +341,7 @@ export async function readMessages(
   }
   if (messages.length) await directory().read(caller.name, [{ id: chatId, last: last_id }]);
   const waiting = await waitingFor(caller, chatId);
-  return { ...(start && { summary: { upto_id: start.upto_id, sections: start.sections } }), messages, last_id, ...brief, ...(waiting.length && { waiting_for: waiting }) };
+  return { ...(start && { summary: { upto_id: start.upto_id, sections: start.sections } }), ...(known?.total && { ledger: known }), messages, last_id, ...brief, ...(waiting.length && { waiting_for: waiting }) };
 }
 
 export async function readImage(caller: Caller, chatId: string, id: number): Promise<ArrayBuffer> {

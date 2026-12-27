@@ -16,6 +16,8 @@
       { "name": "CHAT", "class_name": "Chat" }
     ]
   },
+  // Finds facts about the same thing. Facts are still saved when it fails.
+  "ai": { "binding": "AI" },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Directory", "Chat"] }],
   "secrets": { "required": ["ADMIN_KEY"] },
   "workers_dev": true,
