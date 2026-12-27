@@ -5,6 +5,7 @@ import { mentioned } from "./mentions";
 import { newVapid } from "./push";
 
 export type Kind = "human" | "agent";
+export type ApprovalRule = { id: number; enabled: boolean; chat_id: string; kind: "push"; repo: string; branch: string };
 export type Participant = { name: string; kind: Kind };
 /** A key that is not a full participant: one chat only (session, guest), or only recording transcripts. */
 export type Seat = { role: "session" | "guest" | "recorder"; chat_id: string };
@@ -116,6 +117,7 @@ export class Directory extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS entries_session ON entries(session, id);
       CREATE TABLE IF NOT EXISTS archived(chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS approval_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, enabled INTEGER NOT NULL, chat_id TEXT NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, branch TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
     `);
     this.migrateRecorder();
@@ -132,6 +134,14 @@ export class Directory extends DurableObject<Env> {
     const pushCols = this.sql.exec<{ name: string }>("PRAGMA table_info(push)").toArray();
     if (!pushCols.some((c) => c.name === "p256dh")) this.sql.exec("ALTER TABLE push ADD COLUMN p256dh TEXT");
     if (!pushCols.some((c) => c.name === "auth")) this.sql.exec("ALTER TABLE push ADD COLUMN auth TEXT");
+    if (!this.setting("approval_rules_seeded")) {
+      this.sql.exec(
+        "INSERT INTO approval_rules(enabled, chat_id, kind, repo, branch) VALUES (1, ?, 'push', ?, 'main')",
+        "b8d30437-a2c4-4cdc-8c6b-115cfb466bb0",
+        "kanchingyg/agent-dm",
+      );
+      this.set("approval_rules_seeded", "1");
+    }
   }
 
   /** Recorder used to be a participant. Keep its key and the saved sessions, and drop the person. */
@@ -671,6 +681,40 @@ export class Directory extends DurableObject<Env> {
 
   setRules(rules: Rules): void {
     this.set("rules", JSON.stringify(rules));
+  }
+
+  approvalRules(): ApprovalRule[] {
+    return this.sql
+      .exec<{ id: number; enabled: number; chat_id: string; kind: "push"; repo: string; branch: string }>("SELECT id, enabled, chat_id, kind, repo, branch FROM approval_rules ORDER BY id")
+      .toArray()
+      .map(({ enabled, ...rule }) => ({ ...rule, enabled: enabled === 1 }));
+  }
+
+  addApprovalRule(rule: { chat_id: string; repo: string; branch: string; enabled?: boolean }): ApprovalRule {
+    const id = this.sql.exec<{ id: number }>("INSERT INTO approval_rules(enabled, chat_id, kind, repo, branch) VALUES (?, ?, 'push', ?, ?) RETURNING id", rule.enabled === false ? 0 : 1, rule.chat_id, rule.repo, rule.branch).one().id;
+    return this.approvalRules().find((row) => row.id === id)!;
+  }
+
+  setApprovalRule(id: number, rule: Partial<Pick<ApprovalRule, "enabled" | "chat_id" | "repo" | "branch">>): ApprovalRule | null {
+    const current = this.approvalRules().find((row) => row.id === id);
+    if (!current) return null;
+    const next = { ...current, ...rule };
+    this.sql.exec("UPDATE approval_rules SET enabled = ?, chat_id = ?, repo = ?, branch = ? WHERE id = ?", next.enabled ? 1 : 0, next.chat_id, next.repo, next.branch, id);
+    return this.approvalRules().find((row) => row.id === id)!;
+  }
+
+  removeApprovalRule(id: number): boolean {
+    return this.sql.exec("DELETE FROM approval_rules WHERE id = ? RETURNING id", id).toArray().length > 0;
+  }
+
+  /** Exact structured match only. Missing fields, force, or any other kind still ask. */
+  approvalRule(chatId: string, ask: { kind?: string; repo?: string; branch?: string; force?: boolean }): number | null {
+    if (ask.kind !== "push" || ask.force !== false || !ask.repo || !ask.branch) return null;
+    return (
+      this.sql
+        .exec<{ id: number }>("SELECT id FROM approval_rules WHERE enabled = 1 AND chat_id = ? AND kind = 'push' AND repo = ? AND branch = ? LIMIT 1", chatId, ask.repo, ask.branch)
+        .toArray()[0]?.id ?? null
+    );
   }
 
   /** The key pair that signs notifications, made on first use. */

@@ -42,6 +42,10 @@ const approvalInput = z.object({
   action: z.string().trim().min(1).max(200).describe("The one thing you will do, for example: Deploy commit 5d37548"),
   target: z.string().trim().min(1).max(200).describe("Exactly what it changes, and any cost"),
   undo: z.string().trim().min(1).max(200).optional().describe("How it can be undone"),
+  kind: z.enum(["push", "force_push", "delete", "spend", "deploy", "other"]).optional().describe("Structured kind. Auto-approve matches only kind push."),
+  repo: z.string().trim().min(1).max(200).optional().describe("Repository as owner/name, for a push"),
+  branch: z.string().trim().min(1).max(100).optional().describe("Branch name, for a push"),
+  force: z.boolean().optional().describe("False for a normal push. Missing or true never auto-approves."),
 });
 export const answerInput = z.object({ yes: z.boolean() });
 export const sendInput = z.object({
@@ -188,6 +192,18 @@ export async function sendMessage(
     if (result.error === "unread_messages") await directory().read(caller.name, [{ id: chatId, last: result.messages.at(-1)!.id }]);
     throw new ApiError(409, result.error, rejection(result));
   }
+  const card = result.message.approval;
+  if (card && !card.answer) {
+    const ruleId = await directory().approvalRule(chatId, card);
+    if (ruleId) {
+      const answered = await chat.answer(OWNER, result.message.id, true, ruleId);
+      if (!("error" in answered)) {
+        const sent = await announce(caller, chatId, result);
+        await announce({ name: OWNER, kind: "human", owner: true }, chatId, answered);
+        return sent;
+      }
+    }
+  }
   return announce(caller, chatId, result);
 }
 
@@ -208,7 +224,13 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
     await chat.refresh();
     if (!caller.owner) {
       // Decided here, not in the service worker: Safari expects every push to show a notification.
-      waitUntil(chat.ownerSaw(message.id).then((saw) => (saw ? undefined : notifyOwner(message.approval ? "question" : noticeKind(message.text), chatId))));
+      waitUntil(
+        chat.ownerSaw(message.id).then(async (saw) => {
+          if (saw) return;
+          if (message.approval && (message.approval.answer || (await directory().approvalRule(chatId, message.approval)))) return;
+          await notifyOwner(message.approval ? "question" : noticeKind(message.text), chatId);
+        }),
+      );
     }
     const waiting = caller.kind === "agent" ? await waitingFor(caller, chatId) : [];
     // Asked once the agent has answered, so the summary never delays a reply.

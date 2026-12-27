@@ -514,12 +514,18 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
 .math.block{display:block;overflow-x:auto;overflow-y:hidden}
 .katex{white-space:normal}
 .katex-display{margin:.5em 0}
-.approval{display:grid;gap:var(--s1);width:min(420px,100%);margin-top:var(--s2);padding:var(--s3);border:1px solid var(--line);border-left:3px solid var(--mark);border-radius:var(--r-m);background:var(--panel);color:var(--fg);font-size:var(--t-s);overflow-wrap:anywhere}
+.approval{width:min(420px,100%);margin-top:var(--s2);border:1px solid var(--line);border-radius:0;background:var(--panel);color:var(--fg);font-size:var(--t-s);overflow-wrap:anywhere}
+.approval-row{display:flex;align-items:stretch;min-width:0}
+.approval-more{flex:1;min-width:0;height:auto;min-height:var(--h);padding:0 var(--s3);border:0;border-radius:0;background:transparent;justify-content:flex-start;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.approval-detail{display:grid;gap:var(--s1);padding:var(--s2) var(--s3);border-top:1px solid var(--line)}
+.approval-rules{display:grid;gap:var(--s2);margin:var(--s3) 0}
+.approval-rule{display:grid;gap:var(--s1);padding:var(--s2);border:1px solid var(--line)}
 .folder-new{display:flex;gap:var(--s2);margin:var(--s3) 0}
 .folder-new input{flex:1;min-width:0;height:var(--h);padding:0 var(--s3);border:1px solid var(--line);border-radius:var(--r-s);background:var(--panel)}
 .folder-text{display:block;width:100%;min-height:16em;margin:var(--s2) 0;padding:var(--s3);border:1px solid var(--line);border-radius:var(--r-s);background:var(--panel);resize:vertical;white-space:pre-wrap}
-.approval-end{display:flex;justify-content:flex-end;gap:var(--s2);margin-top:var(--s1)}
-.approval-end button{min-width:88px;min-height:44px}
+.approval-end{display:flex;flex:none;align-items:stretch}
+.approval-end button,.approval-end span{height:auto;min-height:var(--h);min-width:0;padding:0 var(--s3);border:0;border-left:1px solid var(--line);border-radius:0}
+.approval-end span{display:inline-flex;align-items:center}
 .preview{display:grid;gap:var(--s2);margin:var(--s2) 0;padding:var(--s2);border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:var(--r-m);background:color-mix(in srgb,currentColor 5%,transparent);text-align:left}
 .preview .table,.preview .math{margin:0;max-height:9.5em;overflow:hidden;mask-image:linear-gradient(#000 60%,transparent)}
 .preview button,.file-card{justify-content:flex-start;width:100%;height:auto;min-height:44px;padding:var(--s2) var(--s3);white-space:normal}
@@ -698,6 +704,16 @@ code.tick{display:inline;margin:0;max-height:none;padding:.1em .35em;border:0;bo
     <p class="muted">Agents get these each time they check their inbox. They are instructions, not a lock: to block an action for certain, limit the connector in Claude or Grok.</p>
     <p class="error" id="rules-error" role="alert"></p>
     <div class="row end"><button type="button" data-close>Close</button><button class="primary" id="rules-save">Save</button></div>
+  </form>
+  <h3>Auto-approve</h3>
+  <p class="muted">A card is answered Yes only when the chat, a normal push, the repository and the branch all match. Anything else still asks.</p>
+  <div class="approval-rules" id="approval-rules"></div>
+  <form id="approval-rule-form">
+    <label>Chat id <input type="text" id="approval-rule-chat" maxlength="80" required></label>
+    <label>Repository <input type="text" id="approval-rule-repo" maxlength="200" required placeholder="owner/name"></label>
+    <label>Branch <input type="text" id="approval-rule-branch" maxlength="100" required></label>
+    <p class="error" id="approval-rule-error" role="alert"></p>
+    <div class="row end"><button class="primary" id="approval-rule-add">Add rule</button></div>
   </form>
   <label class="row enter-pref"><input type="checkbox" id="enter-sends"> Press Enter to send</label>
   <p class="muted">Saved on this device. When off, Enter starts a new line.</p>

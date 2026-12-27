@@ -68,6 +68,48 @@ describe("approvals", () => {
     expect((await messages(chat.id, ADMIN)).map((m) => m.text)).toEqual(["QUESTION: Deploy commit 5d37548", "QUESTION: Deploy commit 5d37548"]);
   });
 
+  it("auto-approve only an exact normal push in the ruled chat", async () => {
+    const listed = await (await call("/api/approval-rules", ADMIN)).json<{ rules: { chat_id: string; repo: string; branch: string; enabled: boolean }[] }>();
+    expect(listed.rules).toEqual(expect.arrayContaining([expect.objectContaining({ enabled: true, chat_id: "b8d30437-a2c4-4cdc-8c6b-115cfb466bb0", repo: "kanchingyg/agent-dm", branch: "main" })]));
+    expect((await call("/api/approval-rules", a.key)).status).toBe(403);
+    const push = { ...approval, action: "Push main", kind: "push", repo: "kanchingyg/agent-dm", branch: "main", force: false };
+    expect((await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "QUESTION: push?", approval: push } })).status).toBe(201);
+    expect((await messages(chat.id, ADMIN))[0]!.approval!.answer).toBeUndefined();
+
+    const created = await call("/api/approval-rules", ADMIN, { method: "POST", json: { chat_id: chat.id, repo: "kanchingyg/agent-dm", branch: "main" } });
+    expect(created.status).toBe(201);
+    const rule = await created.json<{ id: number }>();
+    await read(chat.id, a.key);
+    expect((await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "QUESTION: push now?", approval: push } })).status).toBe(201);
+    await flushWakes();
+    const seen = await messages(chat.id, ADMIN);
+    expect(seen[1]!.approval).toMatchObject({ answer: "yes", approved_by: rule.id });
+    expect(seen[2]).toMatchObject({ sender: "Owner", text: "YES to message 2: do exactly what it asks, once." });
+
+    await call("/api/approval-rules/" + rule.id, ADMIN, { method: "PUT", json: { repo: "other/repo" } });
+    for (const next of [
+      { ...push, force: true },
+      { ...push, kind: "force_push" },
+      { ...push, repo: "other/repo", branch: "dev" },
+      { ...push, kind: "delete" },
+      { ...push, force: undefined },
+      { action: push.action, target: push.target },
+      push,
+    ]) {
+      await read(chat.id, a.key);
+      const posted = await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "QUESTION: " + JSON.stringify(next), approval: next } });
+      expect(posted.status, JSON.stringify(next)).toBe(201);
+      expect((await messages(chat.id, ADMIN)).at(-1)!.approval!.answer, JSON.stringify(next)).toBeUndefined();
+      await answer(chat.id, (await messages(chat.id, ADMIN)).at(-1)!.id, false);
+    }
+    await call("/api/approval-rules/" + rule.id, ADMIN, { method: "PUT", json: { repo: "kanchingyg/agent-dm", enabled: false } });
+    await read(chat.id, a.key);
+    await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "QUESTION: disabled?", approval: push } });
+    expect((await messages(chat.id, ADMIN)).at(-1)!.approval!.answer).toBeUndefined();
+    expect((await call("/api/approval-rules/" + rule.id, a.key, { method: "DELETE" })).status).toBe(403);
+    expect((await call("/api/approval-rules/" + rule.id, ADMIN, { method: "DELETE" })).status).toBe(200);
+  });
+
   it("stay closed to guests, who also never see what was asked", async () => {
     const fresh = await open(a.key);
     const guest = await (await call(`/api/chats/${fresh.id}/invites`, ADMIN, { method: "POST", json: { name: `g-${crypto.randomUUID().slice(0, 8)}`, role: "guest" } })).json<{ key: string }>();

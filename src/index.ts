@@ -68,6 +68,13 @@ const voiceInput = z.object({
   key: z.string().trim().max(200).regex(/^(gsk_)?[A-Za-z0-9]{20,}$/, "paste a Mistral key, or a Groq key starting gsk_"),
 });
 const rulesInput = z.object({ readOnly: z.boolean(), extra: z.string().trim().max(1_000) });
+const approvalRuleInput = z.object({
+  chat_id: z.string().trim().min(1).max(80),
+  repo: z.string().trim().min(1).max(200),
+  branch: z.string().trim().min(1).max(100),
+  enabled: z.boolean().optional(),
+});
+const approvalRulePatch = approvalRuleInput.partial();
 const pushInput = z.object({
   endpoint: z.url({ protocol: /^https$/ }).max(2_000),
   keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }).optional(),
@@ -206,6 +213,23 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     ownerOnly(caller);
     if (request.method === "PUT") await directory().setRules(await body(request, rulesInput));
     return json(await directory().rules());
+  }
+  if (url.pathname === "/api/approval-rules" && (request.method === "GET" || request.method === "POST")) {
+    ownerOnly(caller);
+    if (request.method === "POST") return json(await directory().addApprovalRule(await body(request, approvalRuleInput)), 201);
+    return json({ rules: await directory().approvalRules() });
+  }
+  const approvalRule = /^\/api\/approval-rules\/(\d{1,15})$/.exec(url.pathname);
+  if (approvalRule && (request.method === "PUT" || request.method === "DELETE")) {
+    ownerOnly(caller);
+    const id = Number(approvalRule[1]);
+    if (request.method === "DELETE") {
+      if (!(await directory().removeApprovalRule(id))) throw notFound();
+      return json({ ok: true });
+    }
+    const updated = await directory().setApprovalRule(id, await body(request, approvalRulePatch));
+    if (!updated) throw notFound();
+    return json(updated);
   }
   if (url.pathname === "/api/push") {
     ownerOnly(caller);

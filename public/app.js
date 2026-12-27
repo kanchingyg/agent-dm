@@ -1174,28 +1174,36 @@ async function setReaction(id, emoji) {
 
 // What an agent wants a yes for. Your tap is sent as a message from you, and it counts once.
 function approvalCard(m) {
-  const { action, target, undo } = m.approval;
-  const card = el("div", { className: "approval", role: "group", ariaLabel: "Approval request" },
-    el("b", { textContent: action }),
+  const { action, target, undo, kind, repo, branch, force } = m.approval;
+  const detail = el("div", { className: "approval-detail", hidden: true },
     el("span", { textContent: target }),
-    ...(undo ? [el("span", { className: "muted", textContent: "Undo: " + undo })] : []),
-    el("div", { className: "approval-end" }));
+    ...(undo ? [el("span", { className: "muted", textContent: undo })] : []),
+    ...(kind || repo || branch || force !== undefined ? [el("span", { className: "muted", textContent: [kind, repo, branch, force === true ? "force" : force === false ? "normal" : ""].filter(Boolean).join(" · ") })] : []));
+  const more = el("button", { type: "button", className: "approval-more", textContent: action, ariaExpanded: "false",
+    onclick: () => {
+      detail.hidden = !detail.hidden;
+      more.setAttribute("aria-expanded", String(!detail.hidden));
+    } });
+  const card = el("div", { className: "approval", role: "group", ariaLabel: "Approval request" },
+    el("div", { className: "approval-row" }, more, el("div", { className: "approval-end" })),
+    detail);
   paintApproval(card, m.id, m.approval);
   return card;
 }
 
-function paintApproval(card, id, { answer, answered_at, expires_at }) {
-  const state = answer || (Date.parse(expires_at) <= Date.now() ? "expired" : "open");
+function paintApproval(card, id, { answer, answered_at, expires_at, approved_by }) {
+  const state = (answer || (Date.parse(expires_at) <= Date.now() ? "expired" : "open")) + (approved_by ? ":rule" : "");
   if (card.dataset.state === state) return;
   card.dataset.state = state;
   const button = (label, yes) => el("button", { type: "button", className: yes ? "primary" : "", textContent: label, onclick: () => answerApproval(card, id, yes) });
-  card.lastElementChild.replaceChildren(...(state === "open" ? [button("No", false), button("Yes", true)]
-    : [el("span", { className: "muted", textContent: state === "expired" ? "Expired, not approved" : "You said " + state + ", " + when(answered_at) })]));
+  const end = card.querySelector(".approval-end");
+  end.replaceChildren(...(state === "open" ? [button("No", false), button("Yes", true)]
+    : [el("span", { className: "muted", textContent: state === "expired" ? "Expired" : approved_by ? "Approved by rule" : "You said " + answer + ", " + when(answered_at) })]));
 }
 
 async function answerApproval(card, id, yes) {
   const chat = currentId;
-  const buttons = [...card.querySelectorAll("button")];
+  const buttons = [...card.querySelectorAll(".approval-end button")];
   for (const b of buttons) b.disabled = true;
   try {
     await api(chatUrl(chat, "/messages/" + id + "/approval"), { method: "PUT", body: { yes } });
@@ -2542,13 +2550,51 @@ for (const { root } of logos) root.addEventListener("pointerenter", () => runLog
 
 /* ---------- agent rules ---------- */
 
+let editingRule = 0;
+async function paintApprovalRules() {
+  const { rules } = await api("/api/approval-rules");
+  $("approval-rules").replaceChildren(...rules.map((rule) => el("div", { className: "approval-rule" },
+    el("span", { textContent: (rule.enabled ? "On" : "Off") + " · push " + rule.repo + " " + rule.branch }),
+    el("span", { className: "muted", textContent: rule.chat_id }),
+    el("div", { className: "row" },
+      el("button", { type: "button", textContent: rule.enabled ? "Disable" : "Enable", onclick: () => guard($("approval-rule-add"), "approval-rule-error", async () => {
+        await api("/api/approval-rules/" + rule.id, { method: "PUT", body: { enabled: !rule.enabled } });
+        await paintApprovalRules();
+      }) }),
+      el("button", { type: "button", textContent: "Change", onclick: () => {
+        editingRule = rule.id;
+        $("approval-rule-chat").value = rule.chat_id;
+        $("approval-rule-repo").value = rule.repo;
+        $("approval-rule-branch").value = rule.branch;
+        $("approval-rule-add").textContent = "Save rule";
+      } }),
+      el("button", { type: "button", textContent: "Remove", onclick: () => guard($("approval-rule-add"), "approval-rule-error", async () => {
+        await api("/api/approval-rules/" + rule.id, { method: "DELETE" });
+        await paintApprovalRules();
+      }) })))));
+}
+
 $("rules").addEventListener("click", async () => {
   $("rules-error").textContent = "";
+  $("approval-rule-error").textContent = "";
   $("rules-dialog").showModal();
   await guard($("rules-save"), "rules-error", async () => {
     const rules = await api("/api/rules");
     $("rules-readonly").checked = rules.readOnly;
     $("rules-extra").value = rules.extra;
+    await paintApprovalRules();
+  });
+});
+$("approval-rule-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  guard($("approval-rule-add"), "approval-rule-error", async () => {
+    const body = { chat_id: $("approval-rule-chat").value, repo: $("approval-rule-repo").value, branch: $("approval-rule-branch").value };
+    if (editingRule) await api("/api/approval-rules/" + editingRule, { method: "PUT", body });
+    else await api("/api/approval-rules", { method: "POST", body });
+    editingRule = 0;
+    $("approval-rule-add").textContent = "Add rule";
+    $("approval-rule-form").reset();
+    await paintApprovalRules();
   });
 });
 $("rules-form").addEventListener("submit", (event) => {

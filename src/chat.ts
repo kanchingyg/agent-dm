@@ -23,8 +23,16 @@ export type Message = {
   approval?: Approval;
 };
 /** What an agent wants Owner to say yes to. `answer` is missing until Owner taps Yes or No. */
-export type ApprovalAsk = { action: string; target: string; undo?: string };
-export type Approval = ApprovalAsk & { answer?: "yes" | "no"; answered_at?: string; expires_at: string };
+export type ApprovalAsk = {
+  action: string;
+  target: string;
+  undo?: string;
+  kind?: "push" | "force_push" | "delete" | "spend" | "deploy" | "other";
+  repo?: string;
+  branch?: string;
+  force?: boolean;
+};
+export type Approval = ApprovalAsk & { answer?: "yes" | "no"; answered_at?: string; expires_at: string; approved_by?: number };
 export type Note = { name: string; text: string };
 export type FolderFile = { id: number; name: string; version: number; updated_at: string; updated_by: string };
 export type FolderDoc = FolderFile & { text: string };
@@ -92,7 +100,7 @@ export class Chat extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS files_by_message ON files(message_id);
       CREATE TABLE IF NOT EXISTS reactions(message_id INTEGER NOT NULL, who TEXT NOT NULL COLLATE NOCASE, emoji TEXT NOT NULL, PRIMARY KEY(message_id, who)) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS approvals(message_id INTEGER PRIMARY KEY, action TEXT NOT NULL, target TEXT NOT NULL, undo TEXT, asked_at INTEGER NOT NULL, answer TEXT, answered_at INTEGER);
+      CREATE TABLE IF NOT EXISTS approvals(message_id INTEGER PRIMARY KEY, action TEXT NOT NULL, target TEXT NOT NULL, undo TEXT, asked_at INTEGER NOT NULL, answer TEXT, answered_at INTEGER, kind TEXT, repo TEXT, branch TEXT, force INTEGER, approved_by INTEGER);
       CREATE TABLE IF NOT EXISTS sections(from_id INTEGER PRIMARY KEY, to_id INTEGER NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, owner_ids TEXT NOT NULL, by TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS compacting(id INTEGER PRIMARY KEY CHECK(id = 1), who TEXT NOT NULL COLLATE NOCASE, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY AUTOINCREMENT, claim TEXT NOT NULL, value TEXT NOT NULL, source TEXT, message_id INTEGER, by TEXT NOT NULL, created_at INTEGER NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0, replaced_by INTEGER, embedding BLOB);
@@ -104,6 +112,10 @@ export class Chat extends DurableObject<Env> {
     `);
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(messages)").toArray();
     if (!columns.some((c) => c.name === "reply_to")) this.sql.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
+    const approvalCols = this.sql.exec<{ name: string }>("PRAGMA table_info(approvals)").toArray();
+    for (const name of ["kind", "repo", "branch"] as const) if (!approvalCols.some((c) => c.name === name)) this.sql.exec(`ALTER TABLE approvals ADD COLUMN ${name} TEXT`);
+    if (!approvalCols.some((c) => c.name === "force")) this.sql.exec("ALTER TABLE approvals ADD COLUMN force INTEGER");
+    if (!approvalCols.some((c) => c.name === "approved_by")) this.sql.exec("ALTER TABLE approvals ADD COLUMN approved_by INTEGER");
   }
 
   /** Short titles of Owner's messages, by message id. */
@@ -161,7 +173,18 @@ export class Chat extends DurableObject<Env> {
     for (const data of images) this.sql.exec("INSERT INTO images(message_id, data) VALUES (?, ?)", row.id, data);
     for (const file of files) this.sql.exec("INSERT INTO files(message_id, name, data) VALUES (?, ?, ?)", row.id, file.name, file.text);
     if (approval) {
-      this.sql.exec("INSERT INTO approvals(message_id, action, target, undo, asked_at) VALUES (?, ?, ?, ?, ?)", row.id, approval.action, approval.target, approval.undo ?? null, row.created_at);
+      this.sql.exec(
+        "INSERT INTO approvals(message_id, action, target, undo, asked_at, kind, repo, branch, force) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        row.id,
+        approval.action,
+        approval.target,
+        approval.undo ?? null,
+        row.created_at,
+        approval.kind ?? null,
+        approval.repo ?? null,
+        approval.branch ?? null,
+        approval.force === undefined ? null : approval.force ? 1 : 0,
+      );
     }
     this.markRead(sender, row.id);
     for (const wake of this.waiters) wake();
@@ -172,29 +195,45 @@ export class Chat extends DurableObject<Env> {
    * Owner's one answer to an approval card, posted as a message so it wakes who asked. No await in here, so two
    * taps cannot both count. The text names only the message: a guest may read Owner's messages, but not the card.
    */
-  answer(owner: string, messageId: number, yes: boolean): SendResult | { error: "answered" | "expired" } {
+  answer(owner: string, messageId: number, yes: boolean, approvedBy: number | null = null): SendResult | { error: "answered" | "expired" } {
     const card = this.approvals(messageId, messageId)[messageId];
     if (!card) return { error: "no_such_message" };
     if (card.answer) return { error: "answered" };
     if (Date.parse(card.expires_at) <= Date.now()) return { error: "expired" };
-    this.sql.exec("UPDATE approvals SET answer = ?, answered_at = ? WHERE message_id = ?", yes ? "yes" : "no", Date.now(), messageId);
+    this.sql.exec("UPDATE approvals SET answer = ?, answered_at = ?, approved_by = ? WHERE message_id = ?", yes ? "yes" : "no", Date.now(), yes ? approvedBy : null, messageId);
     return this.send(owner, "human", yes ? `YES to message ${messageId}: do exactly what it asks, once.` : `NO to message ${messageId}: do not do it.`, [], messageId);
   }
 
   private approvals(from: number, to: number): Record<number, Approval> {
-    const rows = this.sql.exec<{ message_id: number; action: string; target: string; undo: string | null; asked_at: number; answer: "yes" | "no" | null; answered_at: number | null }>(
-      "SELECT * FROM approvals WHERE message_id BETWEEN ? AND ?",
-      from,
-      to,
-    );
+    const rows = this.sql
+      .exec<{
+        message_id: number;
+        action: string;
+        target: string;
+        undo: string | null;
+        asked_at: number;
+        answer: "yes" | "no" | null;
+        answered_at: number | null;
+        kind: string | null;
+        repo: string | null;
+        branch: string | null;
+        force: number | null;
+        approved_by: number | null;
+      }>("SELECT * FROM approvals WHERE message_id BETWEEN ? AND ?", from, to)
+      .toArray();
     return Object.fromEntries(
-      rows.toArray().map(({ message_id, action, target, undo, asked_at, answer, answered_at }) => [
+      rows.map(({ message_id, action, target, undo, asked_at, answer, answered_at, kind, repo, branch, force, approved_by }) => [
         message_id,
         {
           action,
           target,
           ...(undo && { undo }),
+          ...(kind && { kind: kind as ApprovalAsk["kind"] }),
+          ...(repo && { repo }),
+          ...(branch && { branch }),
+          ...(force !== null && { force: force === 1 }),
           ...(answer && { answer, answered_at: new Date(answered_at!).toISOString() }),
+          ...(approved_by && { approved_by }),
           expires_at: new Date(asked_at + APPROVAL_MS).toISOString(),
         },
       ]),
@@ -203,7 +242,15 @@ export class Chat extends DurableObject<Env> {
 
   private sameApproval(messageId: number, asked: ApprovalAsk | null): boolean {
     const stored = this.approvals(messageId, messageId)[messageId];
-    return stored?.action === asked?.action && stored?.target === asked?.target && stored?.undo === asked?.undo;
+    return (
+      stored?.action === asked?.action &&
+      stored?.target === asked?.target &&
+      stored?.undo === asked?.undo &&
+      stored?.kind === asked?.kind &&
+      stored?.repo === asked?.repo &&
+      stored?.branch === asked?.branch &&
+      Boolean(stored?.force) === Boolean(asked?.force)
+    );
   }
 
   /** Oldest first. Without `after`, the latest `limit`. Holds up to `wait` seconds if there is nothing. */
