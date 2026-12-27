@@ -442,9 +442,12 @@ main.is-home :is(header,.bar,#login form){-webkit-backdrop-filter:none;backdrop-
   .msg{animation:none}
   .ask:is(.waiting,.read,.working) .avatar,.who.pinged .avatar{animation:none}
 }
+html.vv-lock{overflow:hidden}
+html.vv-lock body{overflow:hidden;overscroll-behavior:none}
 @media (max-width:700px){
-  #app.mobile-vv{height:100dvh;overflow:hidden}
-  #app.mobile-vv>main.vv-fit{flex:none;width:100%;overflow:hidden;min-height:0}
+  #app.mobile-vv{display:flex;overflow:hidden;padding-top:0;width:100%;min-height:0}
+  #app.mobile-vv>main.vv-fit{flex:1;width:100%;min-height:0;overflow:hidden;margin-top:0!important}
+  #app.mobile-vv>main>header{padding-top:max(var(--s1),env(safe-area-inset-top))}
   aside{position:fixed;inset:0 auto 0 0;z-index:2;width:min(300px,85vw);padding-top:max(var(--s3),env(safe-area-inset-top));transform:translateX(-100%);visibility:hidden;transition:transform var(--slow) var(--ease),visibility var(--slow)}
   #app.side-open aside{transform:none;visibility:visible;box-shadow:0 0 40px rgb(0 0 0/.35)}
   header{column-gap:var(--s1);padding:0 var(--s1)}

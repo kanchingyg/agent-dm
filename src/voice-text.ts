@@ -13,7 +13,7 @@ export function composeAtCaret(before: string, after: string, committed: string,
   return before + gapBefore + spoken + gapAfter + after;
 }
 
-/** After dictation ends, keep committed speech in the field (drop unfinalized interim). */
+/** Legacy helper; live dictation stop keeps the textarea as-is (including interim). */
 export function finalizeAtCaret(before: string, after: string, committed: string): string {
   return composeAtCaret(before, after, committed, "");
 }

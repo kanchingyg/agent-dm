@@ -1869,6 +1869,12 @@ function voiceLive(session) {
 }
 /* voice-guard-end */
 
+/* voice-stop-keep-start */
+function shouldKeepComposerOnVoiceEnd(keepText, chatId, currentChatId) {
+  return keepText !== false && chatId === currentChatId;
+}
+/* voice-stop-keep-end */
+
 function abortVoiceSession() {
   voiceEpoch++;
   endVoiceSession(false);
@@ -1932,15 +1938,11 @@ function endVoiceSession(keepText) {
   }
   s.want = false;
   s.alive = false;
-  s.committed = "";
   voiceSession = null;
   setMicListening(false);
   if (s.mode === "speech") {
     stopRecognition(s.recognition);
-    if (keepText !== false && s.chatId === currentId) {
-      $("text").value = finalizeAtCaret(s.before, s.after, s.committed);
-      resizeText();
-    }
+    if (shouldKeepComposerOnVoiceEnd(keepText, s.chatId, currentId)) resizeText();
   } else {
     clearTimeout(s.limit);
     try {
@@ -2520,20 +2522,32 @@ function syncVisualViewport() {
   const main = document.querySelector("main");
   const vv = window.visualViewport;
   const mobile = matchMedia("(max-width:700px)").matches;
+  const root = document.documentElement;
   if (!app || !main || !vv || !mobile) {
+    root.classList.remove("vv-lock");
     app?.classList.remove("mobile-vv");
     main?.classList.remove("vv-fit");
+    app?.style.removeProperty("position");
+    app?.style.removeProperty("top");
+    app?.style.removeProperty("left");
+    app?.style.removeProperty("right");
+    app?.style.removeProperty("height");
     main?.style.removeProperty("height");
     main?.style.removeProperty("margin-top");
     return;
   }
+  root.classList.add("vv-lock");
   app.classList.add("mobile-vv");
   main.classList.add("vv-fit");
-  main.style.height = vv.height + "px";
-  main.style.marginTop = vv.offsetTop + "px";
+  app.style.position = "fixed";
+  app.style.left = "0";
+  app.style.right = "0";
+  app.style.top = vv.offsetTop + "px";
+  app.style.height = vv.height + "px";
+  main.style.height = "100%";
+  main.style.marginTop = "0";
   headH = -1;
   dockH = -1;
-  sizes.observe(main);
 }
 if (window.visualViewport) {
   for (const type of ["resize", "scroll"]) visualViewport.addEventListener(type, syncVisualViewport);
