@@ -22,7 +22,10 @@ export type Chat = {
   last_message_at: string | null;
   participants: string[];
   archived: boolean;
+  pinned: boolean;
   context: string;
+  /** What Owner made each agent responsible for here, by name. */
+  areas: Record<string, string>;
 };
 
 type ChatRow = {
@@ -34,7 +37,9 @@ type ChatRow = {
   last_message_at: number | null;
   participants: string;
   archived: number;
+  pinned: number;
   context: string;
+  areas: string;
 };
 
 export type Webhook = { url: string; token: string };
@@ -69,14 +74,16 @@ const toAsk = ({ at, read_at, working, stalled, ...row }: AskRow): Ask => ({
   since: new Date(read_at ?? at).toISOString(),
 });
 /** A message as Directory needs it. `replied` is whose message it replies to. */
-export type Sent = { chatId: string; messageId: number; at: number; sender: string; guest: boolean; fromPerson: boolean; text: string; replied: string | null };
+export type Sent = { chatId: string; messageId: number; at: number; sender: string; guest: boolean; fromPerson: boolean; text: string; replied: string | null; replyTo: number | null };
 export type Rules = { readOnly: boolean; extra: string };
 
 export const CHATS_PER_HOUR = 5;
 
 const SELECT_CHAT = `SELECT c.*,
   (SELECT json_group_array(participant) FROM members WHERE chat_id = c.id) AS participants,
-  EXISTS(SELECT 1 FROM archived WHERE chat_id = c.id) AS archived
+  EXISTS(SELECT 1 FROM archived WHERE chat_id = c.id) AS archived,
+  EXISTS(SELECT 1 FROM pinned WHERE chat_id = c.id) AS pinned,
+  (SELECT json_group_object(participant, area) FROM areas WHERE chat_id = c.id) AS areas
   FROM chats c`;
 
 const SELECT_ASK = "SELECT chat_id, message_id, asker, target, at, read_at, working, stalled FROM asks";
@@ -87,6 +94,8 @@ const toChat = (row: ChatRow): Chat => ({
   last_message_at: row.last_message_at === null ? null : new Date(row.last_message_at).toISOString(),
   participants: JSON.parse(row.participants),
   archived: row.archived === 1,
+  pinned: row.pinned === 1,
+  areas: JSON.parse(row.areas),
   context: row.context ?? "",
 });
 
@@ -116,6 +125,8 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS entries(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, tool TEXT NOT NULL, place TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS entries_session ON entries(session, id);
       CREATE TABLE IF NOT EXISTS archived(chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS pinned(chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS areas(chat_id TEXT NOT NULL, participant TEXT NOT NULL COLLATE NOCASE, area TEXT NOT NULL, PRIMARY KEY(chat_id, participant)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS approval_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, enabled INTEGER NOT NULL, chat_id TEXT NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, branch TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
@@ -127,6 +138,7 @@ export class Directory extends DurableObject<Env> {
     const askCols = this.sql.exec<{ name: string }>("PRAGMA table_info(asks)").toArray();
     if (!askCols.some((c) => c.name === "told")) this.sql.exec("ALTER TABLE asks ADD COLUMN told INTEGER NOT NULL DEFAULT 0");
     if (!askCols.some((c) => c.name === "told_at")) this.sql.exec("ALTER TABLE asks ADD COLUMN told_at INTEGER NOT NULL DEFAULT 0");
+    if (!askCols.some((c) => c.name === "shared")) this.sql.exec("ALTER TABLE asks ADD COLUMN shared INTEGER NOT NULL DEFAULT 0");
     const wakeCols = this.sql.exec<{ name: string }>("PRAGMA table_info(waking)").toArray();
     if (!wakeCols.some((c) => c.name === "retry_at")) this.sql.exec("ALTER TABLE waking ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0");
     const batchCols = this.sql.exec<{ name: string }>("PRAGMA table_info(wake_batch)").toArray();
@@ -274,7 +286,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   private dropPerson(name: string) {
-    for (const table of ["seats", "members", "webhooks", "profiles", "waking", "wake_queue", "wake_batch", "wake_limit", "last_ring", "notes", "icons"]) {
+    for (const table of ["seats", "members", "webhooks", "profiles", "waking", "wake_queue", "wake_batch", "wake_limit", "last_ring", "notes", "icons", "areas"]) {
       this.sql.exec(`DELETE FROM ${table} WHERE participant = ?`, name);
     }
     this.sql.exec("DELETE FROM asks WHERE ? IN (target, asker)", name);
@@ -456,6 +468,7 @@ export class Directory extends DurableObject<Env> {
       chat_id: chatId,
       title: chat?.title,
       ...(chat?.context && { saved_context: chat.context }),
+      ...(chat && Object.keys(chat.areas).length && { areas: chat.areas }),
       recent: brief.recent,
       files: brief.files,
       ...(Object.keys(session.notes).length && { session: session.notes, session_version: session.version }),
@@ -695,9 +708,9 @@ export class Directory extends DurableObject<Env> {
    * An FYI:, or a message to someone else, says the sender is still on it. An ANSWER: or DONE: settles what a
    * person asked whoever it names, since they read everything.
    */
-  private track({ chatId, messageId, at, sender, guest, fromPerson, text, replied }: Sent, members: string[], named: string[]): string[] {
+  private track({ chatId, messageId, at, sender, guest, fromPerson, text, replied, replyTo }: Sent, members: string[], named: string[]): string[] {
     this.sql.exec("DELETE FROM asks WHERE at < ?", at - ASK_KEPT_MS);
-    const open = this.sql.exec<AskRow>(`${SELECT_ASK} WHERE chat_id = ? AND target = ? AND message_id < ?`, chatId, sender, messageId).toArray();
+    const open = this.sql.exec<AskRow>(`${SELECT_ASK} WHERE chat_id = ? AND target = ? AND message_id < ? ORDER BY message_id`, chatId, sender, messageId).toArray();
     const progress = /^\s*FYI\b/i.test(text);
     const agents = new Set(this.sql.exec<{ name: string }>("SELECT name FROM participants WHERE kind = 'agent'").toArray().map((p) => p.name));
     const settles = /^\s*(ANSWER|DONE)\b/i.test(text);
@@ -707,15 +720,23 @@ export class Directory extends DurableObject<Env> {
     for (const a of answered) this.sql.exec("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND target = ?", chatId, a.message_id, sender);
     if (answered.length) this.release(sender);
     if (answered.length < open.length) this.working(chatId, sender);
+    // Where Owner set areas, a message that named nobody is for whoever it fits, so one answer settles it for all.
+    if (settles) {
+      // Only the message it replies to, or the newest it owed: an earlier one may fit another agent.
+      const settled = replyTo ?? answered.at(-1)?.message_id ?? 0;
+      const others = this.sql.exec<{ target: string }>("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND shared = 1 RETURNING target", chatId, settled).toArray();
+      for (const { target } of others) this.release(target);
+    }
     const askers = answered.map((a) => a.asker);
     // An agent's update asks for nothing back, nor does its answer unless it also asks a question. Otherwise two agents would owe each other forever.
     const asksBack = fromPerson || !/^\s*(FYI|ANSWER|DONE)\b/i.test(text) || (/^\s*ANSWER\b/i.test(text) && /\?(\s|$)/.test(text));
     if (guest || !asksBack) return askers;
 
     const asked = named.length || !fromPerson ? named : members;
+    const shared = asked === members && this.sql.exec("SELECT 1 FROM areas WHERE chat_id = ? LIMIT 1", chatId).toArray().length > 0 ? 1 : 0;
     for (const target of asked) {
       if (target === sender || !agents.has(target)) continue;
-      this.sql.exec("INSERT OR IGNORE INTO asks(chat_id, message_id, target, asker, at) VALUES (?, ?, ?, ?, ?)", chatId, messageId, target, sender, at);
+      this.sql.exec("INSERT OR IGNORE INTO asks(chat_id, message_id, target, asker, at, shared) VALUES (?, ?, ?, ?, ?, ?)", chatId, messageId, target, sender, at, shared);
       void this.schedule();
     }
     return askers;
@@ -889,12 +910,23 @@ export class Directory extends DurableObject<Env> {
     if (due.length) void this.schedule();
   }
 
-  updateChat(chatId: string, title: string | undefined, archived: boolean | undefined, context: string | undefined): Chat | null {
+  updateChat(chatId: string, title: string | undefined, archived: boolean | undefined, context: string | undefined, pinned?: boolean): Chat | null {
     if (!this.chat(chatId)) return null;
     if (title !== undefined) this.sql.exec("UPDATE chats SET title = ? WHERE id = ?", title, chatId);
     if (context !== undefined) this.sql.exec("UPDATE chats SET context = ? WHERE id = ?", context, chatId);
     if (archived === true) this.sql.exec("INSERT OR IGNORE INTO archived VALUES (?)", chatId);
     if (archived === false) this.sql.exec("DELETE FROM archived WHERE chat_id = ?", chatId);
+    if (pinned === true) this.sql.exec("INSERT OR IGNORE INTO pinned VALUES (?)", chatId);
+    if (pinned === false) this.sql.exec("DELETE FROM pinned WHERE chat_id = ?", chatId);
+    return this.chat(chatId);
+  }
+
+  /** An empty area removes it. Null means that participant is not in the chat. */
+  setArea(chatId: string, name: string, area: string): Chat | null {
+    const member = this.sql.exec<{ participant: string }>("SELECT participant FROM members WHERE chat_id = ? AND participant = ?", chatId, name).toArray()[0];
+    if (!member) return null;
+    if (area) this.sql.exec("INSERT OR REPLACE INTO areas VALUES (?, ?, ?)", chatId, member.participant, area);
+    else this.sql.exec("DELETE FROM areas WHERE chat_id = ? AND participant = ?", chatId, name);
     return this.chat(chatId);
   }
 
@@ -905,17 +937,17 @@ export class Directory extends DurableObject<Env> {
       this.removeSeat(participant);
     }
     this.sql.exec("DELETE FROM members WHERE chat_id = ?", chatId);
-    this.sql.exec("DELETE FROM archived WHERE chat_id = ?", chatId);
+    for (const table of ["archived", "pinned", "areas"]) this.sql.exec(`DELETE FROM ${table} WHERE chat_id = ?`, chatId);
     this.sql.exec("DELETE FROM asks WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM wake_queue WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM chats WHERE id = ?", chatId);
     return true;
   }
 
-  /** `name` null means the owner: every chat. */
+  /** Pinned first. `name` null means the owner: every chat. */
   listChats(name: string | null): Chat[] {
     const where = name === null ? "" : "WHERE c.id IN (SELECT chat_id FROM members WHERE participant = ?)";
-    const order = "ORDER BY COALESCE(c.last_message_at, c.created_at) DESC";
+    const order = "ORDER BY pinned DESC, COALESCE(c.last_message_at, c.created_at) DESC";
     return this.sql
       .exec<ChatRow>(`${SELECT_CHAT} ${where} ${order}`, ...(name === null ? [] : [name]))
       .toArray()

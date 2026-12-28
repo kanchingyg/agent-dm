@@ -71,7 +71,7 @@ function restoreDraft() {
   setNotes(noteDrafts.get(draftKey()) || saved.notes || []);
   setReply(saved.reply || null);
   resizeText();
-  restoreShots();
+  return restoreShots();
 }
 
 function clearDraft(id) {
@@ -145,8 +145,11 @@ async function login(key, remember) {
   setPeople(directory.participants);
   startRefresh();
   const before = solo || localStorage.getItem(PLACE);
-  if (before) openChat(before);
+  if (arrival) goTo(arrival.chat, arrival.message);
+  else if (before) openChat(before);
   else restoreDraft();
+  arrival = null;
+  offerShared();
   if (!solo && localStorage.getItem("agent-dm-side")) openSide(localStorage.getItem("agent-dm-side"));
 }
 
@@ -174,6 +177,8 @@ function logout(message = "") {
   shotDrafts.clear();
   noteDrafts.clear();
   clearShotStore();
+  takeShared();
+  clearSearch();
   renderChats();
   showLogin(message);
 }
@@ -230,6 +235,7 @@ function chatItem(c) {
       showMenu(c, e.clientX || button.getBoundingClientRect().left, e.clientY || button.getBoundingClientRect().bottom);
     } },
     el("span", { textContent: (selecting ? (picked.has(c.id) ? "☑ " : "☐ ") : "") + c.title }),
+    ...(c.pinned ? [el("span", { className: "pin", title: "Pinned" }, icon(PIN))] : []),
     el("span", { className: "sub", textContent:
       [c.participants.join(", ") || "Only you", c.last_message_at ? when(c.last_message_at) : ""].filter(Boolean).join(" · ") }));
   button.dataset.chat = c.id;
@@ -254,6 +260,8 @@ function chatItem(c) {
     onclick: (e) => { const box = e.currentTarget.getBoundingClientRect(); showMenu(c, box.left, box.bottom); } });
   return el("li", {}, button, more);
 }
+
+const PIN = "M9 3h6l-1 6 4 4v2H6v-2l4-4zM12 15v6";
 
 function renderChats() {
   if ($("chats").querySelector("input")) return; // a name is being edited
@@ -347,6 +355,7 @@ function showMenu(c, x, y, fromHeader = false) {
   popup(x, y, [
     ...(matchMedia("(min-width:900px)").matches ? [item("Open to the side", () => openSide(c.id))] : []),
     item("Rename", () => editTitle($("chats").querySelector('[data-chat="' + CSS.escape(c.id) + '"]'), c)),
+    item(c.pinned ? "Unpin" : "Pin", () => changeChats([c.id], { method: "PATCH", body: { pinned: !c.pinned } })),
     item("Chat context", () => editContext(c)),
     item("Open transcript", () => openTranscript(c)),
     item("Download as Markdown", () => downloadChat(c)),
@@ -554,6 +563,8 @@ function setSide(open) {
 let pinned = true;
 let lastTop = 0;
 let touchedAt = 0;
+let jumping = 0; // timer of a jump to a message: until it lands, being near the end does not mean staying there
+const atEnd = () => $("thread").scrollHeight - $("thread").scrollTop - $("thread").clientHeight < 80;
 const SCROLL_KEYS = ["ArrowUp", "PageUp", "Home", " "];
 for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) $("thread").addEventListener(type, (e) => {
   // A press counts only on the scrollbar, not on a message or its buttons.
@@ -565,7 +576,7 @@ const growth = new ResizeObserver(stick);
 growth.observe($("thread"));
 $("thread").addEventListener("scroll", () => {
   const { scrollTop, scrollHeight, clientHeight } = $("thread");
-  if (scrollHeight - scrollTop - clientHeight < 80) pinned = true;
+  if (!jumping && atEnd()) pinned = true;
   else if (scrollTop < lastTop && byHand()) pinned = false;
   else if (pinned) setTimeout(() => { if (byHand()) pinned = false; else stick(); }, 80); // Safari can report the wheel after the scroll
   lastTop = scrollTop;
@@ -582,6 +593,8 @@ function paintJump() {
 }
 
 function jumpToLatest() {
+  clearTimeout(jumping);
+  jumping = 0;
   pinned = true;
   stick();
   paintJump();
@@ -645,7 +658,8 @@ function paintBusy() {
 
 function whoTitle(name) {
   const p = people.get(name);
-  return "Press to mention. " + (p?.silent ? "Pinged three times and never read: check its webhook or routine" : isPinged(name) ? "Pinged, has not read yet" : p?.wakes ? "Wakes on new messages" : name);
+  const area = areaOf(name);
+  return "Press to mention. " + (area ? area + ". " : "") + (p?.silent ? "Pinged three times and never read: check its webhook or routine" : isPinged(name) ? "Pinged, has not read yet" : p?.wakes ? "Wakes on new messages" : name);
 }
 
 function renderHeader() {
@@ -712,6 +726,9 @@ function closeChat() {
   history = false;
   noOlder = false;
   olderJob = null;
+  awaited = 0;
+  clearTimeout(jumping);
+  jumping = 0;
   pinned = true;
   setReply(null);
   $("text").value = "";
@@ -822,6 +839,8 @@ function labelOf(name) {
   const [a, b] = [label.toLowerCase(), name.toLowerCase()];
   return a.includes(b) || b.includes(a) ? "" : label;
 }
+// What the owner made it responsible for in the open chat.
+const areaOf = (name) => current()?.areas?.[name] || "";
 // Other people are marked as human.
 const tagText = (sender, kind) => (kind === "human" || kind === "guest" ? kind : labelOf(sender));
 
@@ -1043,7 +1062,11 @@ function addMessages(messages) {
 function showMessage(node) {
   touchedAt = Date.now();
   pinned = false;
-  node.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" });
+  clearTimeout(jumping);
+  jumping = setTimeout(() => { jumping = 0; pinned = atEnd(); }, 1200);
+  // A long glide would pass the top, load older messages and stop short.
+  const far = Math.abs(node.getBoundingClientRect().top) > 2 * $("thread").clientHeight;
+  node.scrollIntoView({ block: "start", behavior: far || matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" });
 }
 
 function turnLabel(node) {
@@ -1415,7 +1438,28 @@ async function reveal(id) {
     node = find();
     if ($("thread").querySelector(".msg")?.dataset.id === oldest) break;
   }
-  if (node && currentId === chat) showMessage(node);
+  if (!node || currentId !== chat) return;
+  showMessage(node);
+  node.classList.add("found");
+  setTimeout(() => node.classList.remove("found"), 2500);
+}
+
+// Opens a chat at one message, from a notification or a search result.
+let arrival = null; // where a notification pointed before login
+let awaited = 0;    // a message to show once the open chat has loaded up to it
+
+function goTo(chat, message) {
+  setSide(false);
+  if (currentId !== chat) openChat(chat);
+  awaited = message;
+  showAwaited();
+}
+
+function showAwaited() {
+  if (!awaited || !history || awaited > lastId) return;
+  const id = awaited;
+  awaited = 0;
+  reveal(id);
 }
 
 /* ---------- mentions ---------- */
@@ -1444,7 +1488,7 @@ function showChoices() {
     onpointerdown: (e) => e.preventDefault(), // keeps the caret in the box
     onpointermove: () => choose(i), onclick: () => mention(p.name) },
     avatar(p.name), el("span", { textContent: p.name }),
-    el("small", { textContent: currentId && !members.has(p.name) ? "Adds to this chat" : p.kind === "human" ? "Person" : labelOf(p.name) || (p.wakes ? "Wakes" : "No pings") }))));
+    el("small", { textContent: currentId && !members.has(p.name) ? "Adds to this chat" : p.kind === "human" ? "Person" : areaOf(p.name) || labelOf(p.name) || (p.wakes ? "Wakes" : "No pings") }))));
   choose(0);
 }
 
@@ -1503,6 +1547,7 @@ async function startPoll() {
       addMessages(data.messages);
       marks = { seen: data.seen, reactions: data.reactions, asks: data.asks, approvals: data.approvals || {} };
       renderMarks();
+      showAwaited();
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
       const empty = $("thread").querySelector(".empty");
       if (empty) empty.textContent = "No messages yet. Write one, then ask each agent to check its inbox.";
@@ -1710,13 +1755,133 @@ function setShots(next) {
   shots = next;
   $("shots").hidden = !shots.length;
   $("shots").replaceChildren(...shots.map((shot, i) => el("div", { className: "draft" },
-    ...(shot.url ? [el("img", { src: shot.url, alt: "Image " + (i + 1) })] : []),
-    el("button", { type: "button", textContent: "\u2715", ariaLabel: "Remove image " + (i + 1), onclick: () => {
+    ...(shot.url ? [el("button", { type: "button", className: "mark-up", title: "Mark up", ariaLabel: "Mark up image " + (i + 1), onclick: () => markUp(shot) }, el("img", { src: shot.url, alt: "" }))] : []),
+    el("button", { type: "button", className: "drop-shot", textContent: "\u2715", ariaLabel: "Remove image " + (i + 1), onclick: () => {
       setShots(shots.filter((s) => s !== shot));
       keepDraft();
       $("text").focus();
     } }))));
 }
+
+/* ---------- marks on an image ---------- */
+
+// Tap for a number, drag for a numbered box. The marks are drawn into the JPEG and their notes go in the message,
+// so an agent needs nothing new to read them.
+let marking = null; // { shot, base, image, marks: [{ n, x, y, x2, y2, note }], first, live }
+
+async function markUp(shot) {
+  try {
+    const base = shot.base || await shot.ready;
+    const image = await createImageBitmap(base);
+    // Numbers go on across images, so "3" means one thing in the message.
+    const first = shot.marks?.[0]?.n || 1 + Math.max(0, ...shots.flatMap((s) => (s === shot ? [] : (s.marks || []).map((m) => m.n))));
+    marking = { shot, base, image, marks: (shot.marks || []).map((m) => ({ ...m })), first, live: null };
+    $("markup-canvas").width = image.width;
+    $("markup-canvas").height = image.height;
+    drawMarks();
+    listMarks();
+    $("markup").showModal();
+  } catch {
+    $("status").textContent = "Could not open that image.";
+  }
+}
+
+function drawMarks() {
+  const canvas = $("markup-canvas");
+  const ink = canvas.getContext("2d");
+  const r = Math.max(12, Math.max(canvas.width, canvas.height) / 50);
+  ink.drawImage(marking.image, 0, 0);
+  ink.textAlign = "center";
+  ink.textBaseline = "middle";
+  ink.font = "700 " + r * 1.2 + "px Geist, system-ui, sans-serif";
+  for (const m of [...marking.marks, ...(marking.live ? [marking.live] : [])]) {
+    if (m.x2 !== undefined) {
+      for (const [color, width] of [["#fff", r / 2.4], ["#d92d20", r / 4.5]]) {
+        ink.strokeStyle = color;
+        ink.lineWidth = width;
+        ink.strokeRect(Math.min(m.x, m.x2), Math.min(m.y, m.y2), Math.abs(m.x2 - m.x), Math.abs(m.y2 - m.y));
+      }
+    }
+    // A box carries its number on the corner, kept inside the image.
+    const at = (v, max) => Math.min(max - r * 1.15, Math.max(r * 1.15, v));
+    const x = at(m.x2 === undefined ? m.x : Math.min(m.x, m.x2), canvas.width);
+    const y = at(m.y2 === undefined ? m.y : Math.min(m.y, m.y2), canvas.height);
+    ink.beginPath();
+    ink.arc(x, y, r, 0, Math.PI * 2);
+    ink.fillStyle = "#d92d20";
+    ink.fill();
+    ink.strokeStyle = "#fff";
+    ink.lineWidth = r / 6;
+    ink.stroke();
+    ink.fillStyle = "#fff";
+    ink.fillText(m.n, x, y + r * 0.06);
+  }
+}
+
+function listMarks() {
+  $("markup-undo").disabled = !marking.marks.length;
+  $("markup-hint").hidden = marking.marks.length > 0;
+  $("markup-notes").replaceChildren(...marking.marks.map((m) => el("label", {}, el("b", { textContent: m.n }),
+    el("input", { value: m.note, maxLength: 300, placeholder: "Note (optional)", ariaLabel: "Note for " + m.n, autocomplete: "off", oninput: (e) => { m.note = e.target.value; } }))));
+}
+
+const markPoint = (e) => {
+  const canvas = $("markup-canvas");
+  const box = canvas.getBoundingClientRect();
+  const clamp = (v, max) => Math.min(max, Math.max(0, v));
+  return [clamp((e.clientX - box.left) * canvas.width / box.width, canvas.width), clamp((e.clientY - box.top) * canvas.height / box.height, canvas.height)];
+};
+$("markup-canvas").addEventListener("pointerdown", (e) => {
+  if (!e.isPrimary || e.button) return;
+  $("markup-canvas").setPointerCapture(e.pointerId);
+  const [x, y] = markPoint(e);
+  marking.live = { n: marking.first + marking.marks.length, x, y, note: "", from: [e.clientX, e.clientY] };
+  drawMarks();
+});
+$("markup-canvas").addEventListener("pointermove", (e) => {
+  const live = marking?.live;
+  if (!live || !e.isPrimary) return;
+  // A finger trembles: only a real drag makes a box.
+  if (live.x2 === undefined && Math.hypot(e.clientX - live.from[0], e.clientY - live.from[1]) < 12) return;
+  [live.x2, live.y2] = markPoint(e);
+  drawMarks();
+});
+$("markup-canvas").addEventListener("pointerup", (e) => {
+  if (!marking?.live || !e.isPrimary) return;
+  marking.marks.push(marking.live);
+  marking.live = null;
+  drawMarks();
+  listMarks();
+  if (!matchMedia("(pointer: coarse)").matches) $("markup-notes").lastElementChild.querySelector("input").focus();
+});
+$("markup-canvas").addEventListener("pointercancel", () => { if (marking) { marking.live = null; drawMarks(); } });
+$("markup-undo").addEventListener("click", () => { marking.marks.pop(); drawMarks(); listMarks(); });
+$("markup").addEventListener("close", () => { marking?.image.close(); marking = null; });
+
+$("markup-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const { shot, base, marks } = marking;
+  const canvas = $("markup-canvas");
+  let blob = base;
+  if (marks.length) {
+    for (const quality of [0.9, 0.8, 0.65, 0.5, 0.35]) {
+      blob = await new Promise((done) => canvas.toBlob(done, "image/jpeg", quality));
+      if (blob && blob.size <= 400000) break;
+    }
+  }
+  if (!blob) { $("status").textContent = "The browser could not write the image."; $("markup").close(); return; }
+  const lines = marks.filter((m) => m.note.trim()).map((m) => m.n + ": " + m.note.trim()).join("\n");
+  const box = $("text");
+  // Marking the same image again replaces its earlier notes.
+  if (shot.lines && box.value.includes(shot.lines)) box.value = box.value.replace(shot.lines, () => lines);
+  else if (lines) box.value += (box.value && !box.value.endsWith("\n") ? "\n" : "") + lines;
+  const next = { url: URL.createObjectURL(blob), ready: Promise.resolve(blob), base, marks, lines };
+  setShots(shots.map((s) => (s === shot ? next : s)));
+  $("markup").close();
+  keepDraft();
+  resizeText();
+  box.focus();
+});
 
 // Compressed as soon as it is added, so sending has nothing left to do but upload.
 const NOTES_MAX = 3;
@@ -2294,6 +2459,7 @@ function personRow(p, members, group) {
       await renderPeople();
     }), { disabled: inChat });
     if (p.kind === "agent" && !p.wakes) button("Set up pings", () => showHook(p.name));
+    if (inChat && p.kind === "agent") row.append(areaBox(p.name));
     return row;
   }
   if (p.kind === "agent") button(p.wakes ? "Pings" : "Set up pings", () => showHook(p.name));
@@ -2306,6 +2472,25 @@ function personRow(p, members, group) {
   });
   drop("Delete");
   return row;
+}
+
+// Saved on leaving the box or on Enter. Empty means no area.
+function areaBox(name) {
+  const chatId = dialogChat;
+  const areas = () => chats.find((c) => c.id === chatId)?.areas || {};
+  const box = el("input", { className: "area", value: areas()[name] || "", maxLength: 120, placeholder: "Responsible for…", ariaLabel: "What " + name + " is responsible for here", autocomplete: "off" });
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); box.blur(); } });
+  box.addEventListener("change", async () => {
+    $("people-error").textContent = "";
+    try {
+      const { chat } = await api(chatUrl(chatId, "/areas"), { method: "PUT", body: { name, area: box.value.trim() } });
+      chats = chats.map((c) => (c.id === chat.id ? chat : c));
+      renderHeader();
+    } catch (err) {
+      $("people-error").textContent = describe(err);
+    }
+  });
+  return box;
 }
 
 // Every Grok bot and every Duet channel is its own participant, so each needs its own name and key.
@@ -3030,12 +3215,126 @@ $("rules-form").addEventListener("submit", (event) => {
   });
 });
 
+/* ---------- search ---------- */
+
+// Lower case without accents and the same length, as in src/search.ts.
+const fold = (text) => text.replace(/[\u00c0-\u024f]/g, (c) => c.normalize("NFD")[0]).toLowerCase();
+let searchTimer = 0;
+let searchJob = null;
+
+function clearSearch() {
+  clearTimeout(searchTimer);
+  searchJob?.abort();
+  $("search").value = "";
+  $("found").hidden = true;
+  $("found").replaceChildren();
+  $("chats").hidden = false;
+}
+
+function marked(text, wanted) {
+  const folded = fold(text);
+  const out = [];
+  let from = 0;
+  while (from < text.length) {
+    const [at, size] = wanted.map((w) => [folded.indexOf(w, from), w.length]).filter(([i]) => i >= 0).sort((a, b) => a[0] - b[0] || b[1] - a[1])[0] || [];
+    if (at === undefined) break;
+    out.push(text.slice(from, at), el("mark", { textContent: text.slice(at, at + size) }));
+    from = at + size;
+  }
+  return [...out, text.slice(from)];
+}
+
+async function runSearch() {
+  searchJob?.abort();
+  const query = $("search").value.trim();
+  if (query.length < 2) {
+    $("found").hidden = true;
+    $("chats").hidden = false;
+    return;
+  }
+  const job = searchJob = new AbortController();
+  const wanted = fold(query).split(/\s+/);
+  const named = chats.filter((c) => wanted.every((w) => fold(c.title).includes(w))).map((c) =>
+    el("li", {}, el("button", { type: "button", onclick: () => openChat(c.id) }, el("span", {}, ...marked(c.title, wanted)), el("span", { className: "sub", textContent: "Chat" }))));
+  const show = (...items) => {
+    $("chats").hidden = true;
+    $("found").hidden = false;
+    $("found").replaceChildren(...named, ...items);
+  };
+  const note = (text) => el("li", { className: "muted", textContent: text });
+  try {
+    const { hits } = await api("/api/search?q=" + encodeURIComponent(query.slice(0, 100)), { signal: job.signal });
+    if (job.signal.aborted) return;
+    show(...hits.map((hit) => el("li", {}, el("button", { type: "button", onclick: () => goTo(hit.chat_id, hit.id) },
+      el("span", { className: "sub", textContent: [hit.title, hit.sender === "Owner" ? "You" : hit.sender, when(hit.created_at)].join(" · ") }),
+      el("span", { className: "hit" }, ...marked(hit.text, wanted))))), ...(hits.length || named.length ? [] : [note("Nothing found.")]));
+  } catch (err) {
+    if (!job.signal.aborted) show(note(describe(err)));
+  }
+}
+$("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
+$("search").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("search").value) { e.stopPropagation(); clearSearch(); }
+  if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); clearTimeout(searchTimer); runSearch(); }
+});
+
+/* ---------- shared from another app ---------- */
+
+// sw.js keeps what Android shares here until a chat is picked. It becomes a draft and is never sent by itself.
+const sharedStore = async (mode, run) => {
+  const db = await new Promise((resolve, reject) => {
+    const open = indexedDB.open("agentdm.shared", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("shared");
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction("shared", mode);
+      const request = run(tx.objectStore("shared"));
+      tx.oncomplete = () => resolve(request.result);
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally { db.close(); }
+};
+const takeShared = () => sharedStore("readwrite", (store) => store.delete("last")).catch(() => {});
+
+async function offerShared() {
+  if (solo) return;
+  const shared = await sharedStore("readonly", (store) => store.get("last")).catch(() => null);
+  if (!shared) return;
+  await refreshChats();
+  if (!adminKey) return;
+  const pick = async (open) => {
+    $("share-dialog").close();
+    open();
+    await restoreShots(); // the chat's own draft first, so this adds to it
+    const box = $("text");
+    if (shared.text) box.value += (box.value && !box.value.endsWith("\n") ? "\n" : "") + shared.text;
+    resizeText();
+    if (shared.files.length) await addShots(shared.files);
+    keepDraft();
+    box.focus();
+  };
+  const row = (title, sub, open) => el("button", { type: "button", onclick: () => pick(open) }, el("span", { textContent: title }), el("span", { className: "sub", textContent: sub }));
+  $("share-what").textContent = [shared.files.length && shared.files.map((f) => f.name).join(", "), shared.text && snippet(shared.text)].filter(Boolean).join(" · ");
+  $("share-list").replaceChildren(row("New chat", "Start one with this", startNewChat),
+    ...chats.filter((c) => !c.archived).map((c) => row(c.title, c.participants.join(", ") || "Only you", () => openChat(c.id))));
+  $("share-dialog").showModal();
+}
+$("share-dialog").addEventListener("close", takeShared);
+
 /* ---------- notifications ---------- */
 
 const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").then((registration) => registration.update());
 }
+navigator.serviceWorker?.addEventListener("message", ({ data }) => {
+  if (!data?.chat || solo) return;
+  if (adminKey) goTo(data.chat, data.message);
+  else arrival = data;
+});
 const subscription = async () => (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
 
 async function showNotifyState(note = "") {
@@ -3098,6 +3397,9 @@ document.addEventListener("visibilitychange", refreshIfStale);
 closeChat();
 restoreDraft();
 paintSendHint();
+const link = new URLSearchParams(location.search);
+if (!solo && link.has("chat")) arrival = { chat: link.get("chat"), message: Number(link.get("m")) || 0 };
+if (!solo && location.search) window.history.replaceState(null, "", "/"); // a reload should not jump again
 const saved = localStorage.getItem(STORE);
 if (saved) login(saved, false);
 else showLogin();

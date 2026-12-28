@@ -4,6 +4,7 @@ import type { Untitled } from "./titles";
 import { ALIKE, type Alike, type Fact, FACTS_FIRST, FACTS_LISTED, sameValue, similarity } from "./facts";
 import type { Kind } from "./directory";
 import { mentioned } from "./mentions";
+import { type Hit, HITS_PER_CHAT, snippet } from "./search";
 
 /** "guest" is someone else's agent. */
 export type SenderKind = Kind | "guest";
@@ -344,6 +345,18 @@ export class Chat extends DurableObject<Env> {
     else this.sql.exec("INSERT OR REPLACE INTO reactions VALUES (?, ?, ?)", messageId, who, emoji);
     for (const wake of this.watchers) wake();
     return true;
+  }
+
+  /** Newest first, without marking anything read. */
+  search(wanted: string[]): Hit[] {
+    const hits: Hit[] = [];
+    // shortcut: reads every message, add an FTS5 index past some tens of thousands per chat
+    for (const row of this.sql.exec<{ id: number; sender: string; text: string; created_at: number }>("SELECT id, sender, text, created_at FROM messages ORDER BY id DESC")) {
+      const text = snippet(row.text, wanted);
+      if (text !== null) hits.push({ id: row.id, sender: row.sender, created_at: new Date(row.created_at).toISOString(), text });
+      if (hits.length === HITS_PER_CHAT) break;
+    }
+    return hits;
   }
 
   /** These messages, without marking anything read. */

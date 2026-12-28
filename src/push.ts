@@ -1,4 +1,4 @@
-/** Web Push. A payload carries only a notice kind, never message text. */
+/** Web Push. A payload carries a notice kind and where to open it, never message text. */
 const b64 = (bytes: ArrayBuffer | Uint8Array) =>
   btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64 = (value: string) => {
@@ -64,7 +64,7 @@ export async function encryptPush(payload: string, p256dh: string, auth: string)
 }
 
 /** Returns the endpoints that are gone for good. */
-export async function push(targets: PushTarget[], keys: { publicKey: string; privateKey: JsonWebKey }, kind: Notice = "reply", chatId?: string): Promise<string[]> {
+export async function push(targets: PushTarget[], keys: { publicKey: string; privateKey: JsonWebKey }, kind: Notice = "reply", chatId?: string, messageId?: number): Promise<string[]> {
   if (!targets.length) return [];
   const key = await crypto.subtle.importKey("jwk", keys.privateKey, EC, false, ["sign"]);
   const part = (value: object) => b64(new TextEncoder().encode(JSON.stringify(value)));
@@ -82,7 +82,7 @@ export async function push(targets: PushTarget[], keys: { publicKey: string; pri
         let body: Uint8Array | undefined;
         if (p256dh && auth) {
           try {
-            body = await encryptPush(JSON.stringify(chatId ? { kind, chat_id: chatId } : { kind }), p256dh, auth);
+            body = await encryptPush(JSON.stringify({ kind, chat_id: chatId, message_id: messageId }), p256dh, auth);
             headers["Content-Encoding"] = "aes128gcm";
             headers["Content-Type"] = "application/octet-stream";
           } catch {

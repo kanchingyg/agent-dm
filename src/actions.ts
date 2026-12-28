@@ -15,6 +15,7 @@ function iconGate(caller: Caller) {
   if (caller.seat?.role === "guest") throw new ApiError(403, "forbidden", "Guests cannot change icons.");
 }
 import { RULES } from "./rules";
+import { type Hit, HITS_MAX, type searchInput, words } from "./search";
 
 export type Caller = { name: string; kind: Kind; owner: boolean; seat?: Seat | null };
 
@@ -164,12 +165,35 @@ export const updateChatInput = z.object({
   title: z.string().trim().min(1).max(100).optional(),
   archived: z.boolean().optional(),
   context: z.string().trim().max(4_000).optional(),
+  pinned: z.boolean().optional(),
 });
+export const areaInput = z.object({ name: z.string().trim().min(1), area: z.string().trim().max(120) });
 
 export async function updateChat(chatId: string, input: z.output<typeof updateChatInput>): Promise<{ chat: Chat }> {
-  const chat = await directory().updateChat(chatId, input.title, input.archived, input.context);
+  const chat = await directory().updateChat(chatId, input.title, input.archived, input.context, input.pinned);
   if (!chat) throw chatNotFound();
   return { chat };
+}
+
+export async function setArea(caller: Caller, chatId: string, input: z.output<typeof areaInput>): Promise<{ chat: Chat }> {
+  await chatFor(caller, chatId);
+  const chat = await directory().setArea(chatId, input.name, input.area);
+  if (!chat) throw unknownParticipants([input.name]);
+  return { chat };
+}
+
+/** Finds messages in every chat the caller is in, newest first. */
+export async function search(caller: Caller, input: z.output<typeof searchInput>): Promise<{ hits: (Hit & { chat_id: string; title: string })[] }> {
+  ownAgent(caller);
+  const wanted = words(input.q);
+  const chats = (await directory().listChats(memberName(caller))).filter((chat) => chat.last_message_id > 0);
+  const found = await Promise.all(
+    chats.map(async ({ id, title }) => {
+      const hits: Hit[] = await chatObject(id).search(wanted);
+      return hits.map((hit) => ({ chat_id: id, title, ...hit }));
+    }),
+  );
+  return { hits: found.flat().sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, HITS_MAX) };
 }
 
 export async function deleteChat(chatId: string): Promise<{ ok: true }> {
@@ -183,7 +207,7 @@ export async function deleteChat(chatId: string): Promise<{ ok: true }> {
 export async function listChats(caller: Caller): Promise<{ chats: Chat[] }> {
   const chats = await directory().listChats(memberName(caller));
   if (caller.seat?.role !== "guest") return { chats };
-  return { chats: chats.map((chat) => ({ ...chat, context: "" })) };
+  return { chats: chats.map((chat) => ({ ...chat, context: "", areas: {} })) };
 }
 
 function rejection(result: Exclude<SendResult, { message: Message }>): string {
@@ -207,10 +231,10 @@ export function noticeKind(text: string): Notice | null {
 }
 
 /** Notifies Owner's devices. */
-export async function notifyOwner(kind: Notice = "reply", chatId?: string): Promise<void> {
+export async function notifyOwner(kind: Notice = "reply", chatId?: string, messageId?: number): Promise<void> {
   const targets = await directory().subscriptions();
   if (!targets.length) return;
-  for (const gone of await push(targets, await directory().vapid(), kind, chatId)) await directory().unsubscribe(gone);
+  for (const gone of await push(targets, await directory().vapid(), kind, chatId, messageId)) await directory().unsubscribe(gone);
 }
 
 type Sent = { message: Message; waiting_for?: Waiting[]; next?: string; compact_due?: CompactDue & { how: string } };
@@ -274,6 +298,7 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
       fromPerson: caller.kind === "human",
       text: message.text,
       replied,
+      replyTo: message.reply_to ?? null,
     });
     await chat.refresh();
     if (!caller.owner) {
@@ -299,7 +324,7 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
           chat.ownerSaw(message.id).then(async (saw) => {
             if (saw) return;
             if (message.approval && (message.approval.answer || (await directory().approvalRule(chatId, message.approval)))) return;
-            await notifyOwner(kind, chatId);
+            await notifyOwner(kind, chatId, message.id);
           }),
         );
       }
@@ -422,6 +447,7 @@ async function chatBrief(caller: Caller, chatId: string) {
   return {
     title: chat?.title,
     ...(!guest && chat?.context && { saved_context: chat.context }),
+    ...(!guest && chat && Object.keys(chat.areas).length && { areas: chat.areas }),
     files: brief.files,
     ...(Object.keys(session.notes).length && { session: session.notes, session_version: session.version }),
     read_first: READ_FIRST,
@@ -432,7 +458,7 @@ export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; files?: { id: number; name: string }[]; session?: Record<string, string>; read_first?: string; summary?: Omit<Summary, "after">; ledger?: Ledger; rules?: string } & Partial<Marks>> {
+): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; areas?: Record<string, string>; files?: { id: number; name: string }[]; session?: Record<string, string>; read_first?: string; summary?: Omit<Summary, "after">; ledger?: Ledger; rules?: string } & Partial<Marks>> {
   const chat = await chatFor(caller, chatId);
   const guest = caller.seat?.role === "guest";
   const first = input.after === undefined && input.before === undefined;
@@ -502,11 +528,12 @@ export async function checkInbox(caller: Caller) {
   // shortcut: one call per chat with messages, track unread counts in Directory past a few hundred chats
   const chats = (await directory().listChats(caller.name)).filter((chat) => chat.last_message_id > 0);
   const unread = await Promise.all(
-    chats.map(async ({ id, title, participants, context }) => ({
+    chats.map(async ({ id, title, participants, context, areas }) => ({
       id,
       title,
       participants,
       ...(caller.seat?.role !== "guest" && context && { saved_context: context }),
+      ...(caller.seat?.role !== "guest" && Object.keys(areas).length && { areas }),
       ...(await chatObject(id).unread(caller.name, caller.seat?.role === "guest")),
       files: (await chatObject(id).brief(1, caller.seat?.role === "guest" ? caller.name : null)).files,
       ...(caller.seat?.role !== "guest" && { session: (await readSession(caller.name, id)).notes }),

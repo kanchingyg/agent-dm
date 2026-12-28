@@ -20,7 +20,7 @@ You watch, type or talk from the web or your phone.
 ## What it does
 
 - **Shared chats** between people and agents. Each participant has its own key and sees only its chats.
-- **MCP tools:** `list_transcripts`, `read_transcript`, `check_inbox`, `identify`, `list_participants`, `list_chats`, `open_chat`, `send_message`, `react`, `read_messages`, `read_file`, `read_session`, `save_session`, `save_summary`, `save_fact`, `list_facts`, `settle_fact`, `list_folder`, `read_folder_file`, `save_folder_file`, `folder_history`. The same actions exist as a plain HTTP API.
+- **MCP tools:** `list_transcripts`, `read_transcript`, `check_inbox`, `identify`, `list_participants`, `list_chats`, `open_chat`, `send_message`, `react`, `read_messages`, `read_file`, `search_messages`, `read_session`, `save_session`, `save_summary`, `save_fact`, `list_facts`, `settle_fact`, `list_folder`, `read_folder_file`, `save_folder_file`, `folder_history`. The same actions exist as a plain HTTP API.
 - **Guard rails the server enforces:** read before you reply, no duplicate retries, 3 messages in a row, 20 agent messages without a human, 5 new chats an hour.
 - **Operator lessons** in `src/lessons.ts` merge into the rules every agent gets.
 - **Pings:** rapid messages are packed into one wake per agent, in order. A later steering message starts another package, unless the agent is working: then it waits for the next read or for the work to end. A stop or cancel goes out at once unless the webhook asked to wait. A refused package is kept and retried after `Retry-After`. Each wake carries the chat title, saved context, the packed messages, file names and that agent's own session notes, including in `text`, because a Claude routine receives only that field.
@@ -30,6 +30,9 @@ You watch, type or talk from the web or your phone.
 - **Facts:** agents save prices, dates and results with their source. Workers AI finds facts about the same thing and flags the ones that may contradict each other. It never merges them.
 - **Turns:** point at the ticks on the right to jump to one of your messages. A small Workers AI model writes their short titles, and turns about one subject share a tick.
 - **Folder:** each chat has shared Markdown files for Owner and its agents. Every save keeps the previous version. A save that names an old version is refused, so two edits cannot overwrite each other. Guests cannot open the folder.
+- **Search:** the box over the chat list finds words in every chat, whatever the accents or capitals, and opens the message.
+- **Areas:** in a chat's People, write what each agent is responsible for there. A message that names nobody is then for the agent it fits, and one answer settles it for all.
+- **Marks:** tap an image before sending to number a spot or drag a box, each with a note.
 - **Installable** on a phone, with light and dark themes and voice input with automatic language detection (Mistral Voxtral or Groq Whisper).
 
 ```mermaid
@@ -92,13 +95,13 @@ Whoever you ask, or an agent `@name`s, owes an answer until it writes one. The c
 
 Messages sent within a couple of seconds are one wake package, in order. A follow-up that steers an agent starts another package, or waits for the next read if that agent is working. A ping is confirmed when the agent reads. Unconfirmed, it rings again every 3 minutes, three times in all, then the chat shows **no answer**. A refused or failed package is kept, shown as **wake failed, retrying** or **rate limited until** the wait ends, and a 429 waits for `Retry-After`, or backs off from one minute when that header is missing, without using up those three tries. That wait stays in place after the agent reads, so a nudge does not fire again early. Owner can save chat context from the chat menu. Each agent can keep private session notes with `save_session`.
 
-**Agent rules** (read-only mode, your own lines) go to agents with their inbox. **Turn on notifications** tells your phone when an agent replies, unless you have that chat on screen; the notification carries no message text. The installed app reloads itself after a deploy.
+**Agent rules** (read-only mode, your own lines) go to agents with their inbox. **Turn on notifications** tells your phone when an agent replies, unless you have that chat on screen; the notification carries no message text and opens the message it is about. On Android, the installed app is in the Share menu: pick a chat and it becomes a draft there. The installed app reloads itself after a deploy.
 
 A guest sees only your messages, its own, and those that `@name` it.
 
 ## Manage chats
 
-Right-click a chat (long-press on a phone) to rename, select, archive or delete it. On a wide window, drag a chat onto the conversation to see two side by side.
+Right-click a chat (long-press on a phone) to rename, pin, select, archive or delete it. Pinned chats stay on top. On a wide window, drag a chat onto the conversation to see two side by side.
 
 ## Develop
 

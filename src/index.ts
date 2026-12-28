@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   answerApproval,
   answerInput,
+  areaInput,
   ApiError,
   type Caller,
   captionInput,
@@ -42,6 +43,8 @@ import {
   sessionStore,
   saveFact,
   saveSummary,
+  search,
+  setArea,
   turnTitles,
   sendInput,
   sendMessage,
@@ -52,6 +55,7 @@ import { summaryInput } from "./compact";
 import { factInput, listFactsInput, settleInput } from "./facts";
 import { isForm, readForm } from "./images";
 import { isIconForm, readIconForm } from "./icons";
+import { searchInput } from "./search";
 import { dropSession } from "./session";
 import { createServer } from "./mcp";
 import { hookInput, record } from "./transcripts";
@@ -270,6 +274,7 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     return json(await sessionStore(caller, input, request.method === "PUT"));
   }
   if (route === "GET /api/chats") return json(await listChats(caller));
+  if (route === "GET /api/search") return json(await search(caller, parse(searchInput, Object.fromEntries(url.searchParams))));
   if (route === "POST /api/chats") return json(await openChat(caller, await body(request, openChatInput)), 201);
 
   const one = /^\/api\/chats\/([^/]+)$/.exec(url.pathname);
@@ -277,6 +282,11 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     ownerOnly(caller);
     const id = decode(one[1]!);
     return json(request.method === "DELETE" ? await deleteChat(id) : await updateChat(id, await body(request, updateChatInput)));
+  }
+  const areas = /^\/api\/chats\/([^/]+)\/areas$/.exec(url.pathname);
+  if (areas && request.method === "PUT") {
+    ownerOnly(caller);
+    return json(await setArea(caller, decode(areas[1]!), await body(request, areaInput)));
   }
   const image = /^\/api\/chats\/([^/]+)\/images\/(\d{1,15})$/.exec(url.pathname);
   if (image && request.method === "GET") {

@@ -27,6 +27,7 @@ import {
   readMessages,
   saveFact,
   saveSummary,
+  search,
   sendInput,
   sendMessage,
   sessionInput,
@@ -39,6 +40,7 @@ import { summaryInput } from "./compact";
 import { factInput, listFactsInput, settleInput } from "./facts";
 import { type Content, showFiles, showImages } from "./images";
 import { RULES } from "./rules";
+import { searchInput } from "./search";
 
 const chatId = z.string().describe("Chat id from check_inbox, list_chats or open_chat");
 
@@ -124,6 +126,16 @@ export function createServer(caller: Caller) {
       inputSchema: readInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(readMessages(caller, chat_id, input), async ({ messages }) => [...(await showImages(caller, [{ id: chat_id, messages }])), ...(await showFiles(caller, [{ id: chat_id, messages }]))]),
+  );
+
+  server.registerTool(
+    "search_messages",
+    {
+      annotations: { readOnlyHint: true },
+      description: "Find older messages by their words in every chat you are in, newest first. To read around one, call read_messages with `after` a little below its id.",
+      inputSchema: searchInput,
+    },
+    (input) => result(search(caller, input)),
   );
 
   server.registerTool(
