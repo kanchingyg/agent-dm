@@ -316,11 +316,11 @@ export class Directory extends DurableObject<Env> {
 
   /** The speech-to-text key Owner pasted in the app. Never sent back to a browser. */
   voiceKey(): string | null {
-    return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE name = 'voice_key'").toArray()[0]?.value ?? null;
+    return this.setting("voice_key");
   }
 
   setVoiceKey(key: string): void {
-    this.sql.exec("INSERT OR REPLACE INTO settings VALUES ('voice_key', ?)", key);
+    this.set("voice_key", key);
   }
 
   /** How a participant describes itself. */
@@ -423,9 +423,21 @@ export class Directory extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    await this.flushBatches();
-    await Promise.all([this.ringUnread(), this.nudge(), this.giveUp()]);
+    // One ring per participant: a retry, a nudge and a stalled notice can all be due together.
+    const rung = new Set<string>();
+    await this.flushBatches(rung);
+    await this.ringUnread(rung);
+    await this.nudge(rung);
+    await this.giveUp(rung);
     if (this.nextAlarm() !== null) await this.schedule();
+  }
+
+  /** True when this alarm has not already rung `name`. */
+  private claim(rung: Set<string>, name: string): boolean {
+    const key = name.toLowerCase();
+    if (rung.has(key)) return false;
+    rung.add(key);
+    return true;
   }
 
   seatOf(name: string): Seat | null {
@@ -467,7 +479,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Sends each due package: undelivered messages first, then an unread retry of the last package. */
-  private async flushBatches(): Promise<void> {
+  private async flushBatches(rung: Set<string>): Promise<void> {
     const now = Date.now();
     const due = this.sql
       .exec<{ participant: string }>(
@@ -480,7 +492,7 @@ export class Directory extends DurableObject<Env> {
       .toArray();
     for (const { participant } of due) {
       try {
-        await this.sendBatch(participant, false);
+        await this.sendBatch(participant, false, rung);
       } catch (error) {
         console.error(JSON.stringify({ event: "doorbell_failed", participant, error: String(error) }));
         this.refused(participant);
@@ -489,7 +501,7 @@ export class Directory extends DurableObject<Env> {
     }
   }
 
-  private async sendBatch(participant: string, unreadRetry: boolean): Promise<void> {
+  private async sendBatch(participant: string, unreadRetry: boolean, rung: Set<string>): Promise<void> {
     const hook = this.webhook(participant)[0];
     if (!hook) return;
     const rows = this.sql
@@ -501,6 +513,7 @@ export class Directory extends DurableObject<Env> {
       )
       .toArray();
     if (!rows.length) return;
+    if (!this.claim(rung, participant)) return;
     const chatId = rows.at(-1)!.chat_id;
     const batchId = this.sql.exec<{ batch_id: string }>("SELECT batch_id FROM wake_batch WHERE participant = ?", participant).toArray()[0]?.batch_id || crypto.randomUUID();
     // Hold the package before any await, so a second alarm cannot send it twice.
@@ -529,7 +542,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Rings again whoever was pinged and has not read, and whoever the last ping failed to reach. */
-  private async ringUnread(): Promise<void> {
+  private async ringUnread(rung: Set<string>): Promise<void> {
     const now = Date.now();
     const due = this.sql
       .exec<{ participant: string }>(
@@ -547,7 +560,7 @@ export class Directory extends DurableObject<Env> {
     for (const { participant } of due) {
       try {
         // The agent has not read, so resend every queued message, including one whose last retry was refused.
-        await this.sendBatch(participant, true);
+        await this.sendBatch(participant, true, rung);
       } catch (error) {
         console.error(JSON.stringify({ event: "doorbell_failed", participant, error: String(error) }));
         this.refused(participant);
@@ -557,7 +570,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Rings whoever read a message and has not answered it: once each, however many it owes. */
-  private async nudge(): Promise<void> {
+  private async nudge(rung: Set<string>): Promise<void> {
     const before = Date.now() - NUDGE_MS;
     const late = "stalled = 0 AND read_at <= ?1 AND nudged_at <= ?1 AND nudges < ?2";
     const due = this.sql
@@ -568,14 +581,14 @@ export class Directory extends DurableObject<Env> {
       )
       .toArray();
     for (const d of due) {
-      if (this.rateLimited(d.participant)) continue;
+      if (this.rateLimited(d.participant) || !this.claim(rung, d.participant)) continue;
       await this.ringNow([d], d.chat_id, "nudge");
       if (this.lastRing.get(d.participant) !== 429) this.sql.exec(`UPDATE asks SET nudges = nudges + 1, nudged_at = ?3 WHERE ${late} AND target = ?4`, before, MAX_NUDGES, Date.now(), d.participant);
     }
   }
 
   /** Marks what will not be answered, and tells the agent that asked, so it is not left waiting. */
-  private async giveUp(): Promise<void> {
+  private async giveUp(rung: Set<string>): Promise<void> {
     const now = Date.now();
     const lost = this.sql
       .exec<{ asker: string; chat_id: string }>(
@@ -589,11 +602,11 @@ export class Directory extends DurableObject<Env> {
       )
       .toArray();
     for (const { target } of this.sql.exec<{ target: string }>("SELECT DISTINCT target FROM asks WHERE stalled = 1").toArray()) this.release(target);
-    await this.tellStalled();
+    await this.tellStalled(rung);
   }
 
   /** Tells each asker once that a question stalled. A refused notice stays pending. */
-  private async tellStalled(): Promise<void> {
+  private async tellStalled(rung: Set<string>): Promise<void> {
     const pending = this.sql
       .exec<{ asker: string; chat_id: string }>("SELECT asker, max(chat_id) AS chat_id FROM asks WHERE stalled = 1 AND told = 0 GROUP BY asker")
       .toArray();
@@ -604,6 +617,7 @@ export class Directory extends DurableObject<Env> {
         this.sql.exec("UPDATE asks SET told = 1 WHERE asker = ? AND stalled = 1 AND told = 0", asker);
         continue;
       }
+      if (!this.claim(rung, asker)) continue;
       const [ok] = await this.ringNow(hooks, chat_id, "stalled");
       if (ok) this.sql.exec("UPDATE asks SET told = 1 WHERE asker = ? AND stalled = 1 AND told = 0", asker);
     }

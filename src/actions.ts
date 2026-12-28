@@ -71,6 +71,7 @@ export const identifyInput = z.object({
 const READ_MAX = 200;
 export const readInput = z.object({
   after: z.coerce.number().int().min(0).optional(),
+  before: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(READ_MAX).default(50),
   wait: z.coerce.number().int().min(0).max(25).default(0),
 });
@@ -198,11 +199,11 @@ function rejection(result: Exclude<SendResult, { message: Message }>): string {
   }
 }
 
-/** DONE: and QUESTION: get their own notice. Every other agent message still notifies Owner. */
-export function noticeKind(text: string): Notice {
+/** DONE: and QUESTION: notify Owner. Other agent messages do not. */
+export function noticeKind(text: string): Notice | null {
   if (/^\s*DONE\s*:/i.test(text)) return "done";
   if (/^\s*QUESTION\s*:/i.test(text)) return "question";
-  return "reply";
+  return null;
 }
 
 /** Notifies Owner's devices. */
@@ -275,14 +276,18 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
     });
     await chat.refresh();
     if (!caller.owner) {
+      // Approval cards always notify. Other agent messages only when they start with DONE: or QUESTION:.
       // Decided here, not in the service worker: Safari expects every push to show a notification.
-      waitUntil(
-        chat.ownerSaw(message.id).then(async (saw) => {
-          if (saw) return;
-          if (message.approval && (message.approval.answer || (await directory().approvalRule(chatId, message.approval)))) return;
-          await notifyOwner(message.approval ? "question" : noticeKind(message.text), chatId);
-        }),
-      );
+      const kind = message.approval ? "question" : caller.kind === "agent" ? noticeKind(message.text) : null;
+      if (kind) {
+        waitUntil(
+          chat.ownerSaw(message.id).then(async (saw) => {
+            if (saw) return;
+            if (message.approval && (message.approval.answer || (await directory().approvalRule(chatId, message.approval)))) return;
+            await notifyOwner(kind, chatId);
+          }),
+        );
+      }
     }
     const waiting = caller.kind === "agent" ? await waitingFor(caller, chatId) : [];
     // Asked once the agent has answered, so the summary never delays a reply.
@@ -412,23 +417,34 @@ export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; files?: { id: number; name: string }[]; session?: Record<string, string>; read_first?: string; summary?: Omit<Summary, "after">; ledger?: Ledger } & Partial<Marks>> {
+): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; files?: { id: number; name: string }[]; session?: Record<string, string>; read_first?: string; summary?: Omit<Summary, "after">; ledger?: Ledger; rules?: string } & Partial<Marks>> {
   const chat = await chatFor(caller, chatId);
   const guest = caller.seat?.role === "guest";
+  const first = input.after === undefined && input.before === undefined;
   // A new session gets the summary and everything after it, whatever its limit, so nothing falls in between.
-  const start: Summary | null = !caller.owner && !guest && input.after === undefined ? await chat.summary() : null;
-  const known: Ledger | null = !caller.owner && !guest && input.after === undefined ? await chat.facts(FACTS_FIRST) : null;
-  const after = input.after ?? start?.after;
-  const messages: Message[] = await chat.read(caller.name, after, start ? READ_MAX : input.limit, input.wait, guest);
+  const start: Summary | null = !caller.owner && !guest && first ? await chat.summary() : null;
+  const known: Ledger | null = !caller.owner && !guest && first ? await chat.facts(FACTS_FIRST) : null;
+  const after = input.before === undefined ? (input.after ?? start?.after) : undefined;
+  const messages: Message[] = await chat.read(caller.name, after, start ? READ_MAX : input.limit, input.before === undefined ? input.wait : 0, guest, input.before);
   const last_id = messages.at(-1)?.id ?? after ?? 0;
   const brief = await chatBrief(caller, chatId);
+  // Invited keys cannot call check_inbox, so the first read carries the same rules.
+  const rules = first && (caller.seat?.role === "session" || guest) ? rulesText(await directory().rules()) : undefined;
   if (caller.owner) {
     const [marks, asks, icons]: [Marks, Ask[], Record<string, string>] = await Promise.all([chat.marks(), directory().asks(chatId), iconsForChat(chatId)]);
     return { messages, last_id, ...brief, ...marks, asks, icons };
   }
-  if (messages.length) await directory().read(caller.name, [{ id: chatId, last: last_id }]);
+  if (messages.length && input.before === undefined) await directory().read(caller.name, [{ id: chatId, last: last_id }]);
   const waiting = await waitingFor(caller, chatId);
-  return { ...(start && { summary: { upto_id: start.upto_id, sections: start.sections } }), ...(known?.total && { ledger: known }), messages, last_id, ...brief, ...(waiting.length && { waiting_for: waiting }) };
+  return {
+    ...(start && { summary: { upto_id: start.upto_id, sections: start.sections } }),
+    ...(known?.total && { ledger: known }),
+    messages,
+    last_id,
+    ...brief,
+    ...(waiting.length && { waiting_for: waiting }),
+    ...(rules && { rules }),
+  };
 }
 
 export async function readImage(caller: Caller, chatId: string, id: number): Promise<ArrayBuffer> {

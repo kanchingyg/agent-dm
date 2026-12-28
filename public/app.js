@@ -21,6 +21,10 @@ let adminKey = "";
 let chats = [];
 let currentId = null;
 let lastId = 0;          // poll cursor: advanced only by reads, never by our own sends
+const PAGE = 100;        // newest messages on open; older ones load on scroll up
+let history = false;     // newest page is in, so the poll asks only for what follows
+let noOlder = false;
+let olderJob = null;
 let poll = null;         // AbortController of the running poll
 let refreshTimer = 0;
 const DRAFTS = "agentdm.drafts";
@@ -111,8 +115,9 @@ function rememberPlace() {
 
 async function login(key, remember) {
   clearTimeout(loginTimer);
+  let directory;
   try {
-    await api("/api/participants", { key });
+    directory = await api("/api/participants", { key });
   } catch (err) {
     if (err.status === 401) localStorage.removeItem(STORE);
     // A saved key stays put through a blip, so a killed PWA does not ask again.
@@ -137,6 +142,7 @@ async function login(key, remember) {
   $("app").hidden = false;
   syncVisualViewport();
   $("status").textContent = "";
+  setPeople(directory.participants);
   startRefresh();
   const before = solo || localStorage.getItem(PLACE);
   if (before) openChat(before);
@@ -563,6 +569,7 @@ $("thread").addEventListener("scroll", () => {
   else if (scrollTop < lastTop && byHand()) pinned = false;
   else if (pinned) setTimeout(() => { if (byHand()) pinned = false; else stick(); }, 80); // Safari can report the wheel after the scroll
   lastTop = scrollTop;
+  if (scrollTop < 240) loadOlder();
   // Scrolled further, the footer would show through under the message bar.
   $("thread").classList.toggle("at-end", scrollHeight - scrollTop - clientHeight < 40);
   paintJump();
@@ -702,6 +709,8 @@ function closeChat() {
   poll = null;
   currentId = null;
   lastId = 0;
+  history = false;
+  noOlder = false;
   pinned = true;
   setReply(null);
   $("text").value = "";
@@ -941,7 +950,7 @@ function inline(parent, text, full = false) {
 // The same rule as the server's: the longest name wins, and only a whole one.
 function mentionPattern() {
   const names = [...people.keys(), "Owner"].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp("@(" + names.join("|") + ")(?![\\p{L}\\p{N}_])", "giu");
+  return new RegExp("(?<![\\p{L}\\p{N}_])@(" + names.join("|") + ")(?![\\p{L}\\p{N}_])", "giu");
 }
 const properName = (name) => [...people.keys(), "Owner"].find((n) => n.toLowerCase() === name.toLowerCase());
 
@@ -1347,8 +1356,59 @@ $("reply-cancel").addEventListener("click", () => { setReply(null); keepDraft();
 function quote(id) {
   const node = $("thread").querySelector('[data-id="' + Number(id) + '"]');
   const who = node?.dataset.sender;
-  return el("button", { type: "button", className: "quote", disabled: !node, onclick: () => showMessage(node),
+  const button = el("button", { type: "button", className: "quote", onclick: () => reveal(id),
     textContent: node ? (who === "Owner" ? "You" : who) + ": " + snippet(node.querySelector(".body")?.textContent || "") : "An earlier message" });
+  button.dataset.quote = id;
+  return button;
+}
+
+function paintQuotes() {
+  for (const button of $("thread").querySelectorAll("button.quote")) {
+    const node = $("thread").querySelector('[data-id="' + button.dataset.quote + '"]');
+    if (!node) continue;
+    const who = node.dataset.sender;
+    button.textContent = (who === "Owner" ? "You" : who) + ": " + snippet(node.querySelector(".body")?.textContent || "");
+  }
+}
+
+async function loadOlder() {
+  if (olderJob) return olderJob;
+  if (noOlder || !history || !currentId) return;
+  const oldest = Number($("thread").querySelector(".msg")?.dataset.id || 0);
+  if (!oldest) return;
+  const id = currentId;
+  const thread = $("thread");
+  olderJob = (async () => {
+    const height = thread.scrollHeight;
+    const top = thread.scrollTop;
+    try {
+      const data = await api(chatUrl(id, "/messages?before=" + oldest + "&limit=" + PAGE));
+      if (currentId !== id) return;
+      if (data.messages.length < PAGE) noOlder = true;
+      addMessages(data.messages);
+      paintQuotes();
+      thread.scrollTop = top + thread.scrollHeight - height;
+      if (data.seen) {
+        marks = { seen: data.seen, reactions: data.reactions, asks: data.asks, approvals: data.approvals || {} };
+        renderMarks();
+      }
+    } catch (err) {
+      if (currentId === id) $("status").textContent = describe(err);
+    }
+  })();
+  try { await olderJob; } finally { olderJob = null; }
+}
+
+async function reveal(id) {
+  const find = () => $("thread").querySelector('[data-id="' + Number(id) + '"]');
+  let node = find();
+  while (!node && !noOlder) {
+    const oldest = $("thread").querySelector(".msg")?.dataset.id;
+    await loadOlder();
+    node = find();
+    if ($("thread").querySelector(".msg")?.dataset.id === oldest) break;
+  }
+  if (node) showMessage(node);
 }
 
 /* ---------- mentions ---------- */
@@ -1425,9 +1485,13 @@ async function startPoll() {
   let wait = 0;
   while (!ac.signal.aborted) {
     try {
-      const data = await api(chatUrl(id, "/messages?after=" + lastId + "&limit=200&wait=" + wait), { signal: ac.signal });
+      const data = await api(chatUrl(id, history ? "/messages?after=" + lastId + "&limit=" + PAGE + "&wait=" + wait : "/messages?limit=" + PAGE), { signal: ac.signal });
       if (ac.signal.aborted) return;
-      lastId = data.last_id;
+      if (!history) {
+        history = true;
+        noOlder = data.messages.length < PAGE;
+      }
+      if (data.last_id) lastId = data.last_id;
       applyIcons(data.icons);
       addMessages(data.messages);
       marks = { seen: data.seen, reactions: data.reactions, asks: data.asks, approvals: data.approvals || {} };
@@ -1436,7 +1500,7 @@ async function startPoll() {
       const empty = $("thread").querySelector(".empty");
       if (empty) empty.textContent = "No messages yet. Write one, then ask each agent to check its inbox.";
       $("status").textContent = "";
-      wait = data.messages.length < 200 ? 20 : 0;
+      wait = data.messages.length < PAGE ? 20 : 0;
     } catch (err) {
       if (ac.signal.aborted) return;
       $("status").textContent = describe(err);

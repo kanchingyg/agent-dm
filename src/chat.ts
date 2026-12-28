@@ -3,6 +3,7 @@ import { COMPACT_CHARS, COMPACT_LEASE_MS, COMPACT_MESSAGES, COMPACT_STEP, COMPAC
 import type { Untitled } from "./titles";
 import { ALIKE, type Alike, type Fact, FACTS_FIRST, FACTS_LISTED, sameValue, similarity } from "./facts";
 import type { Kind } from "./directory";
+import { mentioned } from "./mentions";
 
 /** "guest" is someone else's agent. */
 export type SenderKind = Kind | "guest";
@@ -69,8 +70,13 @@ export const CONSECUTIVE_LIMIT = 3;
 /** An unanswered approval stops counting after this, so an old card cannot start something out of context. */
 export const APPROVAL_MS = 24 * 60 * 60_000;
 const UNREAD_PAGE = 50;
-/** A guest sees Owner's messages, its own, and those that @name it. `?1` is its name. */
-const GUEST_SEES = "(sender = 'Owner' OR sender = ?1 OR instr(lower(text), '@' || lower(?1)) > 0)";
+/** Superset of what a guest may see. The exact @name check is in `guestSees`, so a page is not cut short by false matches. */
+const GUEST_CANDIDATE = "(sender = 'Owner' OR sender = ? OR instr(lower(text), '@' || lower(?)) > 0)";
+
+/** Same rule as `mentioned`: Owner, the guest, or a whole @name. */
+function guestSees(sender: string, text: string, guest: string): boolean {
+  return sender === "Owner" || sender === guest || mentioned(text, [guest]).length > 0;
+}
 
 const toMessage = ({ reply_to, ...row }: MessageRow): Message => ({
   ...row,
@@ -253,15 +259,15 @@ export class Chat extends DurableObject<Env> {
     );
   }
 
-  /** Oldest first. Without `after`, the latest `limit`. Holds up to `wait` seconds if there is nothing. */
-  async read(reader: string, after: number | undefined, limit: number, wait: number, guest = false): Promise<Message[]> {
+  /** Oldest first. Without `after`, the latest `limit`. `before` is the newest `limit` older than that id. Holds up to `wait` seconds if there is nothing. */
+  async read(reader: string, after: number | undefined, limit: number, wait: number, guest = false, before?: number): Promise<Message[]> {
     const only = guest ? reader : null;
-    if (reader === "Owner" && after !== undefined) {
+    if (reader === "Owner" && after !== undefined && before === undefined) {
       this.shown = Math.max(this.shown, after);
       if (wait) this.polledAt = Date.now();
     }
-    let rows = this.page(after, limit, only);
-    if (!rows.length && wait) {
+    let rows = this.page(after, limit, only, before);
+    if (!rows.length && wait && before === undefined) {
       await new Promise<void>((resolve) => {
         const done = () => {
           clearTimeout(timer);
@@ -273,7 +279,7 @@ export class Chat extends DurableObject<Env> {
         this.waiters.add(done);
         if (reader === "Owner") this.watchers.add(done);
       });
-      rows = this.page(after, limit, only);
+      rows = this.page(after, limit, only, before);
     }
     const last = rows.at(-1);
     if (last) this.markRead(reader, last.id);
@@ -282,18 +288,31 @@ export class Chat extends DurableObject<Env> {
 
   /** Others' messages past the reader's cursor, oldest first; the returned ones become read. */
   unread(reader: string, guest = false): { messages: Message[]; more: boolean } {
-    const rows = this.sql
-      .exec<MessageRow>(
-        `SELECT * FROM messages WHERE id > COALESCE((SELECT last_read FROM cursors WHERE participant = ?1), 0) AND sender != ?1
-         AND ${guest ? GUEST_SEES : "1"} ORDER BY id LIMIT ?2`,
-        reader,
-        UNREAD_PAGE + 1,
-      )
-      .toArray();
-    const messages = this.complete(rows.slice(0, UNREAD_PAGE), guest);
+    const only = guest ? reader : null;
+    const picked: MessageRow[] = [];
+    let cursor = this.sql.exec<{ last_read: number }>("SELECT last_read FROM cursors WHERE participant = ?", reader).toArray()[0]?.last_read ?? 0;
+    const need = UNREAD_PAGE + 1;
+    // shortcut: guest unread scans candidate rows, index mentions past a few thousand messages
+    const step = only === null ? need : Math.max(need, 64);
+    while (picked.length < need) {
+      const sees = only === null ? "1" : GUEST_CANDIDATE;
+      const args = only === null ? [] : [only, only];
+      const rows = this.sql
+        .exec<MessageRow>(`SELECT * FROM messages WHERE id > ? AND sender != ? AND ${sees} ORDER BY id LIMIT ?`, cursor, reader, ...args, step)
+        .toArray();
+      if (!rows.length) break;
+      for (const row of rows) {
+        if (only !== null && !guestSees(row.sender, row.text, only)) continue;
+        picked.push(row);
+        if (picked.length === need) break;
+      }
+      cursor = rows.at(-1)!.id;
+      if (rows.length < step) break;
+    }
+    const messages = this.complete(picked.slice(0, UNREAD_PAGE), guest);
     const last = messages.at(-1);
     if (last) this.markRead(reader, last.id);
-    return { messages, more: rows.length > UNREAD_PAGE };
+    return { messages, more: picked.length > UNREAD_PAGE };
   }
 
   /** Whether Owner is watching: a visible page asks for what follows a message as soon as it shows it. */
@@ -331,14 +350,7 @@ export class Chat extends DurableObject<Env> {
   /** Last lines and Markdown file names, without marking anything read. */
   brief(limit = 8, guest: string | null = null): { recent: { id: number; sender: string; sender_kind: SenderKind; text: string }[]; files: { id: number; name: string }[] } {
     const recent = this.page(undefined, limit, guest).map(({ id, sender, sender_kind, text }) => ({ id, sender, sender_kind, text: text.slice(0, 400) }));
-    const files = guest
-      ? this.sql
-          .exec<{ id: number; name: string }>(
-            `SELECT f.id, f.name FROM files f JOIN messages m ON m.id = f.message_id WHERE ${GUEST_SEES} ORDER BY f.id DESC LIMIT 12`,
-            guest,
-          )
-          .toArray()
-      : this.sql.exec<{ id: number; name: string }>("SELECT id, name FROM files ORDER BY id DESC LIMIT 12").toArray();
+    const files = guest ? this.guestFiles(guest) : this.sql.exec<{ id: number; name: string }>("SELECT id, name FROM files ORDER BY id DESC LIMIT 12").toArray();
     return { recent, files };
   }
 
@@ -507,15 +519,71 @@ export class Chat extends DurableObject<Env> {
     if (reader !== "Owner") for (const wake of this.watchers) wake();
   }
 
-  /** `guest` limits the page to what that guest may see. */
-  private page(after: number | undefined, limit: number, guest: string | null): Message[] {
-    const sees = guest === null ? "1" : GUEST_SEES;
-    const name = guest === null ? [] : [guest];
-    const rows =
-      after === undefined
-        ? this.sql.exec<MessageRow>(`SELECT * FROM messages WHERE ${sees} ORDER BY id DESC LIMIT ?`, ...name, limit).toArray().reverse()
-        : this.sql.exec<MessageRow>(`SELECT * FROM messages WHERE ${sees} AND id > ? ORDER BY id LIMIT ?`, ...name, after, limit).toArray();
-    return this.complete(rows, guest !== null);
+  /** `guest` limits the page to what that guest may see. `before` walks backward; otherwise `after` walks forward, or the latest page. */
+  private page(after: number | undefined, limit: number, guest: string | null, before?: number): Message[] {
+    const back = before !== undefined || after === undefined;
+    const bound = before ?? (back ? Number.MAX_SAFE_INTEGER : after!);
+    return this.complete(this.scan(limit, guest, back, bound), guest !== null);
+  }
+
+  /** Keeps reading until `limit` visible rows or the chat ends, so a guest page is not shortened by a longer name. */
+  private scan(limit: number, guest: string | null, back: boolean, bound: number): MessageRow[] {
+    const picked: MessageRow[] = [];
+    // shortcut: guest pages scan candidate rows, index mentions past a few thousand messages
+    const step = guest === null ? limit : Math.max(limit, 64);
+    let cursor = bound;
+    while (picked.length < limit) {
+      const sees = guest === null ? "1" : GUEST_CANDIDATE;
+      const args = guest === null ? [] : [guest, guest];
+      const rows = (
+        back
+          ? this.sql.exec<MessageRow>(`SELECT * FROM messages WHERE ${sees} AND id < ? ORDER BY id DESC LIMIT ?`, ...args, cursor, step)
+          : this.sql.exec<MessageRow>(`SELECT * FROM messages WHERE ${sees} AND id > ? ORDER BY id LIMIT ?`, ...args, cursor, step)
+      ).toArray();
+      if (!rows.length) break;
+      for (const row of rows) {
+        if (guest !== null && !guestSees(row.sender, row.text, guest)) continue;
+        picked.push(row);
+        if (picked.length === limit) break;
+      }
+      cursor = rows.at(-1)!.id;
+      if (rows.length < step) break;
+    }
+    return back ? picked.reverse() : picked;
+  }
+
+  /** Newest files a guest may open. */
+  private guestFiles(guest: string): { id: number; name: string }[] {
+    const picked: { id: number; name: string }[] = [];
+    let before = Number.MAX_SAFE_INTEGER;
+    const step = 64;
+    while (picked.length < 12) {
+      const rows = this.sql
+        .exec<{ id: number; name: string; sender: string; text: string }>(
+          `SELECT f.id, f.name, m.sender, m.text FROM files f JOIN messages m ON m.id = f.message_id
+           WHERE f.id < ? AND (m.sender = 'Owner' OR m.sender = ? OR instr(lower(m.text), '@' || lower(?)) > 0)
+           ORDER BY f.id DESC LIMIT ?`,
+          before,
+          guest,
+          guest,
+          step,
+        )
+        .toArray();
+      if (!rows.length) break;
+      for (const row of rows) {
+        if (!guestSees(row.sender, row.text, guest)) continue;
+        picked.push({ id: row.id, name: row.name });
+        if (picked.length === 12) break;
+      }
+      before = rows.at(-1)!.id;
+      if (rows.length < step) break;
+    }
+    return picked;
+  }
+
+  private messageSeen(messageId: number, guest: string): boolean {
+    const row = this.sql.exec<{ sender: string; text: string }>("SELECT sender, text FROM messages WHERE id = ?", messageId).toArray()[0];
+    return !!row && guestSees(row.sender, row.text, guest);
   }
 
   /** Adds images and reactions. `rows` are in id order. A guest is not shown who else reacted. */
@@ -557,18 +625,14 @@ export class Chat extends DurableObject<Env> {
     const row = this.sql.exec<{ message_id: number; data: ArrayBuffer }>("SELECT message_id, data FROM images WHERE id = ?", id).toArray()[0];
     if (!row) return null;
     if (guest === null) return row.data;
-    const seen = this.sql.exec(`SELECT 1 FROM messages WHERE ${GUEST_SEES} AND id = ?2`, guest, row.message_id).toArray();
-    return seen.length ? row.data : null;
+    return this.messageSeen(row.message_id, guest) ? row.data : null;
   }
 
   /** One Markdown file. `guest` gets it only from a message that guest may see. */
   file(id: number, guest: string | null): { name: string; text: string } | null {
     const row = this.sql.exec<{ message_id: number; name: string; data: string }>("SELECT message_id, name, data FROM files WHERE id = ?", id).toArray()[0];
     if (!row) return null;
-    if (guest !== null) {
-      const seen = this.sql.exec(`SELECT 1 FROM messages WHERE ${GUEST_SEES} AND id = ?2`, guest, row.message_id).toArray();
-      if (!seen.length) return null;
-    }
+    if (guest !== null && !this.messageSeen(row.message_id, guest)) return null;
     return { name: row.name, text: row.data };
   }
 

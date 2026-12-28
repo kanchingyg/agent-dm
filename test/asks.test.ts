@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import appJs from "../public/app.js?raw";
 import { mentioned } from "../src/mentions";
 import { ADMIN, call, flushWakes, open, participant, read, send } from "./helpers";
 
@@ -27,6 +28,19 @@ describe("mentions", () => {
     expect(mentioned("@duet ventas and @ENGINEER, go", names)).toEqual(["Duet ventas", "Engineer"]);
     expect(mentioned("@Duet ventas and @Duet", names)).toEqual(["Duet", "Duet ventas"]);
     expect(mentioned("@Engineers, a@b, @Ana (x)", names)).toEqual(["Ana (x)"]);
+    expect(mentioned("ana@duet.com", names)).toEqual([]);
+    expect(mentioned("mail ana@duet.com and @Duet", names)).toEqual(["Duet"]);
+    expect(mentioned("a_@Duet and 1@Duet", names)).toEqual([]);
+    expect(mentioned("(@Duet)", names)).toEqual(["Duet"]);
+  });
+
+  it("uses the same whole-name rule in the page", () => {
+    const fn = appJs.match(/function mentionPattern\(\) \{[\s\S]*?\n\}/)?.[0];
+    if (!fn) throw new Error("mentionPattern missing");
+    const pattern = new Function("people", `${fn}\nreturn mentionPattern();`)(new Map([["Duet", {}]])) as RegExp;
+    expect("ana@duet.com".match(pattern)).toBeNull();
+    expect([...("@Duet".matchAll(pattern))][0]?.[1]).toBe("Duet");
+    expect("a@Duet".match(pattern)).toBeNull();
   });
 });
 
@@ -87,6 +101,24 @@ describe("asks", () => {
     await send(chat.id, a.key, `QUESTION: @${b.name} there?`);
     await later(13, b);
     expect(await states(chat.id)).toEqual([`${a.name}>${b.name} stalled`]);
+  });
+
+  it("rings one participant at most once in a single alarm", async () => {
+    const c = await participant();
+    await call(`/api/chats/${chat.id}/participants`, ADMIN, { method: "POST", json: { name: c.name } });
+    await call(`/api/participants/${c.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${c.name}`, token: "t" } });
+    await send(chat.id, b.key, `QUESTION: @${c.name} there?`);
+    await read(chat.id, a.key);
+    await send(chat.id, a.key, `QUESTION: @${b.name} ready?`);
+    await flushWakes();
+    await inbox(b.key);
+    spy.mockClear();
+    await runInDurableObject(directory, async (instance, state) => {
+      state.storage.sql.exec("UPDATE asks SET read_at = read_at - ?1 WHERE target = ?2 AND read_at IS NOT NULL", 6 * 60_000, b.name);
+      state.storage.sql.exec("UPDATE asks SET at = at - ?1 WHERE target = ?2 AND read_at IS NULL", 13 * 60_000, c.name);
+      await (instance as { alarm(): Promise<void> }).alarm();
+    });
+    expect(rings(b)).toHaveLength(1);
   });
 
   it("come from Owner to everyone, or to who is named or replied to", async () => {
