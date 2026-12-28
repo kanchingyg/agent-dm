@@ -711,6 +711,7 @@ function closeChat() {
   lastId = 0;
   history = false;
   noOlder = false;
+  olderJob = null;
   pinned = true;
   setReply(null);
   $("text").value = "";
@@ -1110,8 +1111,12 @@ function drawTurns() {
     else steps.push({ title, nodes: run });
   }
   steps = steps.map(({ title, nodes }) => turnStep(title || nodes.map(turnLabel).join(" · "), nodes));
-  $("turns").hidden = steps.length < 2;
-  $("turns").replaceChildren(...steps);
+  const earlier = history && !noOlder
+    ? [el("button", { type: "button", onclick: () => loadOlder() }, el("span", { textContent: "Earlier" }), el("i", { ariaHidden: "true" }))]
+    : [];
+  if (earlier[0]) earlier[0].ariaLabel = "Earlier";
+  $("turns").hidden = steps.length < 2 && !earlier.length;
+  $("turns").replaceChildren(...earlier, ...steps);
   fadeTurns();
   markTurn();
 }
@@ -1378,13 +1383,13 @@ async function loadOlder() {
   if (!oldest) return;
   const id = currentId;
   const thread = $("thread");
-  olderJob = (async () => {
-    const height = thread.scrollHeight;
-    const top = thread.scrollTop;
+  const job = (async () => {
     try {
       const data = await api(chatUrl(id, "/messages?before=" + oldest + "&limit=" + PAGE));
       if (currentId !== id) return;
       if (data.messages.length < PAGE) noOlder = true;
+      const height = thread.scrollHeight;
+      const top = thread.scrollTop;
       addMessages(data.messages);
       paintQuotes();
       thread.scrollTop = top + thread.scrollHeight - height;
@@ -1396,19 +1401,21 @@ async function loadOlder() {
       if (currentId === id) $("status").textContent = describe(err);
     }
   })();
-  try { await olderJob; } finally { olderJob = null; }
+  olderJob = job;
+  try { await job; } finally { if (olderJob === job) olderJob = null; }
 }
 
 async function reveal(id) {
+  const chat = currentId;
   const find = () => $("thread").querySelector('[data-id="' + Number(id) + '"]');
   let node = find();
-  while (!node && !noOlder) {
+  while (!node && !noOlder && currentId === chat) {
     const oldest = $("thread").querySelector(".msg")?.dataset.id;
     await loadOlder();
     node = find();
     if ($("thread").querySelector(".msg")?.dataset.id === oldest) break;
   }
-  if (node) showMessage(node);
+  if (node && currentId === chat) showMessage(node);
 }
 
 /* ---------- mentions ---------- */

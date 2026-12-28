@@ -119,6 +119,10 @@ describe("asks", () => {
       await (instance as { alarm(): Promise<void> }).alarm();
     });
     expect(rings(b)).toHaveLength(1);
+    await runInDurableObject(directory, async (instance) => {
+      await (instance as { alarm(): Promise<void> }).alarm();
+    });
+    expect(rings(b)).toHaveLength(1);
   });
 
   it("come from Owner to everyone, or to who is named or replied to", async () => {

@@ -633,7 +633,7 @@ describe("safeguards", () => {
     spy.mockRestore();
   });
 
-  it("pushes DONE, QUESTION and approval cards, and not other agent messages", async () => {
+  it("pushes DONE, QUESTION, approval cards, replies to Owner, and a human, and not other agent messages", async () => {
     expect(noticeKind("DONE: ready")).toBe("done");
     expect(noticeKind("QUESTION: which branch?")).toBe("question");
     expect(noticeKind("FYI: still working")).toBeNull();
@@ -677,6 +677,29 @@ describe("safeguards", () => {
     await read(chat.id, a.key);
     expect((await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "FYI: deploy card", approval: { action: "Deploy", target: "production" } } })).status).toBe(201);
     await vi.waitFor(() => expect(spy.mock.calls.some(([url]) => String(url) === endpoint)).toBe(true));
+
+    spy.mockClear();
+    const asked = await (await send(chat.id, ADMIN, "which branch?")).json<{ message: { id: number } }>();
+    await read(chat.id, a.key);
+    expect((await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "ANSWER: main", reply_to: asked.message.id } })).status).toBe(201);
+    await vi.waitFor(() => expect(spy.mock.calls.some(([url]) => String(url) === endpoint)).toBe(true));
+    const replyCall = spy.mock.calls.find(([url]) => String(url) === endpoint)!;
+    expect(await decryptNotice((replyCall[1] as RequestInit).body as Uint8Array, ua.privateKey, new Uint8Array((await crypto.subtle.exportKey("raw", ua.publicKey)) as ArrayBuffer), authBytes)).toEqual({ kind: "reply", chat_id: chat.id });
+
+    spy.mockClear();
+    const again = await (await send(chat.id, ADMIN, "still there?")).json<{ message: { id: number } }>();
+    await read(chat.id, a.key);
+    expect((await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "FYI: looking", reply_to: again.message.id } })).status).toBe(201);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(spy.mock.calls.some(([url]) => String(url) === endpoint)).toBe(false);
+
+    spy.mockClear();
+    const human = await participant("human");
+    expect((await call(`/api/chats/${chat.id}/participants`, ADMIN, { method: "POST", json: { name: human.name } })).status).toBe(200);
+    expect((await send(chat.id, human.key, "on my way")).status).toBe(201);
+    await vi.waitFor(() => expect(spy.mock.calls.some(([url]) => String(url) === endpoint)).toBe(true));
+    const humanCall = spy.mock.calls.find(([url]) => String(url) === endpoint)!;
+    expect(await decryptNotice((humanCall[1] as RequestInit).body as Uint8Array, ua.privateKey, new Uint8Array((await crypto.subtle.exportKey("raw", ua.publicKey)) as ArrayBuffer), authBytes)).toEqual({ kind: "reply", chat_id: chat.id });
     spy.mockRestore();
     await call("/api/push", ADMIN, { method: "DELETE", json: { endpoint } });
   });

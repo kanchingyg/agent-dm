@@ -126,6 +126,7 @@ export class Directory extends DurableObject<Env> {
     if (!chatCols.some((c) => c.name === "context")) this.sql.exec("ALTER TABLE chats ADD COLUMN context TEXT NOT NULL DEFAULT ''");
     const askCols = this.sql.exec<{ name: string }>("PRAGMA table_info(asks)").toArray();
     if (!askCols.some((c) => c.name === "told")) this.sql.exec("ALTER TABLE asks ADD COLUMN told INTEGER NOT NULL DEFAULT 0");
+    if (!askCols.some((c) => c.name === "told_at")) this.sql.exec("ALTER TABLE asks ADD COLUMN told_at INTEGER NOT NULL DEFAULT 0");
     const wakeCols = this.sql.exec<{ name: string }>("PRAGMA table_info(waking)").toArray();
     if (!wakeCols.some((c) => c.name === "retry_at")) this.sql.exec("ALTER TABLE waking ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0");
     const batchCols = this.sql.exec<{ name: string }>("PRAGMA table_info(wake_batch)").toArray();
@@ -581,7 +582,11 @@ export class Directory extends DurableObject<Env> {
       )
       .toArray();
     for (const d of due) {
-      if (this.rateLimited(d.participant) || !this.claim(rung, d.participant)) continue;
+      if (this.rateLimited(d.participant)) continue;
+      if (!this.claim(rung, d.participant)) {
+        this.sql.exec(`UPDATE asks SET nudged_at = ?3 WHERE ${late} AND target = ?4`, before, MAX_NUDGES, Date.now(), d.participant);
+        continue;
+      }
       await this.ringNow([d], d.chat_id, "nudge");
       if (this.lastRing.get(d.participant) !== 429) this.sql.exec(`UPDATE asks SET nudges = nudges + 1, nudged_at = ?3 WHERE ${late} AND target = ?4`, before, MAX_NUDGES, Date.now(), d.participant);
     }
@@ -608,7 +613,10 @@ export class Directory extends DurableObject<Env> {
   /** Tells each asker once that a question stalled. A refused notice stays pending. */
   private async tellStalled(rung: Set<string>): Promise<void> {
     const pending = this.sql
-      .exec<{ asker: string; chat_id: string }>("SELECT asker, max(chat_id) AS chat_id FROM asks WHERE stalled = 1 AND told = 0 GROUP BY asker")
+      .exec<{ asker: string; chat_id: string }>(
+        "SELECT asker, max(chat_id) AS chat_id FROM asks WHERE stalled = 1 AND told = 0 AND (told_at = 0 OR told_at <= ?) GROUP BY asker",
+        Date.now() - RETRY_MS,
+      )
       .toArray();
     for (const { asker, chat_id } of pending) {
       if (this.rateLimited(asker)) continue;
@@ -617,7 +625,10 @@ export class Directory extends DurableObject<Env> {
         this.sql.exec("UPDATE asks SET told = 1 WHERE asker = ? AND stalled = 1 AND told = 0", asker);
         continue;
       }
-      if (!this.claim(rung, asker)) continue;
+      if (!this.claim(rung, asker)) {
+        this.sql.exec("UPDATE asks SET told_at = ? WHERE asker = ? AND stalled = 1 AND told = 0", Date.now(), asker);
+        continue;
+      }
       const [ok] = await this.ringNow(hooks, chat_id, "stalled");
       if (ok) this.sql.exec("UPDATE asks SET told = 1 WHERE asker = ? AND stalled = 1 AND told = 0", asker);
     }

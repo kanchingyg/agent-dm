@@ -199,7 +199,7 @@ function rejection(result: Exclude<SendResult, { message: Message }>): string {
   }
 }
 
-/** DONE: and QUESTION: notify Owner. Other agent messages do not. */
+/** DONE: and QUESTION: notify Owner. A reply to Owner is decided in announce. */
 export function noticeKind(text: string): Notice | null {
   if (/^\s*DONE\s*:/i.test(text)) return "done";
   if (/^\s*QUESTION\s*:/i.test(text)) return "question";
@@ -240,7 +240,8 @@ export async function sendMessage(
     throw new ApiError(429, "rate_limited", "Too many messages, so wait a minute and try again.");
   }
   const chat = await chatFor(caller, chatId);
-  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, text, images, input.reply_to ?? null, files, input.approval ?? null);
+  const names = guest ? [...((await directory().listChats(caller.name)).find((row) => row.id === chatId)?.participants ?? []), "Owner"] : [];
+  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, text, images, input.reply_to ?? null, files, input.approval ?? null, names);
   if ("error" in result) {
     if (result.error === "unread_messages") await directory().read(caller.name, [{ id: chatId, last: result.messages.at(-1)!.id }]);
     throw new ApiError(409, result.error, rejection(result));
@@ -276,9 +277,23 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
     });
     await chat.refresh();
     if (!caller.owner) {
-      // Approval cards always notify. Other agent messages only when they start with DONE: or QUESTION:.
-      // Decided here, not in the service worker: Safari expects every push to show a notification.
-      const kind = message.approval ? "question" : caller.kind === "agent" ? noticeKind(message.text) : null;
+      // Approval cards always notify. Agents notify for DONE:, QUESTION:, and a reply to Owner that is not FYI:.
+      // A person who is not Owner notifies as a reply. Decided here: Safari expects every push to show a notification.
+      let kind: Notice | null;
+      if (message.approval) kind = "question";
+      else
+        switch (caller.kind) {
+          case "human":
+            kind = "reply";
+            break;
+          case "agent":
+            kind = noticeKind(message.text) ?? (replied === "Owner" && !/^\s*FYI\s*:/i.test(message.text) ? "reply" : null);
+            break;
+          default: {
+            const unreachable: never = caller.kind;
+            throw new Error(unreachable);
+          }
+        }
       if (kind) {
         waitUntil(
           chat.ownerSaw(message.id).then(async (saw) => {
@@ -429,7 +444,7 @@ export async function readMessages(
   const last_id = messages.at(-1)?.id ?? after ?? 0;
   const brief = await chatBrief(caller, chatId);
   // Invited keys cannot call check_inbox, so the first read carries the same rules.
-  const rules = first && (caller.seat?.role === "session" || guest) ? rulesText(await directory().rules()) : undefined;
+  const rules = first && (caller.seat?.role === "session" || guest) ? rulesText(await directory().rules(), guest) : undefined;
   if (caller.owner) {
     const [marks, asks, icons]: [Marks, Ask[], Record<string, string>] = await Promise.all([chat.marks(), directory().asks(chatId), iconsForChat(chatId)]);
     return { messages, last_id, ...brief, ...marks, asks, icons };
@@ -459,11 +474,11 @@ export async function readFile(caller: Caller, chatId: string, id: number): Prom
   return file;
 }
 
-const rulesText = ({ readOnly, extra }: Rules) =>
+const rulesText = ({ readOnly, extra }: Rules, guest = false) =>
   [
     RULES,
     readOnly && "Owner has set read-only: look things up, but do not send, create, change, delete, deploy or buy anything outside agent DM.",
-    extra && `More from Owner: ${extra}`,
+    !guest && extra && `More from Owner: ${extra}`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -492,7 +507,7 @@ export async function checkInbox(caller: Caller) {
       title,
       participants,
       ...(caller.seat?.role !== "guest" && context && { saved_context: context }),
-      ...(await chatObject(id).unread(caller.name, caller.seat?.role === "guest")),
+      ...(await chatObject(id).unread(caller.name, caller.seat?.role === "guest", caller.seat?.role === "guest" ? [...participants, "Owner"] : [])),
       files: (await chatObject(id).brief(1, caller.seat?.role === "guest" ? caller.name : null)).files,
       ...(caller.seat?.role !== "guest" && { session: (await readSession(caller.name, id)).notes }),
       read_first: READ_FIRST,
