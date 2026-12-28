@@ -2700,6 +2700,14 @@ $("thread").addEventListener("scroll", () => {
 $("person-form").addEventListener("submit", createPerson);
 $("composer").addEventListener("submit", send);
 $("text").addEventListener("input", () => { resizeText(); showChoices(); keepDraft(); });
+// A draft can be restored while the bar is still hidden, which measures as 0. Measure again when it shows or changes width.
+let textWidth = 0;
+new ResizeObserver(([entry]) => {
+  const { width } = entry.contentRect;
+  if (width === textWidth) return;
+  textWidth = width;
+  if (width) resizeText();
+}).observe($("text").parentElement);
 $("chat-title").addEventListener("input", keepDraft);
 $("text").addEventListener("click", showChoices);
 $("text").addEventListener("blur", () => { $("mentions").hidden = true; });
