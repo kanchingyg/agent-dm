@@ -240,7 +240,7 @@ export async function sendMessage(
     throw new ApiError(429, "rate_limited", "Too many messages, so wait a minute and try again.");
   }
   const chat = await chatFor(caller, chatId);
-  const names = guest ? [...((await directory().listChats(caller.name)).find((row) => row.id === chatId)?.participants ?? []), "Owner"] : [];
+  const names = [...((await directory().listChats(null)).find((row) => row.id === chatId)?.participants ?? []), "Owner"];
   const result = await chat.send(caller.name, guest ? "guest" : caller.kind, text, images, input.reply_to ?? null, files, input.approval ?? null, names);
   if ("error" in result) {
     if (result.error === "unread_messages") await directory().read(caller.name, [{ id: chatId, last: result.messages.at(-1)!.id }]);
@@ -507,7 +507,7 @@ export async function checkInbox(caller: Caller) {
       title,
       participants,
       ...(caller.seat?.role !== "guest" && context && { saved_context: context }),
-      ...(await chatObject(id).unread(caller.name, caller.seat?.role === "guest", caller.seat?.role === "guest" ? [...participants, "Owner"] : [])),
+      ...(await chatObject(id).unread(caller.name, caller.seat?.role === "guest")),
       files: (await chatObject(id).brief(1, caller.seat?.role === "guest" ? caller.name : null)).files,
       ...(caller.seat?.role !== "guest" && { session: (await readSession(caller.name, id)).notes }),
       read_first: READ_FIRST,

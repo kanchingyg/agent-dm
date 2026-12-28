@@ -56,7 +56,7 @@ const toFact = ({ source, message_id, created_at, withdrawn, replaced_by, ...row
   created_at: new Date(created_at).toISOString(),
   ...(replaced_by && { replaced_by }),
 });
-type MessageRow = Pick<Message, "id" | "sender" | "sender_kind" | "text"> & { created_at: number; reply_to: number | null };
+type MessageRow = Pick<Message, "id" | "sender" | "sender_kind" | "text"> & { created_at: number; reply_to: number | null; mentions: string | null };
 /** What changes after a message is sent: the newest one each participant has read, and reactions and approvals by message. */
 export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions>; approvals: Record<number, Approval> };
 
@@ -73,12 +73,14 @@ const UNREAD_PAGE = 50;
 /** Superset of what a guest may see. The exact @name check is in `guestSees`, so a page is not cut short by false matches. */
 const GUEST_CANDIDATE = "(sender = 'Owner' OR sender = ? OR instr(lower(text), '@' || lower(?)) > 0)";
 
-/** Same rule as `mentioned`: Owner, the guest, or a whole @name. `names` is every participant plus Owner, so a longer name wins. */
-function guestSees(sender: string, text: string, guest: string, names: string[]): boolean {
-  return sender === "Owner" || sender === guest || mentioned(text, names).some((name) => name.toLowerCase() === guest.toLowerCase());
+/** Owner, the guest, or a name stored when the message was sent. A missing list stays hidden. */
+function guestSees(sender: string, guest: string, mentions: string | null): boolean {
+  if (sender === "Owner" || sender === guest) return true;
+  if (!mentions) return false;
+  return (JSON.parse(mentions) as string[]).some((name) => name.toLowerCase() === guest.toLowerCase());
 }
 
-const toMessage = ({ reply_to, ...row }: MessageRow): Message => ({
+const toMessage = ({ reply_to, mentions: _, ...row }: MessageRow): Message => ({
   ...row,
   created_at: new Date(row.created_at).toISOString(),
   ...(reply_to !== null && { reply_to }),
@@ -118,6 +120,8 @@ export class Chat extends DurableObject<Env> {
     `);
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(messages)").toArray();
     if (!columns.some((c) => c.name === "reply_to")) this.sql.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
+    // Rows from before this column stay NULL: past membership is gone, so a guest does not see them unless Owner or the guest wrote them.
+    if (!columns.some((c) => c.name === "mentions")) this.sql.exec("ALTER TABLE messages ADD COLUMN mentions TEXT");
     const approvalCols = this.sql.exec<{ name: string }>("PRAGMA table_info(approvals)").toArray();
     for (const name of ["kind", "repo", "branch"] as const) if (!approvalCols.some((c) => c.name === name)) this.sql.exec(`ALTER TABLE approvals ADD COLUMN ${name} TEXT`);
     if (!approvalCols.some((c) => c.name === "force")) this.sql.exec("ALTER TABLE approvals ADD COLUMN force INTEGER");
@@ -156,7 +160,7 @@ export class Chat extends DurableObject<Env> {
       const newest = this.sql.exec<MessageRow>("SELECT * FROM messages ORDER BY id DESC LIMIT 1").toArray()[0];
       if (newest?.sender === sender && newest.text === text && this.sameFiles(newest.id, files) && this.sameApproval(newest.id, approval)) return { message: this.complete([newest])[0]!, replied };
 
-      const { messages } = this.unread(sender, kind === "guest", names);
+      const { messages } = this.unread(sender, kind === "guest");
       if (messages.length) return { error: "unread_messages", messages };
       const recent = this.sql
         .exec<{ sender: string; sender_kind: SenderKind }>("SELECT sender, sender_kind FROM messages ORDER BY id DESC LIMIT ?", LOOP_LIMIT)
@@ -168,12 +172,13 @@ export class Chat extends DurableObject<Env> {
 
     const row = this.sql
       .exec<MessageRow>(
-        "INSERT INTO messages(sender, sender_kind, text, created_at, reply_to) VALUES (?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO messages(sender, sender_kind, text, created_at, reply_to, mentions) VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
         sender,
         kind,
         text,
         Date.now(),
         replyTo,
+        JSON.stringify(mentioned(text, names)),
       )
       .one();
     for (const data of images) this.sql.exec("INSERT INTO images(message_id, data) VALUES (?, ?)", row.id, data);
@@ -262,12 +267,11 @@ export class Chat extends DurableObject<Env> {
   /** Oldest first. Without `after`, the latest `limit`. `before` is the newest `limit` older than that id. Holds up to `wait` seconds if there is nothing. */
   async read(reader: string, after: number | undefined, limit: number, wait: number, guest = false, before?: number): Promise<Message[]> {
     const only = guest ? reader : null;
-    const names = only ? await this.mentionNames() : [];
     if (reader === "Owner" && after !== undefined && before === undefined) {
       this.shown = Math.max(this.shown, after);
       if (wait) this.polledAt = Date.now();
     }
-    let rows = this.page(after, limit, only, before, names);
+    let rows = this.page(after, limit, only, before);
     if (!rows.length && wait && before === undefined) {
       await new Promise<void>((resolve) => {
         const done = () => {
@@ -280,7 +284,7 @@ export class Chat extends DurableObject<Env> {
         this.waiters.add(done);
         if (reader === "Owner") this.watchers.add(done);
       });
-      rows = this.page(after, limit, only, before, names);
+      rows = this.page(after, limit, only, before);
     }
     const last = rows.at(-1);
     if (last) this.markRead(reader, last.id);
@@ -288,7 +292,7 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** Others' messages past the reader's cursor, oldest first; the returned ones become read. */
-  unread(reader: string, guest = false, names: string[] = []): { messages: Message[]; more: boolean } {
+  unread(reader: string, guest = false): { messages: Message[]; more: boolean } {
     const only = guest ? reader : null;
     const picked: MessageRow[] = [];
     let cursor = this.sql.exec<{ last_read: number }>("SELECT last_read FROM cursors WHERE participant = ?", reader).toArray()[0]?.last_read ?? 0;
@@ -303,7 +307,7 @@ export class Chat extends DurableObject<Env> {
         .toArray();
       if (!rows.length) break;
       for (const row of rows) {
-        if (only !== null && !guestSees(row.sender, row.text, only, names)) continue;
+        if (only !== null && !guestSees(row.sender, only, row.mentions)) continue;
         picked.push(row);
         if (picked.length === need) break;
       }
@@ -349,18 +353,10 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** Last lines and Markdown file names, without marking anything read. */
-  async brief(limit = 8, guest: string | null = null): Promise<{ recent: { id: number; sender: string; sender_kind: SenderKind; text: string }[]; files: { id: number; name: string }[] }> {
-    const names = guest ? await this.mentionNames() : [];
-    const recent = this.page(undefined, limit, guest, undefined, names).map(({ id, sender, sender_kind, text }) => ({ id, sender, sender_kind, text: text.slice(0, 400) }));
-    const files = guest ? this.guestFiles(guest, names) : this.sql.exec<{ id: number; name: string }>("SELECT id, name FROM files ORDER BY id DESC LIMIT 12").toArray();
+  brief(limit = 8, guest: string | null = null): { recent: { id: number; sender: string; sender_kind: SenderKind; text: string }[]; files: { id: number; name: string }[] } {
+    const recent = this.page(undefined, limit, guest).map(({ id, sender, sender_kind, text }) => ({ id, sender, sender_kind, text: text.slice(0, 400) }));
+    const files = guest ? this.guestFiles(guest) : this.sql.exec<{ id: number; name: string }>("SELECT id, name FROM files ORDER BY id DESC LIMIT 12").toArray();
     return { recent, files };
-  }
-
-  /** Participant names plus Owner, so a guest mention uses the same longest-name rule as the rest of the chat. */
-  private async mentionNames(): Promise<string[]> {
-    const id = this.ctx.id.name ?? "";
-    const chat = id ? (await this.env.DIRECTORY.getByName("directory").listChats(null)).find((row) => row.id === id) : undefined;
-    return [...(chat?.participants ?? []), "Owner"];
   }
 
   /** Facts still without a vector, because the model failed when they were saved. */
@@ -529,14 +525,14 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** `guest` limits the page to what that guest may see. `before` walks backward; otherwise `after` walks forward, or the latest page. */
-  private page(after: number | undefined, limit: number, guest: string | null, before?: number, names: string[] = []): Message[] {
+  private page(after: number | undefined, limit: number, guest: string | null, before?: number): Message[] {
     const back = before !== undefined || after === undefined;
     const bound = before ?? (back ? Number.MAX_SAFE_INTEGER : after!);
-    return this.complete(this.scan(limit, guest, back, bound, names), guest !== null);
+    return this.complete(this.scan(limit, guest, back, bound), guest !== null);
   }
 
   /** Keeps reading until `limit` visible rows or the chat ends, so a guest page is not shortened by a longer name. */
-  private scan(limit: number, guest: string | null, back: boolean, bound: number, names: string[]): MessageRow[] {
+  private scan(limit: number, guest: string | null, back: boolean, bound: number): MessageRow[] {
     const picked: MessageRow[] = [];
     // shortcut: guest pages scan candidate rows, index mentions past a few thousand messages
     const step = guest === null ? limit : Math.max(limit, 64);
@@ -551,7 +547,7 @@ export class Chat extends DurableObject<Env> {
       ).toArray();
       if (!rows.length) break;
       for (const row of rows) {
-        if (guest !== null && !guestSees(row.sender, row.text, guest, names)) continue;
+        if (guest !== null && !guestSees(row.sender, guest, row.mentions)) continue;
         picked.push(row);
         if (picked.length === limit) break;
       }
@@ -562,14 +558,14 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** Newest files a guest may open. */
-  private guestFiles(guest: string, names: string[]): { id: number; name: string }[] {
+  private guestFiles(guest: string): { id: number; name: string }[] {
     const picked: { id: number; name: string }[] = [];
     let before = Number.MAX_SAFE_INTEGER;
     const step = 64;
     while (picked.length < 12) {
       const rows = this.sql
-        .exec<{ id: number; name: string; sender: string; text: string }>(
-          `SELECT f.id, f.name, m.sender, m.text FROM files f JOIN messages m ON m.id = f.message_id
+        .exec<{ id: number; name: string; sender: string; mentions: string | null }>(
+          `SELECT f.id, f.name, m.sender, m.mentions FROM files f JOIN messages m ON m.id = f.message_id
            WHERE f.id < ? AND (m.sender = 'Owner' OR m.sender = ? OR instr(lower(m.text), '@' || lower(?)) > 0)
            ORDER BY f.id DESC LIMIT ?`,
           before,
@@ -580,7 +576,7 @@ export class Chat extends DurableObject<Env> {
         .toArray();
       if (!rows.length) break;
       for (const row of rows) {
-        if (!guestSees(row.sender, row.text, guest, names)) continue;
+        if (!guestSees(row.sender, guest, row.mentions)) continue;
         picked.push({ id: row.id, name: row.name });
         if (picked.length === 12) break;
       }
@@ -590,9 +586,9 @@ export class Chat extends DurableObject<Env> {
     return picked;
   }
 
-  private messageSeen(messageId: number, guest: string, names: string[]): boolean {
-    const row = this.sql.exec<{ sender: string; text: string }>("SELECT sender, text FROM messages WHERE id = ?", messageId).toArray()[0];
-    return !!row && guestSees(row.sender, row.text, guest, names);
+  private messageSeen(messageId: number, guest: string): boolean {
+    const row = this.sql.exec<{ sender: string; mentions: string | null }>("SELECT sender, mentions FROM messages WHERE id = ?", messageId).toArray()[0];
+    return !!row && guestSees(row.sender, guest, row.mentions);
   }
 
   /** Adds images and reactions. `rows` are in id order. A guest is not shown who else reacted. */
@@ -630,18 +626,18 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** One JPEG. `guest` gets it only from a message that guest may see. */
-  async image(id: number, guest: string | null): Promise<ArrayBuffer | null> {
+  image(id: number, guest: string | null): ArrayBuffer | null {
     const row = this.sql.exec<{ message_id: number; data: ArrayBuffer }>("SELECT message_id, data FROM images WHERE id = ?", id).toArray()[0];
     if (!row) return null;
     if (guest === null) return row.data;
-    return this.messageSeen(row.message_id, guest, await this.mentionNames()) ? row.data : null;
+    return this.messageSeen(row.message_id, guest) ? row.data : null;
   }
 
   /** One Markdown file. `guest` gets it only from a message that guest may see. */
-  async file(id: number, guest: string | null): Promise<{ name: string; text: string } | null> {
+  file(id: number, guest: string | null): { name: string; text: string } | null {
     const row = this.sql.exec<{ message_id: number; name: string; data: string }>("SELECT message_id, name, data FROM files WHERE id = ?", id).toArray()[0];
     if (!row) return null;
-    if (guest !== null && !this.messageSeen(row.message_id, guest, await this.mentionNames())) return null;
+    if (guest !== null && !this.messageSeen(row.message_id, guest)) return null;
     return { name: row.name, text: row.data };
   }
 

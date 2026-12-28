@@ -132,6 +132,37 @@ describe("invited sessions", () => {
     expect((await call(`/api/chats/${chat.id}/images/${imageId}`, g.key)).status).toBe(404);
   });
 
+  it("keeps a longer name hidden from a guest after that participant is removed", async () => {
+    const chat = await open(ADMIN);
+    const tag = crypto.randomUUID().slice(0, 6);
+    const short = `Ana${tag}`;
+    const long = `${short} Perez`;
+    const g = await seat(chat.id, "guest", short);
+    const created = await call("/api/participants", ADMIN, { method: "POST", json: { name: long, kind: "agent" } });
+    expect(created.status).toBe(201);
+    const key = (await created.json<{ key: string }>()).key;
+    expect((await call(`/api/chats/${chat.id}/participants`, ADMIN, { method: "POST", json: { name: long } })).status).toBe(200);
+    const secret = await call(`/api/chats/${chat.id}/messages`, key, {
+      method: "POST",
+      json: { text: `@${long}, private`, files: [{ name: "secret.md", text: "no" }] },
+    });
+    expect(secret.status).toBe(201);
+    const secretId = (await secret.json<{ message: { files: { id: number }[] } }>()).message.files[0]!.id;
+    expect((await call(`/api/participants/${encodeURIComponent(long)}`, ADMIN, { method: "DELETE" })).status).toBe(200);
+    const page = await (await call(`/api/chats/${chat.id}/messages`, g.key)).json<{
+      messages: { text: string }[];
+      files: { id: number; name: string }[];
+    }>();
+    expect(page.messages.map((m) => m.text)).toEqual([]);
+    expect(page.files).toEqual([]);
+    expect((await call(`/api/chats/${chat.id}/files/${secretId}`, g.key)).status).toBe(404);
+    const imageId = await runInDurableObject(env.CHAT.getByName(chat.id), (_chat, state) => {
+      const messageId = state.storage.sql.exec<{ id: number }>("SELECT id FROM messages WHERE text = ?", `@${long}, private`).one().id;
+      return state.storage.sql.exec<{ id: number }>("INSERT INTO images(message_id, data) VALUES (?, ?) RETURNING id", messageId, new Uint8Array([0xff, 0xd8, 0xff]).buffer).one().id;
+    });
+    expect((await call(`/api/chats/${chat.id}/images/${imageId}`, g.key)).status).toBe(404);
+  });
+
   it("gives a session and a guest the read-only rules on the first read only", async () => {
     expect((await call("/api/rules", ADMIN, { method: "PUT", json: { readOnly: true, extra: "Reply in Spanish." } })).status).toBe(200);
     try {
