@@ -55,6 +55,7 @@ const approvalInput = z.object({
   repo: z.string().trim().min(1).max(200).optional().describe("Repository as owner/name, for a push"),
   branch: z.string().trim().min(1).max(100).optional().describe("Branch name, for a push"),
   force: z.boolean().optional().describe("False for a normal push. Missing or true never auto-approves."),
+  replaces: z.number().int().positive().optional().describe("Message id of your older card that this one takes the place of. Owner can then answer only this one"),
 });
 export const answerInput = z.object({ yes: z.boolean() });
 export const sendInput = z.object({
@@ -280,6 +281,7 @@ export async function sendMessage(
     if (result.error === "unread_messages") await directory().read(caller.name, [{ id: chatId, last: result.messages.at(-1)!.id }]);
     throw new ApiError(409, result.error, rejection(result));
   }
+  await stopReplaced(chatId, result.replaced);
   const card = result.message.approval;
   if (card && !card.answer) {
     const ruleId = await directory().approvalRule(chatId, card);
@@ -300,6 +302,14 @@ export async function sendMessage(
     if (task?.status === "active" && step && !("problem" in ((await directory().finishStep(chatId, task.id, step.n, caller.name, text.slice(0, 1_500))) ?? { problem: "" }))) await chat.refresh();
   }
   return sent;
+}
+
+/** A plan whose card was replaced can no longer start. A plan already running goes on. */
+async function stopReplaced(chatId: string, replaced: number[] = []): Promise<void> {
+  for (const id of replaced) {
+    const task = await directory().taskOf(chatId, id);
+    if (task?.status === "proposed") await directory().stopTask(chatId, task.id);
+  }
 }
 
 /** Holds a question to Owner once when the room's memory may already answer it. */
@@ -376,12 +386,29 @@ export async function answerApproval(caller: Caller, chatId: string, messageId: 
   const result = await chat.answer(caller.name, messageId, yes);
   if (!("error" in result)) {
     if (yes && task) await directory().startTask(chatId, task.id);
+    if (!yes && task?.status === "proposed") await directory().stopTask(chatId, task.id);
     if (yes && result.card.kind === "leader") await directory().setLeader(chatId, result.card.target);
     return announce(caller, chatId, result, yes && (!!task || result.card.kind === "leader"));
   }
   if (result.error === "answered") throw new ApiError(409, "answered", "You already answered this one.");
-  if (result.error === "expired") throw new ApiError(409, "expired", "This request is more than a day old, so ask the agent to send it again.");
+  if (result.error === "replaced") throw new ApiError(409, "replaced", "A newer card took its place, so answer that one.");
+  if (result.error === "expired") throw new ApiError(409, "expired", "This request is more than a day old, so choose Ask again.");
   throw new ApiError(404, "not_found", "No such approval in this chat, so check its id.");
+}
+
+/** Owner brings back a card that was refused, stopped or left to expire. It is a new card, and nothing starts before a Yes on it. */
+export async function resendApproval(caller: Caller, chatId: string, messageId: number) {
+  const chat = await chatFor(caller, chatId);
+  const task = await directory().taskOf(chatId, messageId);
+  const result = await chat.resend(messageId, task?.status === "stopped");
+  if ("error" in result) {
+    if (result.error === "no_such_message") throw new ApiError(404, "not_found", "No such approval in this chat, so check its id.");
+    const why = { open: "This card is still open, so answer it.", answered: "You already said yes to this one.", replaced: "A newer card took its place, so answer that one." };
+    throw new ApiError(409, result.error, why[result.error]);
+  }
+  await stopReplaced(chatId, result.replaced);
+  if (task) await directory().addTask(chatId, result.message.id, task.by, { goal: task.goal, done_when: task.done_when, steps: task.steps.map(({ title, done_when, who }) => ({ title, done_when, who })) });
+  return announce({ name: result.from, kind: "agent", owner: false }, chatId, result, true);
 }
 
 /** Agents in this chat that can be woken, by their exact names. */
@@ -403,11 +430,12 @@ export async function proposeTask(caller: Caller, chatId: string, { understood, 
   const names = await wakeable(chatId);
   const steps = plan.steps.map((s) => ({ ...s, who: exactName(s.who, names) }));
   const target = `${steps.length} step${steps.length > 1 ? "s" : ""}: ${[...new Set(steps.map((s) => s.who))].join(", ")}`;
-  const { message } = await sendMessage(caller, chatId, { text: `QUESTION: ${understood}` }, [], [], { action: plan.goal, target: target.slice(0, 200), kind: "task" });
+  const old = replaces ? (await directory().tasks(chatId)).find((t) => t.id === replaces)?.message_id : undefined;
+  const { message } = await sendMessage(caller, chatId, { text: `QUESTION: ${understood}` }, [], [], { action: plan.goal, target: target.slice(0, 200), kind: "task", replaces: old });
   const task = await directory().addTask(chatId, message.id, caller.name, { ...plan, steps });
   if (replaces && replaces !== task.id) await directory().stopTask(chatId, replaces);
   await chat.refresh();
-  return { task, next: "Stop here. When Owner says yes, step 1 starts by itself in a fresh session. If Owner asks for changes, propose_task again with `replaces`." };
+  return { task, next: "Stop here. When Owner says yes, step 1 starts by itself in a fresh session. If Owner asks for changes, propose_task again: your older open plan closes by itself, and `replaces` also stops a running one." };
 }
 
 export async function finishStep(caller: Caller, chatId: string, taskId: number, step: number, { result }: z.output<typeof finishInput>): Promise<{ task: Task; next: string }> {

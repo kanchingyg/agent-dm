@@ -61,6 +61,25 @@ describe("tasks and leaders", () => {
     expect((await read(chat.id, ADMIN)).messages.at(-1)!.text).toContain("DONE: Ship X");
   });
 
+  it("close an older open plan, stop on No, and start only the copy Owner asked for again", async () => {
+    const first = await propose();
+    const second = await propose({ goal: "Ship Y" });
+    expect((await yes(first.message_id)).status).toBe(409);
+    await post(`/messages/${second.message_id}/approval`, ADMIN, { yes: false }, "PUT");
+    expect((await tasks()).map((t) => t.status)).toEqual(["stopped", "stopped"]);
+    const { message } = await (await post(`/messages/${second.message_id}/approval/resend`, ADMIN, {})).json<{ message: { id: number } }>();
+    expect((await tasks())[0]).toMatchObject({ message_id: message.id, goal: "Ship Y", status: "proposed" });
+    expect((await yes(message.id)).status).toBe(200);
+    expect((await tasks()).map((t) => t.status)).toEqual(["active", "stopped", "stopped"]);
+  });
+
+  it("bring back a plan its agent stopped before any answer", async () => {
+    const task = await propose();
+    await post(`/tasks/${task.id}`, ADMIN, { action: "stop" });
+    expect((await post(`/messages/${task.message_id}/approval/resend`, ADMIN, {})).status).toBe(201);
+    expect((await tasks()).map((t) => t.status)).toEqual(["proposed", "stopped"]);
+  });
+
   it("resume at the step that crashed, and call it stalled in the end", async () => {
     const task = await propose();
     await yes(task.message_id);

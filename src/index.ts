@@ -2,6 +2,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import {
   answerApproval,
+  resendApproval,
   answerInput,
   changeTask,
   areaInput,
@@ -323,6 +324,11 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
   if (approval && request.method === "PUT") {
     ownerOnly(caller);
     return json(await answerApproval(caller, decode(approval[1]!), Number(approval[2]), (await body(request, answerInput)).yes));
+  }
+  const resend = /^\/api\/chats\/([^/]+)\/messages\/(\d{1,15})\/approval\/resend$/.exec(url.pathname);
+  if (resend && request.method === "POST") {
+    ownerOnly(caller);
+    return json(await resendApproval(caller, decode(resend[1]!), Number(resend[2])), 201);
   }
   const folder = /^\/api\/chats\/([^/]+)\/folder(?:\/(\d{1,15})(?:\/(history)(?:\/(\d{1,15}))?)?)?$/.exec(url.pathname);
   if (folder) {

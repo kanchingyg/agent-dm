@@ -61,6 +61,40 @@ describe("approvals", () => {
     expect(await messages(chat.id, ADMIN)).toHaveLength(1);
   });
 
+  it("close the older card for the same thing, and one named by `replaces`", async () => {
+    await ask(chat.id, a.key);
+    await ask(chat.id, a.key, { text: "QUESTION: again, may I?" });
+    await ask(chat.id, a.key, { text: "", approval: { ...approval, action: "Delete the logs" } });
+    let cards = (await messages(chat.id, ADMIN)).map((m) => (m.approval as { replaced_by?: number }).replaced_by);
+    expect(cards).toEqual([2, undefined, undefined]);
+    expect(await code(await answer(chat.id, 1, true))).toBe("replaced");
+    await send(chat.id, ADMIN, "change it");
+    await read(chat.id, a.key);
+    expect((await ask(chat.id, a.key, { text: "", approval: { ...approval, action: "Delete old logs", replaces: 3 } })).status).toBe(201);
+    cards = (await messages(chat.id, ADMIN)).map((m) => (m.approval as { replaced_by?: number } | undefined)?.replaced_by);
+    expect(cards).toEqual([2, undefined, 5, undefined, undefined]);
+    expect((await answer(chat.id, 2, true)).status).toBe(200);
+  });
+
+  it("come back once when Owner asks again, as an open card that wakes nobody", async () => {
+    const again = (id: number, key = ADMIN) => call(`/api/chats/${chat.id}/messages/${id}/approval/resend`, key, { method: "POST" });
+    await ask(chat.id, a.key);
+    expect(await code(await again(1))).toBe("open");
+    await answer(chat.id, 1, false);
+    await flushWakes();
+    spy.mockClear();
+    expect((await again(1, a.key)).status).toBe(403);
+    expect((await Promise.all([again(1), again(1)])).map((r) => r.status).sort()).toEqual([201, 409]);
+    await flushWakes();
+    expect((spy.mock.calls as [string][]).filter(([url]) => String(url).endsWith(a.name))).toEqual([]);
+    const all = await messages(chat.id, ADMIN);
+    expect(all).toHaveLength(3);
+    expect(all[2]).toMatchObject({ sender: a.name, text: "QUESTION: may I?", reply_to: 1, approval });
+    expect(all[2]!.approval!.answer).toBeUndefined();
+    expect((await answer(chat.id, 3, true)).status).toBe(200);
+    expect(await code(await again(3))).toBe("answered");
+  });
+
   it("need no text, and a changed action is a new card", async () => {
     await ask(chat.id, a.key, { text: "" });
     await ask(chat.id, a.key, { text: "" });

@@ -33,8 +33,10 @@ export type ApprovalAsk = {
   repo?: string;
   branch?: string;
   force?: boolean;
+  /** Message of an older card this one closes. Not stored: the old card gets `replaced_by`. */
+  replaces?: number;
 };
-export type Approval = ApprovalAsk & { answer?: "yes" | "no"; answered_at?: string; expires_at: string; approved_by?: number };
+export type Approval = Omit<ApprovalAsk, "replaces"> & { answer?: "yes" | "no"; answered_at?: string; expires_at: string; approved_by?: number; replaced_by?: number };
 export type Note = { name: string; text: string };
 export type FolderFile = { id: number; name: string; version: number; updated_at: string; updated_by: string };
 export type FolderDoc = FolderFile & { text: string };
@@ -62,7 +64,7 @@ type MessageRow = Pick<Message, "id" | "sender" | "sender_kind" | "text"> & { cr
 export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions>; approvals: Record<number, Approval> };
 
 export type SendResult =
-  | { message: Message; replied: string | null }
+  | { message: Message; replied: string | null; replaced?: number[] }
   | { error: "unread_messages" | "already_answered"; messages: Message[] }
   | { error: "wait_for_reply" | "loop_limit" | "no_such_message" };
 
@@ -136,6 +138,7 @@ export class Chat extends DurableObject<Env> {
     for (const name of ["kind", "repo", "branch"] as const) if (!approvalCols.some((c) => c.name === name)) this.sql.exec(`ALTER TABLE approvals ADD COLUMN ${name} TEXT`);
     if (!approvalCols.some((c) => c.name === "force")) this.sql.exec("ALTER TABLE approvals ADD COLUMN force INTEGER");
     if (!approvalCols.some((c) => c.name === "approved_by")) this.sql.exec("ALTER TABLE approvals ADD COLUMN approved_by INTEGER");
+    if (!approvalCols.some((c) => c.name === "replaced_by")) this.sql.exec("ALTER TABLE approvals ADD COLUMN replaced_by INTEGER");
   }
 
   /** Short titles of Owner's messages, by message id. */
@@ -196,6 +199,7 @@ export class Chat extends DurableObject<Env> {
       .one();
     for (const data of images) this.sql.exec("INSERT INTO images(message_id, data) VALUES (?, ?)", row.id, data);
     for (const file of files) this.sql.exec("INSERT INTO files(message_id, name, data) VALUES (?, ?, ?)", row.id, file.name, file.text);
+    let replaced: number[] = [];
     if (approval) {
       this.sql.exec(
         "INSERT INTO approvals(message_id, action, target, undo, asked_at, kind, repo, branch, force) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -209,10 +213,46 @@ export class Chat extends DurableObject<Env> {
         approval.branch ?? null,
         approval.force === undefined ? null : approval.force ? 1 : 0,
       );
+      replaced = this.replaceCards(row.id, sender, approval);
     }
     if (!free) this.markRead(sender, row.id);
     for (const wake of this.waiters) wake();
-    return { message: this.complete([row])[0]!, replied };
+    return { message: this.complete([row])[0]!, replied, ...(replaced.length && { replaced }) };
+  }
+
+  /** Closes the open cards this one takes the place of: the one it names, and the sender's older plan, push to the same branch, or identical request. */
+  private replaceCards(id: number, sender: string, { kind = "other", action, target, repo, branch, replaces }: ApprovalAsk): number[] {
+    return this.sql
+      .exec<{ message_id: number }>(
+        `UPDATE approvals SET replaced_by = ?1 WHERE message_id < ?1 AND answer IS NULL AND replaced_by IS NULL AND (message_id = ?2 OR (
+          message_id IN (SELECT id FROM messages WHERE sender = ?3) AND COALESCE(kind, 'other') = ?4
+          AND (?4 IN ('task', 'leader') OR (action = ?5 AND target = ?6) OR (?4 = 'push' AND repo = ?7 AND branch = ?8)))) RETURNING message_id`,
+        id,
+        replaces ?? null,
+        sender,
+        kind,
+        action,
+        target,
+        repo ?? null,
+        branch ?? null,
+      )
+      .toArray()
+      .map((r) => r.message_id);
+  }
+
+  /** Posts a closed card again, word for word in the asker's name, so Owner can change his mind. No await in here, so two taps cannot both post. `stopped`: its plan was stopped before an answer. */
+  resend(messageId: number, stopped = false): (Extract<SendResult, { message: Message }> & { from: string }) | { error: "no_such_message" | "open" | "answered" | "replaced" } {
+    const card = this.approvals(messageId, messageId)[messageId];
+    if (!card) return { error: "no_such_message" };
+    if (card.answer === "yes") return { error: "answered" };
+    if (card.replaced_by) return { error: "replaced" };
+    if (!stopped && !card.answer && Date.parse(card.expires_at) > Date.now()) return { error: "open" };
+    const old = this.sql.exec<MessageRow>("SELECT * FROM messages WHERE id = ?", messageId).one();
+    const { action, target, undo, kind, repo, branch, force } = card;
+    const sent = this.send(old.sender, old.sender_kind, old.text, [], messageId, [], { action, target, undo, kind, repo, branch, force }, [], true);
+    if (!("message" in sent)) return { error: "no_such_message" };
+    this.sql.exec("UPDATE approvals SET replaced_by = ? WHERE message_id = ?", sent.message.id, messageId);
+    return { ...sent, from: old.sender };
   }
 
   /** This agent's own ANSWER: or DONE: to the same message, moments ago and with the same label. */
@@ -239,10 +279,11 @@ export class Chat extends DurableObject<Env> {
    * Owner's one answer to an approval card, posted as a message so it wakes who asked. No await in here, so two
    * taps cannot both count. The text names only the message: a guest may read Owner's messages, but not the card.
    */
-  answer(owner: string, messageId: number, yes: boolean, approvedBy: number | null = null): (Extract<SendResult, { message: Message }> & { card: ApprovalAsk }) | Exclude<SendResult, { message: Message }> | { error: "answered" | "expired" } {
+  answer(owner: string, messageId: number, yes: boolean, approvedBy: number | null = null): (Extract<SendResult, { message: Message }> & { card: ApprovalAsk }) | Exclude<SendResult, { message: Message }> | { error: "answered" | "expired" | "replaced" } {
     const card = this.approvals(messageId, messageId)[messageId];
     if (!card) return { error: "no_such_message" };
     if (card.answer) return { error: "answered" };
+    if (card.replaced_by) return { error: "replaced" };
     if (Date.parse(card.expires_at) <= Date.now()) return { error: "expired" };
     this.sql.exec("UPDATE approvals SET answer = ?, answered_at = ?, approved_by = ? WHERE message_id = ?", yes ? "yes" : "no", Date.now(), yes ? approvedBy : null, messageId);
     // The server starts the steps and sets the leader, so nobody else should act on that yes.
@@ -266,10 +307,11 @@ export class Chat extends DurableObject<Env> {
         branch: string | null;
         force: number | null;
         approved_by: number | null;
+        replaced_by: number | null;
       }>("SELECT * FROM approvals WHERE message_id BETWEEN ? AND ?", from, to)
       .toArray();
     return Object.fromEntries(
-      rows.map(({ message_id, action, target, undo, asked_at, answer, answered_at, kind, repo, branch, force, approved_by }) => [
+      rows.map(({ message_id, action, target, undo, asked_at, answer, answered_at, kind, repo, branch, force, approved_by, replaced_by }) => [
         message_id,
         {
           action,
@@ -281,6 +323,7 @@ export class Chat extends DurableObject<Env> {
           ...(force !== null && { force: force === 1 }),
           ...(answer && { answer, answered_at: new Date(answered_at!).toISOString() }),
           ...(approved_by && { approved_by }),
+          ...(replaced_by && { replaced_by }),
           expires_at: new Date(asked_at + APPROVAL_MS).toISOString(),
         },
       ]),

@@ -1302,14 +1302,16 @@ function approvalCard(m) {
   return card;
 }
 
-function paintApproval(card, id, { answer, answered_at, expires_at, approved_by }) {
-  const state = (answer || (Date.parse(expires_at) <= Date.now() ? "expired" : "open")) + (approved_by ? ":rule" : "");
+function paintApproval(card, id, { answer, answered_at, expires_at, approved_by, replaced_by }) {
+  const state = (replaced_by ? "replaced:" + (answer || "") : answer || (Date.parse(expires_at) <= Date.now() ? "expired" : "open")) + (approved_by ? ":rule" : "");
   if (card.dataset.state === state) return;
   card.dataset.state = state;
   const button = (label, yes) => el("button", { type: "button", className: yes ? "primary" : "", textContent: label, onclick: () => answerApproval(card, id, yes) });
   const end = card.querySelector(".approval-end");
   end.replaceChildren(...(state === "open" ? [button("No", false), button("Yes", true)]
-    : [el("span", { className: "muted", textContent: state === "expired" ? "Expired" : approved_by ? "Approved by rule" : "You said " + answer + ", " + when(answered_at) })]));
+    : replaced_by ? [el("button", { type: "button", className: "muted", textContent: "Replaced", title: "Go to the newer card", onclick: () => reveal(replaced_by) })]
+    : [el("span", { className: "muted", textContent: state === "expired" ? "Expired" : approved_by ? "Approved by rule" : "You said " + answer + ", " + when(answered_at) }),
+      ...(state === "no" || state === "expired" ? [againButton(card, id)] : [])]));
 }
 
 // The plan inside its card: every step, who does it, its session and its result.
@@ -1340,11 +1342,27 @@ function paintTask(card, task) {
     el("span", { textContent: "Step " + at + " of " + task.steps.length }),
     ...(task.steps[at - 1]?.status === "stalled" ? [el("button", { type: "button", textContent: "Try again", onclick: change("retry") })] : []),
     el("button", { type: "button", textContent: "Stop", onclick: change("stop") }),
-  ] : task.status === "proposed" ? [] : [el("span", { textContent: task.status === "done" ? "Done" : "Stopped" })];
+  ] : task.status === "proposed" || (task.status === "stopped" && !card.dataset.state?.startsWith("yes")) ? [] : [el("span", { textContent: task.status === "done" ? "Done" : "Stopped" })];
   card.querySelector(".task")?.remove();
   card.append(el("div", { className: "task" }, el("ol", {}, ...steps), ...(bar.length ? [el("div", { className: "task-bar" }, ...bar)] : [])));
-  // A replaced plan can no longer be started.
-  if (task.status === "stopped") card.querySelector(".approval-end").replaceChildren();
+  // A plan stopped before any answer can no longer be started.
+  if (task.status === "stopped" && card.dataset.state === "open") card.querySelector(".approval-end").replaceChildren(el("span", { className: "muted", textContent: "Stopped" }), againButton(card, task.message_id));
+}
+
+const againButton = (card, id) => el("button", { type: "button", textContent: "Ask again", title: "Send this card again", onclick: () => resendApproval(card, id) });
+
+async function resendApproval(card, id) {
+  const chat = currentId;
+  const buttons = [...card.querySelectorAll(".approval-end button")];
+  for (const b of buttons) b.disabled = true;
+  try {
+    const { message } = await api(chatUrl(chat, "/messages/" + id + "/approval/resend"), { method: "POST" });
+    if (currentId === chat) awaited = message.id; // shown once the poll has loaded it
+  } catch (err) {
+    $("status").textContent = describe(err);
+    for (const b of buttons) b.disabled = false;
+  }
+  if (currentId === chat) startPoll();
 }
 
 async function answerApproval(card, id, yes) {
