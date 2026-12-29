@@ -1,8 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
-import { ring } from "./doorbell";
-import { readSession } from "./session";
+import { type Ping, ring, type Ring, STEP_FIRST, type Wake } from "./doorbell";
+import { recall } from "./facts";
+import { readSession, sentNotes } from "./session";
+import { type Step, STEP_MS, STEP_RINGS, type Task, type TaskPlan } from "./tasks";
 import { mentioned } from "./mentions";
-import { newVapid } from "./push";
+import { newVapid, push } from "./push";
 
 export type Kind = "human" | "agent";
 export type ApprovalRule = { id: number; enabled: boolean; chat_id: string; kind: "push"; repo: string; branch: string };
@@ -26,6 +28,8 @@ export type Chat = {
   context: string;
   /** What Owner made each agent responsible for here, by name. */
   areas: Record<string, string>;
+  /** The agent that wakes when a person names nobody. Empty means everyone does. */
+  leader: string;
 };
 
 type ChatRow = {
@@ -40,6 +44,7 @@ type ChatRow = {
   pinned: number;
   context: string;
   areas: string;
+  leader: string;
 };
 
 export type Webhook = { url: string; token: string };
@@ -58,6 +63,12 @@ const MAX_TRIES = 3;
 /** Read but not answered for this long: nudged, this many times, then called stalled. */
 export const NUDGE_MS = 5 * 60_000;
 const MAX_NUDGES = 2;
+/** An agent that said it is on it is left alone this long: for Claude every nudge starts another session. */
+const WORKING_MS = 30 * 60_000;
+/** The last time an ask was read or nudged is older than its limit. ?1 is now. */
+const QUIET = `max(read_at, nudged_at) <= ?1 - CASE working WHEN 1 THEN ${WORKING_MS} ELSE ${NUDGE_MS} END`;
+/** A plan nobody answered is no longer shown to agents after this, when its card expires. */
+const PROPOSED_MS = 24 * 3_600_000;
 /** Every ring for an unread message has failed by now. */
 const UNREAD_MS = (MAX_TRIES + 1) * RETRY_MS;
 const ALARM_MS = 60_000;
@@ -66,18 +77,22 @@ const ASK_KEPT_MS = 7 * 24 * 3_600_000;
  * An answer someone is waiting for. waiting: not read yet. read: read, nothing said.
  * working: it said so with an FYI: message or a reaction. stalled: pinged enough, no answer.
  */
-export type Ask = { chat_id: string; message_id: number; asker: string; target: string; state: "waiting" | "read" | "working" | "stalled"; since: string };
-type AskRow = Omit<Ask, "state" | "since"> & { at: number; read_at: number | null; working: number; stalled: number };
-const toAsk = ({ at, read_at, working, stalled, ...row }: AskRow): Ask => ({
+export type Ask = { chat_id: string; message_id: number; asker: string; target: string; state: "waiting" | "read" | "working" | "stalled"; since: string; session_url?: string };
+type AskRow = Omit<Ask, "state" | "since" | "session_url"> & { session_url: string | null; at: number; read_at: number | null; working: number; stalled: number };
+const toAsk = ({ at, read_at, working, stalled, session_url, ...row }: AskRow): Ask => ({
   ...row,
+  ...(session_url && { session_url }),
   state: stalled ? "stalled" : working ? "working" : read_at !== null ? "read" : "waiting",
   since: new Date(read_at ?? at).toISOString(),
 });
 /** A message as Directory needs it. `replied` is whose message it replies to. */
-export type Sent = { chatId: string; messageId: number; at: number; sender: string; guest: boolean; fromPerson: boolean; text: string; replied: string | null; replyTo: number | null };
+export type Sent = { chatId: string; messageId: number; at: number; sender: string; guest: boolean; fromPerson: boolean; text: string; replied: string | null; replyTo: number | null; quiet?: boolean };
 export type Rules = { readOnly: boolean; extra: string };
 
 export const CHATS_PER_HOUR = 5;
+
+type TaskRow = Omit<Task, "steps"> & { chat_id: string; created_at: number };
+type StepRow = Omit<Step, "result" | "session_url"> & { result: string | null; session_url: string | null };
 
 const SELECT_CHAT = `SELECT c.*,
   (SELECT json_group_array(participant) FROM members WHERE chat_id = c.id) AS participants,
@@ -86,7 +101,7 @@ const SELECT_CHAT = `SELECT c.*,
   (SELECT json_group_object(participant, area) FROM areas WHERE chat_id = c.id) AS areas
   FROM chats c`;
 
-const SELECT_ASK = "SELECT chat_id, message_id, asker, target, at, read_at, working, stalled FROM asks";
+const SELECT_ASK = "SELECT chat_id, message_id, asker, target, at, read_at, working, stalled, session_url FROM asks";
 
 const toChat = (row: ChatRow): Chat => ({
   ...row,
@@ -127,6 +142,8 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS archived(chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS pinned(chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS areas(chat_id TEXT NOT NULL, participant TEXT NOT NULL COLLATE NOCASE, area TEXT NOT NULL, PRIMARY KEY(chat_id, participant)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, by TEXT NOT NULL COLLATE NOCASE, goal TEXT NOT NULL, done_when TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'proposed', created_at INTEGER NOT NULL, UNIQUE(chat_id, message_id));
+      CREATE TABLE IF NOT EXISTS steps(task_id INTEGER NOT NULL, n INTEGER NOT NULL, title TEXT NOT NULL, done_when TEXT NOT NULL, who TEXT NOT NULL COLLATE NOCASE, status TEXT NOT NULL DEFAULT 'todo', result TEXT, session_url TEXT, ring_at INTEGER NOT NULL DEFAULT 0, rings INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(task_id, n)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS approval_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, enabled INTEGER NOT NULL, chat_id TEXT NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, branch TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
@@ -135,10 +152,12 @@ export class Directory extends DurableObject<Env> {
     this.migrateRecorder();
     const chatCols = this.sql.exec<{ name: string }>("PRAGMA table_info(chats)").toArray();
     if (!chatCols.some((c) => c.name === "context")) this.sql.exec("ALTER TABLE chats ADD COLUMN context TEXT NOT NULL DEFAULT ''");
+    if (!chatCols.some((c) => c.name === "leader")) this.sql.exec("ALTER TABLE chats ADD COLUMN leader TEXT NOT NULL DEFAULT ''");
     const askCols = this.sql.exec<{ name: string }>("PRAGMA table_info(asks)").toArray();
     if (!askCols.some((c) => c.name === "told")) this.sql.exec("ALTER TABLE asks ADD COLUMN told INTEGER NOT NULL DEFAULT 0");
     if (!askCols.some((c) => c.name === "told_at")) this.sql.exec("ALTER TABLE asks ADD COLUMN told_at INTEGER NOT NULL DEFAULT 0");
     if (!askCols.some((c) => c.name === "shared")) this.sql.exec("ALTER TABLE asks ADD COLUMN shared INTEGER NOT NULL DEFAULT 0");
+    if (!askCols.some((c) => c.name === "session_url")) this.sql.exec("ALTER TABLE asks ADD COLUMN session_url TEXT");
     const wakeCols = this.sql.exec<{ name: string }>("PRAGMA table_info(waking)").toArray();
     if (!wakeCols.some((c) => c.name === "retry_at")) this.sql.exec("ALTER TABLE waking ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0");
     const batchCols = this.sql.exec<{ name: string }>("PRAGMA table_info(wake_batch)").toArray();
@@ -174,7 +193,7 @@ export class Directory extends DurableObject<Env> {
     return this.sql.exec<Participant>("SELECT name, kind FROM participants WHERE name = ?", name).toArray()[0] ?? null;
   }
 
-  private chat(id: string): Chat | null {
+  chat(id: string): Chat | null {
     const row = this.sql.exec<ChatRow>(`${SELECT_CHAT} WHERE c.id = ?`, id).toArray()[0];
     return row ? toChat(row) : null;
   }
@@ -290,6 +309,7 @@ export class Directory extends DurableObject<Env> {
       this.sql.exec(`DELETE FROM ${table} WHERE participant = ?`, name);
     }
     this.sql.exec("DELETE FROM asks WHERE ? IN (target, asker)", name);
+    this.sql.exec("UPDATE chats SET leader = '' WHERE leader = ? COLLATE NOCASE", name);
     this.sql.exec("DELETE FROM participants WHERE name = ?", name);
   }
 
@@ -425,8 +445,9 @@ export class Directory extends DurableObject<Env> {
       )
       .one().at;
     const asks = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM asks WHERE stalled = 0 OR (stalled = 1 AND told = 0)").one().n;
-    if (batch === null && !asks) return null;
-    return Math.min(batch ?? now + ALARM_MS, now + ALARM_MS);
+    const step = this.sql.exec<{ at: number | null }>("SELECT min(ring_at) AS at FROM steps WHERE status = 'doing'").one().at;
+    if (batch === null && !asks && step === null) return null;
+    return Math.min(batch ?? now + ALARM_MS, step ?? now + ALARM_MS, now + ALARM_MS);
   }
 
   private async schedule(): Promise<void> {
@@ -440,6 +461,7 @@ export class Directory extends DurableObject<Env> {
     const rung = new Set<string>();
     await this.flushBatches(rung);
     await this.ringUnread(rung);
+    await this.ringSteps(rung);
     await this.nudge(rung);
     await this.giveUp(rung);
     if (this.nextAlarm() !== null) await this.schedule();
@@ -457,36 +479,50 @@ export class Directory extends DurableObject<Env> {
     return this.seat(name);
   }
 
-  /** Chat title, saved context, recent lines, file names and this agent's session notes. */
-  private async briefWake(chatId: string | null, participant: string) {
+  /** The room: title, saved context, leader, open tasks, recent lines and files, and what it knows that is closest to `about`. */
+  private async briefWake(chatId: string | null, participant: string, about = "", task?: Task): Promise<Wake> {
     if (!chatId) return { chat_id: null };
     if (this.seat(participant)?.role === "guest") return { chat_id: chatId };
     const chat = this.chat(chatId);
     const brief = await this.env.CHAT.getByName(chatId).brief();
     const session = await readSession(participant, chatId);
+    const tasks = task ? [task] : this.tasks(chatId, true);
+    // A wake without memory is better than no wake.
+    const known = await recall(chatId, about || (brief.recent.findLast((m) => m.sender_kind === "human") ?? brief.recent.at(-1))?.text || "").catch((error) => {
+      console.error(JSON.stringify({ event: "recall_failed", chat_id: chatId, error: String(error).slice(0, 200) }));
+      return [];
+    });
     return {
       chat_id: chatId,
       title: chat?.title,
       ...(chat?.context && { saved_context: chat.context }),
+      ...(chat?.leader && { leader: chat.leader }),
       ...(chat && Object.keys(chat.areas).length && { areas: chat.areas }),
+      ...(tasks.length && { tasks }),
+      ...(known.length && { known }),
       recent: brief.recent,
       files: brief.files,
-      ...(Object.keys(session.notes).length && { session: session.notes, session_version: session.version }),
+      ...sentNotes(session),
     };
   }
 
+  /** Rings one participant and records how it went. */
+  private async deliver(hook: Doorbell, event: Ring, wake: Wake): Promise<Ping> {
+    const [ping = { ok: false, status: 0, retryAfterMs: 0 }] = await ring([hook], event, wake);
+    if (ping.ok) this.sql.exec("DELETE FROM wake_limit WHERE participant = ?", hook.participant);
+    else this.refused(hook.participant, ping.retryAfterMs, ping.status);
+    if (ping.session_url && wake.chat_id) this.sql.exec("UPDATE asks SET session_url = ? WHERE target = ? AND chat_id = ?", ping.session_url, hook.participant, wake.chat_id);
+    this.lastRing.set(hook.participant, ping.status);
+    this.recordRing(hook.participant, ping.status);
+    return ping;
+  }
+
   /** Rings each webhook on its own, and marks a refused ping so a later message or alarm tries again. */
-  async ringNow(webhooks: (Webhook & { participant?: string })[], chatId: string | null, event: "message" | "nudge" | "stalled" | "test"): Promise<boolean[]> {
+  async ringNow(webhooks: (Webhook & { participant?: string })[], chatId: string | null, event: Ring): Promise<boolean[]> {
     const accepted: boolean[] = [];
     for (const hook of webhooks) {
-      const wake = hook.participant ? await this.briefWake(chatId, hook.participant) : { chat_id: chatId };
-      const [ping] = await ring([hook], event, wake);
-      if (hook.participant) {
-        if (ping?.ok) this.sql.exec("DELETE FROM wake_limit WHERE participant = ?", hook.participant);
-        else this.refused(hook.participant, ping?.retryAfterMs ?? 0, ping?.status ?? 0);
-        this.lastRing.set(hook.participant, ping?.status ?? 0);
-        this.recordRing(hook.participant, ping?.status ?? 0);
-      }
+      const { participant } = hook;
+      const [ping] = participant ? [await this.deliver({ ...hook, participant }, event, await this.briefWake(chatId, participant))] : await ring([hook], event, { chat_id: chatId });
       accepted.push(!!ping?.ok);
     }
     return accepted;
@@ -533,23 +569,19 @@ export class Directory extends DurableObject<Env> {
     // Hold the package before any await, so a second alarm cannot send it twice.
     this.sql.exec("UPDATE wake_batch SET batch_id = ?, due_at = ? WHERE participant = ?", batchId, Date.now() + 60_000, participant);
     const guest = this.seat(participant)?.role === "guest";
-    const wake = await this.briefWake(chatId, participant);
-    const [ping] = await ring([hook], "message", {
+    const wake = await this.briefWake(chatId, participant, rows.filter((row) => row.chat_id === chatId).map((row) => row.text).join("\n").slice(-2_000));
+    // One package can hold more than one room, and Claude reads only the text, so lines from another room say so.
+    const room = (id: string) => (id === chatId ? {} : { room: this.chat(id)?.title ?? id });
+    const ping = await this.deliver(hook, "message", {
       ...wake,
       batch_id: batchId,
       // A guest must not receive lines its own read would hide.
-      ...(guest ? {} : { messages: rows.map((row) => ({ id: row.message_id, chat_id: row.chat_id, sender: row.sender, text: row.text })) }),
+      ...(guest ? {} : { messages: rows.map((row) => ({ id: row.message_id, chat_id: row.chat_id, ...room(row.chat_id), sender: row.sender, text: row.text })) }),
     });
-    if (!ping?.ok) {
-      this.refused(participant, ping?.retryAfterMs ?? 0, ping?.status ?? 0);
-      this.recordRing(participant, ping?.status ?? 0);
-      return;
-    }
+    if (!ping.ok) return;
     for (const row of rows) {
       this.sql.exec("UPDATE wake_queue SET delivered = 1 WHERE participant = ? AND chat_id = ? AND message_id = ?", participant, row.chat_id, row.message_id);
     }
-    this.sql.exec("DELETE FROM wake_limit WHERE participant = ?", participant);
-    this.recordRing(participant, ping.status);
     this.sql.exec("UPDATE wake_batch SET failed = 0, retry_at = 0, sent_at = ?, tries = tries + 1, due_at = ? WHERE participant = ?", Date.now(), Date.now() + RETRY_MS, participant);
     const left = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ? AND delivered = 0", participant).one().n;
     if (left) this.sql.exec("UPDATE wake_batch SET due_at = ? WHERE participant = ?", Date.now() + BATCH_MS, participant);
@@ -585,8 +617,8 @@ export class Directory extends DurableObject<Env> {
 
   /** Rings whoever read a message and has not answered it: once each, however many it owes. */
   private async nudge(rung: Set<string>): Promise<void> {
-    const before = Date.now() - NUDGE_MS;
-    const late = "stalled = 0 AND read_at <= ?1 AND nudged_at <= ?1 AND nudges < ?2";
+    const before = Date.now();
+    const late = `stalled = 0 AND ${QUIET} AND nudges < ?2`;
     const due = this.sql
       .exec<Doorbell & { chat_id: string }>(
         `SELECT w.participant, w.url, w.token, max(a.chat_id) AS chat_id FROM asks a JOIN webhooks w ON w.participant = a.target WHERE ${late} GROUP BY w.participant`,
@@ -612,10 +644,10 @@ export class Directory extends DurableObject<Env> {
       .exec<{ asker: string; chat_id: string }>(
         `UPDATE asks SET stalled = 1 WHERE stalled = 0 AND (
            (read_at IS NULL AND max(at, nudged_at) <= ?1)
-           OR (read_at <= ?2 AND nudged_at <= ?2 AND (nudges >= ?3 OR target NOT IN (SELECT participant FROM webhooks)))
+           OR (max(read_at, nudged_at) <= ?2 - CASE working WHEN 1 THEN ${WORKING_MS} ELSE ${NUDGE_MS} END AND (nudges >= ?3 OR target NOT IN (SELECT participant FROM webhooks)))
          ) RETURNING asker, chat_id`,
         now - UNREAD_MS,
-        now - NUDGE_MS,
+        now,
         MAX_NUDGES,
       )
       .toArray();
@@ -687,7 +719,138 @@ export class Directory extends DurableObject<Env> {
   /** It says it is on it, which buys it time. */
   working(chatId: string, name: string): void {
     this.sql.exec("UPDATE asks SET working = 1, stalled = 0, nudges = 0, read_at = ? WHERE chat_id = ? AND target = ?", Date.now(), chatId, name);
+    this.alive(chatId, name);
     void this.schedule();
+  }
+
+  /** Whoever does a step showed a sign of life, so it is not started again yet. */
+  private alive(chatId: string, name: string): void {
+    this.sql.exec("UPDATE steps SET ring_at = ? WHERE status = 'doing' AND rings > 0 AND who = ? AND task_id IN (SELECT id FROM tasks WHERE chat_id = ?)", Date.now() + STEP_MS, name, chatId);
+  }
+
+  private toTask({ chat_id: _, created_at: __, ...row }: TaskRow): Task {
+    const steps = this.sql.exec<StepRow>("SELECT n, title, done_when, who, status, result, session_url FROM steps WHERE task_id = ? ORDER BY n", row.id).toArray();
+    return { ...row, steps: steps.map(({ result, session_url, ...step }) => ({ ...step, ...(result && { result }), ...(session_url && { session_url }) })) };
+  }
+
+  /** Newest first. `open` leaves out finished, stopped and expired plans. */
+  tasks(chatId: string, open = false): Task[] {
+    const only = open ? `AND (status = 'active' OR (status = 'proposed' AND created_at > ${Date.now() - PROPOSED_MS}))` : "";
+    return this.sql.exec<TaskRow>(`SELECT * FROM tasks WHERE chat_id = ? ${only} ORDER BY id DESC LIMIT ?`, chatId, open ? 3 : 50).toArray().map((row) => this.toTask(row));
+  }
+
+  taskOf(chatId: string, messageId: number): Task | null {
+    const row = this.sql.exec<TaskRow>("SELECT * FROM tasks WHERE chat_id = ? AND message_id = ?", chatId, messageId).toArray()[0];
+    return row ? this.toTask(row) : null;
+  }
+
+  private task(chatId: string, id: number): Task | null {
+    const row = this.sql.exec<TaskRow>("SELECT * FROM tasks WHERE chat_id = ? AND id = ?", chatId, id).toArray()[0];
+    return row ? this.toTask(row) : null;
+  }
+
+  /** Stores a plan under its card. Nothing starts until Owner says yes. */
+  addTask(chatId: string, messageId: number, by: string, plan: TaskPlan): Task {
+    const known = this.taskOf(chatId, messageId);
+    if (known) return known;
+    this.ctx.storage.transactionSync(() => {
+      const { id } = this.sql.exec<{ id: number }>("INSERT INTO tasks(chat_id, message_id, by, goal, done_when, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", chatId, messageId, by, plan.goal, plan.done_when, Date.now()).one();
+      plan.steps.forEach((s, i) => this.sql.exec("INSERT INTO steps(task_id, n, title, done_when, who) VALUES (?, ?, ?, ?, ?)", id, i + 1, s.title, s.done_when, s.who));
+    });
+    return this.taskOf(chatId, messageId)!;
+  }
+
+  private startStep(taskId: number, n: number): void {
+    this.sql.exec("UPDATE steps SET status = 'doing', ring_at = ?, rings = 0, session_url = NULL WHERE task_id = ? AND n = ?", Date.now(), taskId, n);
+    void this.schedule();
+  }
+
+  /** False means this plan is not waiting for a yes: it was replaced, stopped or already started. */
+  startTask(chatId: string, id: number): boolean {
+    if (!this.sql.exec("UPDATE tasks SET status = 'active' WHERE id = ? AND chat_id = ? AND status = 'proposed' RETURNING id", id, chatId).toArray().length) return false;
+    this.startStep(id, 1);
+    return true;
+  }
+
+  /** Saves the result of the current step and starts the next one in a fresh session. Only its owner or the leader can finish it. */
+  finishStep(chatId: string, id: number, n: number, who: string, result: string): { task: Task; finished: boolean } | { problem: string } | null {
+    const task = this.task(chatId, id);
+    if (!task) return null;
+    if (task.status !== "active") return { problem: `Task ${id} is ${task.status}, so there is no step to finish.` };
+    const current = task.steps.find((s) => s.status === "doing" || s.status === "stalled")!;
+    if (current.n !== n) return { problem: `Step ${n} is not the current one: it is step ${current.n}, for ${current.who}. If another session of yours already finished step ${n}, stop here.` };
+    const same = (name = "") => name.toLowerCase() === who.toLowerCase();
+    if (!same(current.who) && !same(this.chat(chatId)?.leader)) return { problem: `Step ${n} belongs to ${current.who}, so only ${current.who} or the leader can finish it.` };
+    this.sql.exec("UPDATE steps SET status = 'done', result = ? WHERE task_id = ? AND n = ?", result, id, n);
+    const finished = n === task.steps.length;
+    if (finished) this.sql.exec("UPDATE tasks SET status = 'done' WHERE id = ?", id);
+    else this.startStep(id, n + 1);
+    return { task: this.task(chatId, id)!, finished };
+  }
+
+  /** False means it is not open. */
+  stopTask(chatId: string, id: number): boolean {
+    const stopped = this.sql.exec("UPDATE tasks SET status = 'stopped' WHERE id = ? AND chat_id = ? AND status IN ('proposed', 'active') RETURNING id", id, chatId).toArray().length > 0;
+    if (stopped) this.sql.exec("UPDATE steps SET status = 'todo' WHERE task_id = ? AND status IN ('doing', 'stalled')", id);
+    return stopped;
+  }
+
+  /** Starts a stalled step again. False means there is none. */
+  retryStep(chatId: string, id: number): boolean {
+    const step = this.task(chatId, id)?.steps.find((s) => s.status === "stalled");
+    if (step) this.startStep(id, step.n);
+    return !!step;
+  }
+
+  /** Starts each due step in a fresh session, again if it went quiet, and calls it stalled in the end. */
+  private async ringSteps(rung: Set<string>): Promise<void> {
+    const due = this.sql
+      .exec<{ task_id: number; n: number; who: string; rings: number; chat_id: string }>("SELECT s.task_id, s.n, s.who, s.rings, t.chat_id FROM steps s JOIN tasks t ON t.id = s.task_id WHERE s.status = 'doing' AND s.ring_at <= ?", Date.now())
+      .toArray();
+    for (const { task_id, n, who, rings, chat_id } of due) {
+      const hook = this.webhook(who)[0];
+      const task = this.task(chat_id, task_id)!;
+      const step = task.steps[n - 1]!;
+      if (!hook || rings >= STEP_RINGS) {
+        this.sql.exec("UPDATE steps SET status = 'stalled' WHERE task_id = ? AND n = ?", task_id, n);
+        await this.tellOwner(chat_id, task.message_id);
+      } else {
+        // Set before any await, so a second alarm cannot start the step twice.
+        this.sql.exec("UPDATE steps SET ring_at = ? WHERE task_id = ? AND n = ?", Math.max(Date.now() + ALARM_MS, this.retryAt(who)), task_id, n);
+        if (this.rateLimited(who) || !this.claim(rung, who)) continue;
+        const ping = await this.deliver(hook, "step", { ...(await this.briefWake(chat_id, who, `${step.title} ${task.goal}`, task)), read_first: STEP_FIRST });
+        // The step may have been finished or stopped while it rang.
+        const now = "WHERE task_id = ? AND n = ? AND status = 'doing'";
+        if (ping.ok) this.sql.exec(`UPDATE steps SET rings = rings + 1, ring_at = ?, session_url = COALESCE(?, session_url) ${now}`, Date.now() + STEP_MS, ping.session_url ?? null, task_id, n);
+        else this.sql.exec(`UPDATE steps SET ring_at = ? ${now}`, Math.max(Date.now() + ALARM_MS, this.retryAt(who)), task_id, n);
+      }
+      await this.env.CHAT.getByName(chat_id).refresh();
+    }
+  }
+
+  /** A step stopped moving, which only Owner can see on the card, so it also notifies. */
+  private async tellOwner(chatId: string, messageId: number): Promise<void> {
+    const targets = this.subscriptions();
+    if (!targets.length) return;
+    try {
+      for (const gone of await push(targets, await this.vapid(), "question", chatId, messageId)) this.unsubscribe(gone);
+    } catch (error) {
+      console.error(JSON.stringify({ event: "push_failed", error: String(error).slice(0, 200) }));
+    }
+  }
+
+  /** Empty removes the leader. Null means that agent is not in the chat. */
+  setLeader(chatId: string, name: string): Chat | null {
+    const member = name && this.sql.exec<{ name: string }>("SELECT p.name FROM members m JOIN participants p ON p.name = m.participant WHERE m.chat_id = ? AND p.name = ? AND p.kind = 'agent'", chatId, name).toArray()[0]?.name;
+    if (name && (!member || this.seat(member))) return null;
+    this.sql.exec("UPDATE chats SET leader = ? WHERE id = ?", member || "", chatId);
+    return this.chat(chatId);
+  }
+
+  /** The leader, unless it cannot be woken now: then everyone is, as without one. */
+  private leaderToWake(chatId: string, sender: string): string | null {
+    const leader = this.chat(chatId)?.leader;
+    return leader && leader !== sender && this.canAccess(chatId, leader) && this.webhook(leader).length && !this.rateLimited(leader) ? leader : null;
   }
 
   /** Every open ask in a chat. */
@@ -695,11 +858,12 @@ export class Directory extends DurableObject<Env> {
     return this.sql.exec<AskRow>(`${SELECT_ASK} WHERE chat_id = ? ORDER BY message_id`, chatId).toArray().map(toAsk);
   }
 
-  /** What a participant still owes, and is still owed, across its chats. It is about to be shown both. */
-  open(name: string): { owed: Ask[]; waiting: Ask[] } {
-    this.sql.exec("UPDATE asks SET read_at = ? WHERE target = ? AND read_at IS NULL", Date.now(), name);
+  /** What a participant still owes, and is still owed, across its chats or in one. It is about to be shown both. */
+  open(name: string, chatId?: string): { owed: Ask[]; waiting: Ask[] } {
+    const [here, args] = chatId ? ["AND chat_id = ?", [chatId]] : ["", []];
+    this.sql.exec(`UPDATE asks SET read_at = ? WHERE target = ? ${here} AND read_at IS NULL`, Date.now(), name, ...args);
     const of = (side: "target" | "asker") =>
-      this.sql.exec<AskRow>(`${SELECT_ASK} WHERE ${side} = ? ORDER BY at DESC LIMIT 20`, name).toArray().map(toAsk);
+      this.sql.exec<AskRow>(`${SELECT_ASK} WHERE ${side} = ? ${here} ORDER BY at DESC LIMIT 20`, name, ...args).toArray().map(toAsk);
     return { owed: of("target"), waiting: of("asker") };
   }
 
@@ -940,6 +1104,8 @@ export class Directory extends DurableObject<Env> {
     for (const table of ["archived", "pinned", "areas"]) this.sql.exec(`DELETE FROM ${table} WHERE chat_id = ?`, chatId);
     this.sql.exec("DELETE FROM asks WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM wake_queue WHERE chat_id = ?", chatId);
+    this.sql.exec("DELETE FROM steps WHERE task_id IN (SELECT id FROM tasks WHERE chat_id = ?)", chatId);
+    this.sql.exec("DELETE FROM tasks WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM chats WHERE id = ?", chatId);
     return true;
   }
@@ -1008,16 +1174,21 @@ export class Directory extends DurableObject<Env> {
 
   /** Records the newest message and returns the webhooks to ring for it. */
   touch(sent: Sent): void {
-    const { chatId, messageId, at, sender, guest, fromPerson, text, replied } = sent;
+    const { chatId, messageId, at, sender, guest, fromPerson, text, replied, quiet } = sent;
     this.sql.exec(
       "UPDATE chats SET last_message_id = ?1, last_message_at = ?2 WHERE id = ?3 AND ?1 > last_message_id",
       messageId,
       at,
       chatId,
     );
+    if (!guest) this.alive(chatId, sender);
+    // Owner's yes to a plan or a leader: the server acts on it, so nobody is woken or asked.
+    if (quiet) return;
     const members = this.sql.exec<{ participant: string }>("SELECT participant FROM members WHERE chat_id = ?", chatId).toArray().map((m) => m.participant);
     const named = mentioned(text, [...members, "Owner"]);
     if (replied && replied !== sender && members.includes(replied) && !named.includes(replied)) named.push(replied);
+    const leader = fromPerson && !named.length ? this.leaderToWake(chatId, sender) : null;
+    if (leader) named.push(leader);
     const askers = this.track(sent, members, named);
     if (guest) return;
     this.doorbells(chatId, sender, [...named, ...askers], fromPerson && !named.length, { id: messageId, text, at });

@@ -3,10 +3,15 @@ import { z } from "zod";
 import {
   answerApproval,
   answerInput,
+  changeTask,
   areaInput,
   ApiError,
   type Caller,
   captionInput,
+  finishStep,
+  inboxInput,
+  proposeLeader,
+  proposeTask,
   checkInbox,
   deleteChat,
   updateChat,
@@ -58,6 +63,7 @@ import { isIconForm, readIconForm } from "./icons";
 import { searchInput } from "./search";
 import { dropSession } from "./session";
 import { createServer } from "./mcp";
+import { finishInput, leaderInput, taskAction, taskInput } from "./tasks";
 import { hookInput, record } from "./transcripts";
 import { transcribe } from "./transcribe";
 
@@ -268,7 +274,7 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
       return json({ ok: true });
     }
   }
-  if (route === "GET /api/inbox") return json(await checkInbox(caller));
+  if (route === "GET /api/inbox") return json(await checkInbox(caller, parse(inboxInput, Object.fromEntries(url.searchParams))));
   if (url.pathname === "/api/session" && (request.method === "GET" || request.method === "PUT")) {
     const input = request.method === "GET" ? parse(sessionInput, Object.fromEntries(url.searchParams)) : await body(request, sessionInput);
     return json(await sessionStore(caller, input, request.method === "PUT"));
@@ -347,6 +353,15 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     if (!facts[2] && request.method === "POST") return json(await saveFact(caller, id, await body(request, factInput)), 201);
     if (!facts[2] && request.method === "GET") return json(await listFacts(caller, id, parse(listFactsInput, Object.fromEntries(url.searchParams))));
   }
+  const task = /^\/api\/chats\/([^/]+)\/tasks(?:\/(\d{1,15})(?:\/steps\/(\d))?)?$/.exec(url.pathname);
+  if (task && request.method === "POST") {
+    const id = decode(task[1]!);
+    if (task[3]) return json(await finishStep(caller, id, Number(task[2]), Number(task[3]), await body(request, finishInput)));
+    if (task[2]) return json(await changeTask(caller, id, Number(task[2]), await body(request, taskAction)));
+    return json(await proposeTask(caller, id, await body(request, taskInput)), 201);
+  }
+  const leader = /^\/api\/chats\/([^/]+)\/leader$/.exec(url.pathname);
+  if (leader && request.method === "POST") return json(await proposeLeader(caller, decode(leader[1]!), await body(request, leaderInput)), 201);
   const nudged = /^\/api\/chats\/([^/]+)\/nudge$/.exec(url.pathname);
   if (nudged && request.method === "POST") {
     ownerOnly(caller);

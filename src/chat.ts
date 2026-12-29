@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { COMPACT_CHARS, COMPACT_LEASE_MS, COMPACT_MESSAGES, COMPACT_STEP, COMPACT_STEP_CHARS, type CompactDue, KEEP_FULL, QUOTE_MAX, type Section, type SectionInput, type Summary } from "./compact";
 import type { Untitled } from "./titles";
-import { ALIKE, type Alike, type Fact, FACTS_FIRST, FACTS_LISTED, sameValue, similarity } from "./facts";
+import { ALIKE, type Alike, CONFLICTS_LISTED, type Fact, FACTS_LISTED, LATE_MAX, rank, sameValue, similarity } from "./facts";
 import type { Kind } from "./directory";
 import { mentioned } from "./mentions";
 import { type Hit, HITS_PER_CHAT, snippet } from "./search";
@@ -29,7 +29,7 @@ export type ApprovalAsk = {
   action: string;
   target: string;
   undo?: string;
-  kind?: "push" | "force_push" | "delete" | "spend" | "deploy" | "other";
+  kind?: "push" | "force_push" | "delete" | "spend" | "deploy" | "other" | "task" | "leader";
   repo?: string;
   branch?: string;
   force?: boolean;
@@ -47,11 +47,11 @@ const toFolderFile = (row: FolderRow): FolderFile => ({
   updated_at: new Date(row.updated_at).toISOString(),
   updated_by: row.updated_by,
 });
-type FactRow = { id: number; claim: string; value: string; source: string | null; message_id: number | null; by: string; created_at: number; withdrawn: number; replaced_by: number | null };
-const FACT = "id, claim, value, source, message_id, by, created_at, withdrawn, replaced_by";
+type FactRow = { id: number; kind: Fact["kind"]; claim: string; value: string; source: string | null; message_id: number | null; by: string; created_at: number; withdrawn: number; replaced_by: number | null };
+const FACT = "id, kind, claim, value, source, message_id, by, created_at, withdrawn, replaced_by";
 const toFact = ({ source, message_id, created_at, withdrawn, replaced_by, ...row }: FactRow): Fact => ({
   ...row,
-  status: withdrawn ? "withdrawn" : source ? "sourced" : "guess",
+  status: withdrawn ? "withdrawn" : row.kind === "decision" ? "decided" : source ? "sourced" : "guess",
   ...(source && { source }),
   ...(message_id && { message_id }),
   created_at: new Date(created_at).toISOString(),
@@ -63,9 +63,13 @@ export type Marks = { seen: Record<string, number>; reactions: Record<number, Re
 
 export type SendResult =
   | { message: Message; replied: string | null }
-  | { error: "unread_messages"; messages: Message[] }
+  | { error: "unread_messages" | "already_answered"; messages: Message[] }
   | { error: "wait_for_reply" | "loop_limit" | "no_such_message" };
 
+/** Two sessions of one agent can wake for the same message. A second answer this soon is held once. */
+const TWIN_MS = 5 * 60_000;
+/** What was held for an agent is not held again for this long. */
+const HELD_MS = 24 * 60 * 60_000;
 export const LOOP_LIMIT = 20;
 export const CONSECUTIVE_LIMIT = 3;
 /** An unanswered approval stops counting after this, so an old card cannot start something out of context. */
@@ -114,6 +118,7 @@ export class Chat extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS compacting(id INTEGER PRIMARY KEY CHECK(id = 1), who TEXT NOT NULL COLLATE NOCASE, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY AUTOINCREMENT, claim TEXT NOT NULL, value TEXT NOT NULL, source TEXT, message_id INTEGER, by TEXT NOT NULL, created_at INTEGER NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0, replaced_by INTEGER, embedding BLOB);
       CREATE TABLE IF NOT EXISTS conflicts(a INTEGER NOT NULL, b INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(a, b)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS held(who TEXT NOT NULL COLLATE NOCASE, what TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(who, what)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS titles(message_id INTEGER PRIMARY KEY, title TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS folder(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, text TEXT NOT NULL, version INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL);
@@ -123,6 +128,10 @@ export class Chat extends DurableObject<Env> {
     if (!columns.some((c) => c.name === "reply_to")) this.sql.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
     // Rows from before this column stay NULL: past membership is gone, so a guest does not see them unless Owner or the guest wrote them.
     if (!columns.some((c) => c.name === "mentions")) this.sql.exec("ALTER TABLE messages ADD COLUMN mentions TEXT");
+    const factCols = this.sql.exec<{ name: string }>("PRAGMA table_info(facts)").toArray();
+    if (!factCols.some((c) => c.name === "kind")) this.sql.exec("ALTER TABLE facts ADD COLUMN kind TEXT NOT NULL DEFAULT 'fact'");
+    // The vector of claim and value. `embedding` holds the claim alone, from before, and only tells which rows were compared then.
+    if (!factCols.some((c) => c.name === "vector")) this.sql.exec("ALTER TABLE facts ADD COLUMN vector BLOB");
     const approvalCols = this.sql.exec<{ name: string }>("PRAGMA table_info(approvals)").toArray();
     for (const name of ["kind", "repo", "branch"] as const) if (!approvalCols.some((c) => c.name === name)) this.sql.exec(`ALTER TABLE approvals ADD COLUMN ${name} TEXT`);
     if (!approvalCols.some((c) => c.name === "force")) this.sql.exec("ALTER TABLE approvals ADD COLUMN force INTEGER");
@@ -153,16 +162,19 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** No await anywhere in here, so the checks and the insert cannot interleave with another send. */
-  send(sender: string, kind: SenderKind, text: string, images: ArrayBuffer[] = [], replyTo: number | null = null, files: Note[] = [], approval: ApprovalAsk | null = null, names: string[] = []): SendResult {
+  send(sender: string, kind: SenderKind, text: string, images: ArrayBuffer[] = [], replyTo: number | null = null, files: Note[] = [], approval: ApprovalAsk | null = null, names: string[] = [], free = false): SendResult {
     const replied = replyTo === null ? null : this.sender(replyTo);
     if (replyTo !== null && replied === null) return { error: "no_such_message" };
-    if (kind !== "human") {
+    // `free` is for what the server posts in an agent's name: no limits, and it does not count as having read.
+    if (kind !== "human" && !free) {
       // An agent retrying the chat's newest message gets it back instead of posting twice.
       const newest = this.sql.exec<MessageRow>("SELECT * FROM messages ORDER BY id DESC LIMIT 1").toArray()[0];
       if (newest?.sender === sender && newest.text === text && this.sameFiles(newest.id, files) && this.sameApproval(newest.id, approval)) return { message: this.complete([newest])[0]!, replied };
 
       const { messages } = this.unread(sender, kind === "guest");
       if (messages.length) return { error: "unread_messages", messages };
+      const twin = this.twin(sender, text, replyTo);
+      if (twin && this.hold(sender, [`reply:${replyTo}`]).length) return { error: "already_answered", messages: [twin] };
       const recent = this.sql
         .exec<{ sender: string; sender_kind: SenderKind }>("SELECT sender, sender_kind FROM messages ORDER BY id DESC LIMIT ?", LOOP_LIMIT)
         .toArray();
@@ -198,22 +210,45 @@ export class Chat extends DurableObject<Env> {
         approval.force === undefined ? null : approval.force ? 1 : 0,
       );
     }
-    this.markRead(sender, row.id);
+    if (!free) this.markRead(sender, row.id);
     for (const wake of this.waiters) wake();
     return { message: this.complete([row])[0]!, replied };
+  }
+
+  /** This agent's own ANSWER: or DONE: to the same message, moments ago and with the same label. */
+  private twin(sender: string, text: string, replyTo: number | null): Message | null {
+    const label = (value: string) => /^\s*(ANSWER|DONE)\b/i.exec(value)?.[1]!.toUpperCase();
+    if (replyTo === null || !label(text)) return null;
+    const rows = this.sql.exec<MessageRow>("SELECT * FROM messages WHERE reply_to = ? AND sender = ? AND created_at > ? ORDER BY id DESC", replyTo, sender, Date.now() - TWIN_MS).toArray();
+    const row = rows.find((r) => label(r.text) === label(text));
+    return row ? this.complete([row])[0]! : null;
+  }
+
+  /** Which of these were not yet held for `who` in the last day. They count as held from now on. */
+  hold(who: string, what: string[]): string[] {
+    this.sql.exec("DELETE FROM held WHERE at < ?", Date.now() - HELD_MS);
+    return what.filter((key) => this.sql.exec("INSERT OR IGNORE INTO held VALUES (?, ?, ?) RETURNING what", who, key, Date.now()).toArray().length > 0);
+  }
+
+  /** True when a leader was already proposed here in the last week. */
+  leaderProposed(): boolean {
+    return this.sql.exec("SELECT 1 FROM approvals WHERE kind = 'leader' AND asked_at > ? LIMIT 1", Date.now() - 7 * 24 * 60 * 60_000).toArray().length > 0;
   }
 
   /**
    * Owner's one answer to an approval card, posted as a message so it wakes who asked. No await in here, so two
    * taps cannot both count. The text names only the message: a guest may read Owner's messages, but not the card.
    */
-  answer(owner: string, messageId: number, yes: boolean, approvedBy: number | null = null): SendResult | { error: "answered" | "expired" } {
+  answer(owner: string, messageId: number, yes: boolean, approvedBy: number | null = null): (Extract<SendResult, { message: Message }> & { card: ApprovalAsk }) | Exclude<SendResult, { message: Message }> | { error: "answered" | "expired" } {
     const card = this.approvals(messageId, messageId)[messageId];
     if (!card) return { error: "no_such_message" };
     if (card.answer) return { error: "answered" };
     if (Date.parse(card.expires_at) <= Date.now()) return { error: "expired" };
     this.sql.exec("UPDATE approvals SET answer = ?, answered_at = ?, approved_by = ? WHERE message_id = ?", yes ? "yes" : "no", Date.now(), yes ? approvedBy : null, messageId);
-    return this.send(owner, "human", yes ? `YES to message ${messageId}: do exactly what it asks, once.` : `NO to message ${messageId}: do not do it.`, [], messageId);
+    // The server starts the steps and sets the leader, so nobody else should act on that yes.
+    const does = card.kind === "task" ? "the steps start by themselves, one fresh session each." : card.kind === "leader" ? `${card.target} leads this room.` : "do exactly what it asks, once.";
+    const sent = this.send(owner, "human", yes ? `YES to message ${messageId}: ${does}` : `NO to message ${messageId}: do not do it.`, [], messageId);
+    return "error" in sent ? sent : { ...sent, card };
   }
 
   private approvals(from: number, to: number): Record<number, Approval> {
@@ -372,40 +407,65 @@ export class Chat extends DurableObject<Env> {
     return { recent, files };
   }
 
-  /** Facts still without a vector, because the model failed when they were saved. */
-  unembedded(): { id: number; claim: string }[] {
-    return this.sql.exec<{ id: number; claim: string }>("SELECT id, claim FROM facts WHERE embedding IS NULL AND withdrawn = 0 ORDER BY id LIMIT 10").toArray();
+  /** How many entries there are, and those still without a vector: the model failed, or they are from before it covered the value. */
+  unembedded(): { total: number; late: { id: number; text: string }[] } {
+    const total = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM facts WHERE withdrawn = 0").one().n;
+    return { total, late: this.sql.exec<{ id: number; text: string }>("SELECT id, claim || ': ' || value AS text FROM facts WHERE vector IS NULL AND withdrawn = 0 ORDER BY id DESC LIMIT ?", LATE_MAX).toArray() };
   }
 
-  /** Nothing is merged or dropped here: what looks alike is only reported. `late` holds vectors for older facts. */
+  private fillVectors(late: { id: number; vector: ArrayBuffer }[]): void {
+    for (const { id, vector } of late) {
+      const compared = this.sql.exec("SELECT 1 FROM facts WHERE id = ? AND embedding IS NOT NULL", id).toArray().length > 0;
+      this.sql.exec("UPDATE facts SET vector = ? WHERE id = ?", vector, id);
+      if (!compared) this.compare(id);
+    }
+  }
+
+  /** The active entries closest to a text, closest first. */
+  recall(text: string, vector: ArrayBuffer | null, late: { id: number; vector: ArrayBuffer }[], limit: number, min = 0): Fact[] {
+    this.fillVectors(late);
+    const rows = this.sql
+      .exec<FactRow & { vector: ArrayBuffer | null }>(`SELECT ${FACT}, vector FROM facts WHERE withdrawn = 0 ORDER BY id DESC`)
+      .toArray()
+      .map((row) => ({ row, text: `${row.claim} ${row.value}`, vector: row.vector }));
+    const ranked = rank(rows, text, vector);
+    const picked = min ? ranked.filter((r) => r.similarity >= min).sort((a, b) => b.similarity - a.similarity) : ranked;
+    return picked.slice(0, limit).map(({ row: { vector: _, ...row } }) => toFact(row));
+  }
+
+  /** An entry like one already here is held until it replaces it or says why both stay. `late` holds vectors for older facts. */
   saveFact(
     by: string,
-    input: { claim: string; value: string; source?: string; message_id?: number; replaces?: number },
-    embedding: ArrayBuffer | null,
-    late: { id: number; embedding: ArrayBuffer }[] = [],
-  ): { fact: Fact; alike: Alike[] } | { problem: string } {
+    input: { kind: Fact["kind"]; claim: string; value: string; source?: string; message_id?: number; replaces?: number; both_stay?: string },
+    vector: ArrayBuffer | null,
+    late: { id: number; vector: ArrayBuffer }[] = [],
+  ): { fact: Fact; alike: Alike[] } | { problem: string } | { similar: Fact[] } {
+    if (input.kind === "decision" && (!input.message_id || this.sender(input.message_id) !== "Owner")) {
+      return { problem: "A decision needs message_id set to the message where Owner said it. If Owner did not say it, save it as a fact." };
+    }
     if (input.message_id && this.sender(input.message_id) === null) return { problem: `There is no message ${input.message_id} in this chat.` };
     if (input.replaces && !this.sql.exec("SELECT 1 FROM facts WHERE id = ? AND withdrawn = 0", input.replaces).toArray().length) {
       return { problem: `Fact ${input.replaces} does not exist or was already withdrawn.` };
     }
-    for (const old of late) {
-      this.sql.exec("UPDATE facts SET embedding = ? WHERE id = ?", old.embedding, old.id);
-      this.compare(old.id);
-    }
+    this.fillVectors(late);
+    const similar = vector ? this.closest(vector).filter((c) => c.similarity >= ALIKE).slice(0, 3).map((c) => c.row) : [];
+    if (similar.length && !input.replaces && !input.both_stay) return { similar: similar.map(toFact) };
     const { id } = this.sql
       .exec<{ id: number }>(
-        "INSERT INTO facts(claim, value, source, message_id, by, created_at, embedding) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "INSERT INTO facts(kind, claim, value, source, message_id, by, created_at, vector) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        input.kind,
         input.claim,
         input.value,
         input.source ?? null,
         input.message_id ?? null,
         by,
         Date.now(),
-        embedding,
+        vector,
       )
       .one();
     if (input.replaces) this.sql.exec("UPDATE facts SET withdrawn = 1, replaced_by = ? WHERE id = ?", id, input.replaces);
-    return { fact: this.fact(id)!, alike: this.compare(id) };
+    if (input.both_stay) for (const { id: other } of similar) this.sql.exec("INSERT OR REPLACE INTO conflicts(a, b, settled) VALUES (?, ?, 1)", Math.min(id, other), Math.max(id, other));
+    return { fact: this.fact(id)!, alike: input.both_stay ? [] : this.compare(id) };
   }
 
   private fact(id: number): Fact | null {
@@ -413,20 +473,20 @@ export class Chat extends DurableObject<Env> {
     return row ? toFact(row) : null;
   }
 
-  /** Active facts by how close their claim is, closest first. */
-  private closest(embedding: ArrayBuffer): { row: FactRow; similarity: number }[] {
+  /** Active facts by how close they are, closest first. */
+  private closest(vector: ArrayBuffer): { row: FactRow; similarity: number }[] {
     return this.sql
-      .exec<FactRow & { embedding: ArrayBuffer }>(`SELECT ${FACT}, embedding FROM facts WHERE withdrawn = 0 AND embedding IS NOT NULL`)
+      .exec<FactRow & { vector: ArrayBuffer }>(`SELECT ${FACT}, vector FROM facts WHERE withdrawn = 0 AND vector IS NOT NULL`)
       .toArray()
-      .map(({ embedding: other, ...row }) => ({ row, similarity: similarity(embedding, other) }))
+      .map(({ vector: other, ...row }) => ({ row, similarity: similarity(vector, other) }))
       .sort((x, y) => y.similarity - x.similarity);
   }
 
   /** The three closest facts, noting a conflict where the values differ. */
   private compare(id: number): Alike[] {
-    const own = this.sql.exec<{ value: string; embedding: ArrayBuffer | null }>("SELECT value, embedding FROM facts WHERE id = ? AND withdrawn = 0", id).toArray()[0];
-    if (!own?.embedding) return [];
-    return this.closest(own.embedding)
+    const own = this.sql.exec<{ value: string; vector: ArrayBuffer | null }>("SELECT value, vector FROM facts WHERE id = ? AND withdrawn = 0", id).toArray()[0];
+    if (!own?.vector) return [];
+    return this.closest(own.vector)
       .filter((c) => c.row.id !== id && c.similarity >= ALIKE)
       .slice(0, 3)
       .map((c) => {
@@ -450,7 +510,7 @@ export class Chat extends DurableObject<Env> {
     const conflicts = this.sql
       .exec<{ a: number; b: number }>(
         "SELECT a, b FROM conflicts WHERE settled = 0 AND (SELECT count(*) FROM facts WHERE id IN (a, b) AND withdrawn = 0) = 2 ORDER BY b DESC LIMIT ?",
-        FACTS_FIRST,
+        CONFLICTS_LISTED,
       )
       .toArray()
       .map(({ a, b }) => [this.fact(a)!, this.fact(b)!]);

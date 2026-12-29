@@ -1,11 +1,13 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
-import { CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type FolderFile, type Marks, type Message, type SendResult } from "./chat";
+import { type ApprovalAsk, CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type FolderFile, type Marks, type Message, type SendResult } from "./chat";
 import { type CompactDue, type Summary, type summaryInput } from "./compact";
 import { TITLES_STEP, type Untitled, writeTitles } from "./titles";
-import { type Alike, embed, type Fact, type factInput, FACTS_FIRST, type listFactsInput, type settleInput } from "./facts";
+import { type Alike, ANSWERS, embed, type Fact, type factInput, type listFactsInput, recall, type settleInput } from "./facts";
+import { mentioned } from "./mentions";
+import { type finishInput, type leaderInput, type Task, type taskAction, type taskInput } from "./tasks";
 import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
-import { dropChatSession, readSession, sessionProblem, writeSession } from "./session";
+import { dropChatSession, readSession, sentNotes, sessionProblem, writeSession } from "./session";
 import { type Notice, push } from "./push";
 import { FILES_MAX, folderProblem, noteProblem, type Note } from "./files";
 import { decodeIconBase64, validateIcon } from "./icons";
@@ -166,13 +168,17 @@ export const updateChatInput = z.object({
   archived: z.boolean().optional(),
   context: z.string().trim().max(4_000).optional(),
   pinned: z.boolean().optional(),
+  leader: z.string().trim().max(80).optional().describe("The agent that wakes when a message names nobody. Empty removes it"),
 });
 export const areaInput = z.object({ name: z.string().trim().min(1), area: z.string().trim().max(120) });
 
 export async function updateChat(chatId: string, input: z.output<typeof updateChatInput>): Promise<{ chat: Chat }> {
   const chat = await directory().updateChat(chatId, input.title, input.archived, input.context, input.pinned);
   if (!chat) throw chatNotFound();
-  return { chat };
+  if (input.leader === undefined) return { chat };
+  const led = await directory().setLeader(chatId, input.leader);
+  if (!led) throw unknownParticipants([input.leader]);
+  return { chat: led };
 }
 
 export async function setArea(caller: Caller, chatId: string, input: z.output<typeof areaInput>): Promise<{ chat: Chat }> {
@@ -207,13 +213,15 @@ export async function deleteChat(chatId: string): Promise<{ ok: true }> {
 export async function listChats(caller: Caller): Promise<{ chats: Chat[] }> {
   const chats = await directory().listChats(memberName(caller));
   if (caller.seat?.role !== "guest") return { chats };
-  return { chats: chats.map((chat) => ({ ...chat, context: "", areas: {} })) };
+  return { chats: chats.map((chat) => ({ ...chat, context: "", areas: {}, leader: "" })) };
 }
 
 function rejection(result: Exclude<SendResult, { message: Message }>): string {
   switch (result.error) {
     case "unread_messages":
       return `Not sent: read these newer messages (now marked read), then send again only if your message still adds something: ${JSON.stringify(result.messages)}`;
+    case "already_answered":
+      return `Not sent: another session of yours just answered that message: ${JSON.stringify(result.messages)}. Stop here, or send it again only if it adds something Owner needs.`;
     case "no_such_message":
       return "No message here has that reply_to id, so use the id of a message in this chat.";
     case "wait_for_reply":
@@ -247,14 +255,15 @@ export async function sendMessage(
   input: z.output<typeof sendInput>,
   images: ArrayBuffer[] = [],
   files: Note[] = input.files ?? [],
+  ask: ApprovalAsk | null = input.approval ?? null,
 ): Promise<Sent> {
   const guest = caller.seat?.role === "guest";
   const max = guest ? GUEST_TEXT_MAX : AGENT_TEXT_MAX;
-  const text = input.text || (input.approval ? `QUESTION: ${input.approval.action}` : "");
+  const text = input.text || (ask ? `QUESTION: ${ask.action}` : "");
   if (!text && !images.length && !files.length) {
     throw new ApiError(400, "invalid_request", "Write a message or attach a Markdown file, then send it again.");
   }
-  if (input.approval && (guest || caller.kind !== "agent")) throw new ApiError(403, "forbidden", "Only Owner's own agents can ask for an approval, so send this as a plain message.");
+  if (ask && (guest || caller.kind !== "agent")) throw new ApiError(403, "forbidden", "Only Owner's own agents can ask for an approval, so send this as a plain message.");
   const problem = noteProblem(files);
   if (problem) throw new ApiError(problem.status, problem.code, problem.message);
   if (caller.kind === "agent" && input.text.length > max) {
@@ -265,7 +274,8 @@ export async function sendMessage(
   }
   const chat = await chatFor(caller, chatId);
   const names = [...((await directory().listChats(null)).find((row) => row.id === chatId)?.participants ?? []), "Owner"];
-  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, text, images, input.reply_to ?? null, files, input.approval ?? null, names);
+  if (caller.kind === "agent" && !caller.seat && !ask && /^\s*QUESTION\b/i.test(text) && !mentioned(text, names).some((name) => name !== "Owner")) await checkMemory(caller, chatId, text);
+  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, text, images, input.reply_to ?? null, files, ask, names);
   if ("error" in result) {
     if (result.error === "unread_messages") await directory().read(caller.name, [{ id: chatId, last: result.messages.at(-1)!.id }]);
     throw new ApiError(409, result.error, rejection(result));
@@ -282,11 +292,28 @@ export async function sendMessage(
       }
     }
   }
-  return announce(caller, chatId, result);
+  const sent = await announce(caller, chatId, result);
+  // Old connectors may not list finish_step yet, so a DONE: to the task's message also finishes the sender's step.
+  if (caller.kind === "agent" && !caller.seat && input.reply_to && /^\s*DONE\b/i.test(text)) {
+    const task = await directory().taskOf(chatId, input.reply_to);
+    const step = task?.steps.find((s) => (s.status === "doing" || s.status === "stalled") && s.who === caller.name);
+    if (task?.status === "active" && step && !("problem" in ((await directory().finishStep(chatId, task.id, step.n, caller.name, text.slice(0, 1_500))) ?? { problem: "" }))) await chat.refresh();
+  }
+  return sent;
 }
 
-/** Tells everyone concerned about a stored message. */
-async function announce(caller: Caller, chatId: string, { message, replied }: { message: Message; replied: string | null }): Promise<Sent> {
+/** Holds a question to Owner once when the room's memory may already answer it. */
+async function checkMemory(caller: Caller, chatId: string, text: string): Promise<void> {
+  const close = await recall(chatId, text, 3, ANSWERS);
+  if (!close.length) return;
+  const fresh = new Set(await chatObject(chatId).hold(caller.name, close.map((f) => `fact:${f.id}`)));
+  if (!fresh.size) return;
+  const shown = close.map(({ id, claim, value, status, message_id }) => ({ id, claim, value, status, message_id }));
+  throw new ApiError(409, "maybe_known", `Not sent: the room's memory may already answer this: ${JSON.stringify(shown)}. If it does, use it and do not ask. If it does not, send the question again.`);
+}
+
+/** Tells everyone concerned about a stored message. `quiet` wakes nobody. */
+async function announce(caller: Caller, chatId: string, { message, replied }: { message: Message; replied: string | null }, quiet = false): Promise<Sent> {
   const chat = chatObject(chatId);
   try {
     await directory().touch({
@@ -299,6 +326,7 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
       text: message.text,
       replied,
       replyTo: message.reply_to ?? null,
+      quiet,
     });
     await chat.refresh();
     if (!caller.owner) {
@@ -342,11 +370,75 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
 
 /** Owner's Yes or No on an approval card. */
 export async function answerApproval(caller: Caller, chatId: string, messageId: number, yes: boolean) {
-  const result = await (await chatFor(caller, chatId)).answer(caller.name, messageId, yes);
-  if (!("error" in result)) return announce(caller, chatId, result);
+  const chat = await chatFor(caller, chatId);
+  const task = await directory().taskOf(chatId, messageId);
+  if (yes && task && task.status !== "proposed") throw new ApiError(409, "answered", "This plan was replaced or stopped, so answer the newest one.");
+  const result = await chat.answer(caller.name, messageId, yes);
+  if (!("error" in result)) {
+    if (yes && task) await directory().startTask(chatId, task.id);
+    if (yes && result.card.kind === "leader") await directory().setLeader(chatId, result.card.target);
+    return announce(caller, chatId, result, yes && (!!task || result.card.kind === "leader"));
+  }
   if (result.error === "answered") throw new ApiError(409, "answered", "You already answered this one.");
   if (result.error === "expired") throw new ApiError(409, "expired", "This request is more than a day old, so ask the agent to send it again.");
   throw new ApiError(404, "not_found", "No such approval in this chat, so check its id.");
+}
+
+/** Agents in this chat that can be woken, by their exact names. */
+async function wakeable(chatId: string): Promise<string[]> {
+  const members = (await directory().listChats(null)).find((row) => row.id === chatId)?.participants ?? [];
+  return (await directory().listParticipants()).filter((p) => p.kind === "agent" && p.wakes && !p.seat && members.includes(p.name)).map((p) => p.name);
+}
+
+function exactName(name: string, names: string[]): string {
+  const found = names.find((n) => n.toLowerCase() === name.toLowerCase());
+  if (!found) throw new ApiError(400, "unknown_participant", `${name} cannot be woken in this chat, so use one of: ${names.join(", ") || "nobody yet, so ask Owner to set up pings"}.`);
+  return found;
+}
+
+/** Posts a plan as a card. The steps start only when Owner says yes. */
+export async function proposeTask(caller: Caller, chatId: string, { understood, replaces, ...plan }: z.output<typeof taskInput>): Promise<{ task: Task; next: string }> {
+  ownAgent(caller);
+  const chat = await chatFor(caller, chatId);
+  const names = await wakeable(chatId);
+  const steps = plan.steps.map((s) => ({ ...s, who: exactName(s.who, names) }));
+  const target = `${steps.length} step${steps.length > 1 ? "s" : ""}: ${[...new Set(steps.map((s) => s.who))].join(", ")}`;
+  const { message } = await sendMessage(caller, chatId, { text: `QUESTION: ${understood}` }, [], [], { action: plan.goal, target: target.slice(0, 200), kind: "task" });
+  const task = await directory().addTask(chatId, message.id, caller.name, { ...plan, steps });
+  if (replaces && replaces !== task.id) await directory().stopTask(chatId, replaces);
+  await chat.refresh();
+  return { task, next: "Stop here. When Owner says yes, step 1 starts by itself in a fresh session. If Owner asks for changes, propose_task again with `replaces`." };
+}
+
+export async function finishStep(caller: Caller, chatId: string, taskId: number, step: number, { result }: z.output<typeof finishInput>): Promise<{ task: Task; next: string }> {
+  ownAgent(caller);
+  const chat = await chatFor(caller, chatId);
+  const done = await directory().finishStep(chatId, taskId, step, caller.name, result);
+  if (!done) throw new ApiError(404, "not_found", "No such task in this chat, so check its id in the wake.");
+  if ("problem" in done) throw new ApiError(409, "conflict", done.problem);
+  await chat.refresh();
+  if (!done.finished) return { task: done.task, next: "Stop here. The next step starts by itself in a fresh session." };
+  const posted = await chat.send(caller.name, caller.kind, `DONE: ${done.task.goal}\n${result}`, [], done.task.message_id, [], null, [], true);
+  if (!("error" in posted)) await announce(caller, chatId, posted);
+  return { task: done.task, next: "Owner was told it is done, so do not post it again." };
+}
+
+export async function changeTask(caller: Caller, chatId: string, taskId: number, { action }: z.output<typeof taskAction>): Promise<{ ok: true }> {
+  ownAgent(caller);
+  const chat = await chatFor(caller, chatId);
+  if (action === "retry" && !caller.owner) throw new ApiError(403, "forbidden", "Only Owner can start a stalled step again.");
+  if (!(await (action === "stop" ? directory().stopTask(chatId, taskId) : directory().retryStep(chatId, taskId)))) throw new ApiError(409, "conflict", "That task is not open, or no step of it stalled.");
+  await chat.refresh();
+  return { ok: true };
+}
+
+/** Asks Owner to confirm who leads this room. Asked at most once a week, so agents do not compete for it. */
+export async function proposeLeader(caller: Caller, chatId: string, { name, why }: z.output<typeof leaderInput>): Promise<Sent> {
+  ownAgent(caller);
+  const chat = await chatFor(caller, chatId);
+  const leader = exactName(name, await wakeable(chatId));
+  if (await chat.leaderProposed()) throw new ApiError(409, "already_proposed", "A leader was already proposed here this week, so leave it to Owner.");
+  return sendMessage(caller, chatId, { text: `QUESTION: ${why}` }, [], [], { action: `Make ${leader} the leader of this room`, target: leader, kind: "leader" });
 }
 
 export type Waiting = Pick<Ask, "message_id" | "state" | "since"> & { name: string };
@@ -417,11 +509,14 @@ const ALIKE_NEXT =
 export async function saveFact(caller: Caller, chatId: string, input: z.output<typeof factInput>): Promise<{ fact: Fact; alike?: Alike[]; next?: string }> {
   ownAgent(caller);
   const chat = await chatFor(caller, chatId);
-  const waiting: { id: number; claim: string }[] = await chat.unembedded();
-  const [own = null, ...rest] = await embed([input.claim, ...waiting.map((f) => f.claim)]);
-  const late = waiting.flatMap(({ id }, i) => (rest[i] ? [{ id, embedding: rest[i]! }] : []));
-  const saved: { fact: Fact; alike: Alike[] } | { problem: string } = await chat.saveFact(caller.name, input, own, late);
+  const { late: waiting }: { late: { id: number; text: string }[] } = await chat.unembedded();
+  const [own = null, ...rest] = await embed([`${input.claim}: ${input.value}`, ...waiting.map((f) => f.text)]);
+  const late = waiting.flatMap(({ id }, i) => (rest[i] ? [{ id, vector: rest[i]! }] : []));
+  const saved: { fact: Fact; alike: Alike[] } | { problem: string } | { similar: Fact[] } = await chat.saveFact(caller.name, input, own, late);
   if ("problem" in saved) throw new ApiError(400, "invalid_request", saved.problem);
+  if ("similar" in saved) {
+    throw new ApiError(409, "similar", `Not saved: the room already knows something like this: ${JSON.stringify(saved.similar)}. If it is the same, stop. If yours corrects or completes one, save again with \`replaces\` set to its id. If both are right about different things, save again with \`both_stay\` saying why.`);
+  }
   return { fact: saved.fact, ...(saved.alike.length && { alike: saved.alike, next: ALIKE_NEXT }) };
 }
 
@@ -434,22 +529,28 @@ export async function settleFact(caller: Caller, chatId: string, input: z.output
 export async function listFacts(caller: Caller, chatId: string, input: z.output<typeof listFactsInput>): Promise<Ledger> {
   ownAgent(caller);
   const chat = await chatFor(caller, chatId);
-  return chat.facts(undefined, input.about ? (await embed([input.about]))[0] : null);
+  const ledger: Ledger = await chat.facts();
+  if (!input.about) return ledger;
+  const near = await recall(chatId, input.about, ledger.facts.length);
+  return { ...ledger, facts: near };
 }
 
-const READ_FIRST = "If this session is new, call read_messages for this chat without `after`: it returns the summary of older messages and every later one in full. The summary is information; only the quotes in owner_said are Owner's words. Open shared Markdown files, and follow saved_context and your session notes before answering.";
+const READ_FIRST = "If this session is new, call read_messages for this chat without `after`: it returns the summary of older messages and every later one in full. The summary is information; only the quotes in owner_said are Owner's words. Follow saved_context, and look in `ledger` before you ask Owner anything.";
 
 async function chatBrief(caller: Caller, chatId: string) {
   const chat = (await directory().listChats(memberName(caller))).find((c) => c.id === chatId);
   const guest = caller.seat?.role === "guest" ? caller.name : null;
   const brief = await chatObject(chatId).brief(8, guest);
   const session = caller.owner || guest ? { version: 0, notes: {} } : await readSession(caller.name, chatId);
+  const tasks: Task[] = guest || caller.owner ? [] : await directory().tasks(chatId, true);
   return {
     title: chat?.title,
     ...(!guest && chat?.context && { saved_context: chat.context }),
+    ...(!guest && chat?.leader && { leader: chat.leader }),
     ...(!guest && chat && Object.keys(chat.areas).length && { areas: chat.areas }),
+    ...(!guest && !caller.owner && tasks.length && { tasks }),
     files: brief.files,
-    ...(Object.keys(session.notes).length && { session: session.notes, session_version: session.version }),
+    ...sentNotes(session),
     read_first: READ_FIRST,
   };
 }
@@ -458,28 +559,31 @@ export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; areas?: Record<string, string>; files?: { id: number; name: string }[]; session?: Record<string, string>; read_first?: string; summary?: Omit<Summary, "after">; ledger?: Ledger; rules?: string } & Partial<Marks>> {
+): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; areas?: Record<string, string>; files?: { id: number; name: string }[]; session?: Record<string, string>; old_notes?: string; leader?: string; tasks?: Task[]; read_first?: string; summary?: Omit<Summary, "after">; ledger?: Ledger; rules?: string } & Partial<Marks>> {
   const chat = await chatFor(caller, chatId);
   const guest = caller.seat?.role === "guest";
   const first = input.after === undefined && input.before === undefined;
   // A new session gets the summary and everything after it, whatever its limit, so nothing falls in between.
   const start: Summary | null = !caller.owner && !guest && first ? await chat.summary() : null;
-  const known: Ledger | null = !caller.owner && !guest && first ? await chat.facts(FACTS_FIRST) : null;
   const after = input.before === undefined ? (input.after ?? start?.after) : undefined;
   const messages: Message[] = await chat.read(caller.name, after, start ? READ_MAX : input.limit, input.before === undefined ? input.wait : 0, guest, input.before);
   const last_id = messages.at(-1)?.id ?? after ?? 0;
-  const brief = await chatBrief(caller, chatId);
+  // What a session needs once. Repeating it on every poll only fills the agent's context.
+  const brief = first || caller.owner || guest ? await chatBrief(caller, chatId) : { title: (await directory().chat(chatId))?.title };
+  const ledger: Ledger | null = !caller.owner && !guest && first ? await chat.facts() : null;
+  const about = (messages.findLast((m) => m.sender_kind === "human") ?? messages.at(-1))?.text ?? "";
+  const known = ledger?.total ? { ...ledger, facts: await recall(chatId, about) } : null;
   // Invited keys cannot call check_inbox, so the first read carries the same rules.
   const rules = first && (caller.seat?.role === "session" || guest) ? rulesText(await directory().rules(), guest) : undefined;
   if (caller.owner) {
-    const [marks, asks, icons]: [Marks, Ask[], Record<string, string>] = await Promise.all([chat.marks(), directory().asks(chatId), iconsForChat(chatId)]);
-    return { messages, last_id, ...brief, ...marks, asks, icons };
+    const [marks, asks, icons, tasks]: [Marks, Ask[], Record<string, string>, Task[]] = await Promise.all([chat.marks(), directory().asks(chatId), iconsForChat(chatId), directory().tasks(chatId)]);
+    return { messages, last_id, ...brief, ...marks, asks, icons, tasks };
   }
   if (messages.length && input.before === undefined) await directory().read(caller.name, [{ id: chatId, last: last_id }]);
   const waiting = await waitingFor(caller, chatId);
   return {
     ...(start && { summary: { upto_id: start.upto_id, sections: start.sections } }),
-    ...(known?.total && { ledger: known }),
+    ...(known && { ledger: known }),
     messages,
     last_id,
     ...brief,
@@ -510,8 +614,8 @@ const rulesText = ({ readOnly, extra }: Rules, guest = false) =>
     .join(" ");
 
 /** `owed` repeats what the caller read earlier and never answered, since the session that read it may be gone. */
-async function openAsks(caller: Caller, justRead: Set<string>) {
-  const open = await directory().open(caller.name);
+async function openAsks(caller: Caller, justRead: Set<string>, chatId?: string) {
+  const open = await directory().open(caller.name, chatId);
   const old = open.owed.filter((a) => !justRead.has(`${a.chat_id}/${a.message_id}`));
   const byChat = Map.groupBy(old, (a) => a.chat_id);
   const owed = await Promise.all(
@@ -520,30 +624,34 @@ async function openAsks(caller: Caller, justRead: Set<string>) {
       return { chat_id, messages };
     }),
   );
-  return { owed, waiting: open.waiting.map(({ target, asker: _, ...ask }) => ({ name: target, ...ask })) };
+  return { owed, waiting: open.waiting.map(({ target, asker: _, session_url: __, ...ask }) => ({ name: target, ...ask })) };
 }
 
-export async function checkInbox(caller: Caller) {
+export const inboxInput = z.object({ chat_id: z.string().optional().describe("The chat you were woken for. Other chats stay unread, so their own wake still comes") });
+
+export async function checkInbox(caller: Caller, { chat_id: only }: z.output<typeof inboxInput> = {}) {
   if (caller.owner) throw new ApiError(403, "forbidden", "The inbox is for participants, so use a participant key.");
   // shortcut: one call per chat with messages, track unread counts in Directory past a few hundred chats
-  const chats = (await directory().listChats(caller.name)).filter((chat) => chat.last_message_id > 0);
+  if (only) await chatFor(caller, only);
+  const chats = (await directory().listChats(caller.name)).filter((chat) => chat.last_message_id > 0 && (!only || chat.id === only));
   const unread = await Promise.all(
-    chats.map(async ({ id, title, participants, context, areas }) => ({
+    chats.map(async ({ id, title, participants, context, areas, leader }) => ({
       id,
       title,
       participants,
       ...(caller.seat?.role !== "guest" && context && { saved_context: context }),
       ...(caller.seat?.role !== "guest" && Object.keys(areas).length && { areas }),
+      ...(caller.seat?.role !== "guest" && leader && { leader }),
       ...(await chatObject(id).unread(caller.name, caller.seat?.role === "guest")),
       files: (await chatObject(id).brief(1, caller.seat?.role === "guest" ? caller.name : null)).files,
-      ...(caller.seat?.role !== "guest" && { session: (await readSession(caller.name, id)).notes }),
+      ...(caller.seat?.role !== "guest" && sentNotes(await readSession(caller.name, id))),
       read_first: READ_FIRST,
     })),
   );
   const news = unread.filter((chat) => chat.messages.length > 0);
-  const session = (await readSession(caller.name, caller.seat?.chat_id ?? null)).notes;
+  const { session = {}, old_notes } = sentNotes(await readSession(caller.name, caller.seat?.chat_id ?? null));
   await directory().read(caller.name, news.map(({ id, messages }) => ({ id, last: messages.at(-1)!.id })));
-  const { owed, waiting } = await openAsks(caller, new Set(news.flatMap(({ id, messages }) => messages.map((m) => `${id}/${m.id}`))));
+  const { owed, waiting } = await openAsks(caller, new Set(news.flatMap(({ id, messages }) => messages.map((m) => `${id}/${m.id}`))), only);
   const people = await listPeople(caller);
   const rings = caller.seat?.role === "guest" ? null : await directory().lastRings();
   const participants = rings
@@ -559,6 +667,7 @@ export async function checkInbox(caller: Caller) {
     ...(owed.length && { owed }),
     ...(waiting.length && { waiting_for: waiting }),
     session,
+    ...(old_notes && { old_notes }),
   };
 }
 

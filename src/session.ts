@@ -10,6 +10,15 @@ const slot = (name: string, chatId: string | null) => `v1:sess:${name.toLowerCas
 
 export type Session = { version: number; notes: Record<string, string> };
 
+/** Notes longer than this are no longer sent with every wake: what still holds belongs in the room's memory. */
+const NOTES_SENT = 1_500;
+export function sentNotes({ notes, version }: Session): { session?: Record<string, string>; session_version?: number; old_notes?: string } {
+  const size = Object.keys(notes).length ? JSON.stringify(notes).length : 0;
+  if (!size) return {};
+  if (size <= NOTES_SENT) return { session: notes, session_version: version };
+  return { old_notes: `You have ${size} characters of old session notes, too long to send. Once, when no answer is waiting: read them with read_session, save what still holds with save_fact, then delete those keys with save_session.` };
+}
+
 export function sessionProblem(key: string, value?: string): string | null {
   if (!KEY.test(key)) return "Use a session key of letters, numbers, dots, underscores or hyphens, up to 64.";
   if (value !== undefined && value.length > VALUE_MAX) return `Shorten the session value to ${VALUE_MAX} characters or fewer.`;

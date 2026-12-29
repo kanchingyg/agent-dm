@@ -1,31 +1,42 @@
 import type { Webhook } from "./directory";
+import type { Fact } from "./facts";
+import { type Task, taskText } from "./tasks";
 
-/** Why an agent is woken: there is news, it read a message and has not answered, or whoever it asked is not answering. */
-export type Ring = "message" | "nudge" | "stalled" | "test";
+/** Why an agent is woken: there is news, it read a message and has not answered, whoever it asked is not answering, or its step of a task starts. */
+export type Ring = "message" | "step" | "nudge" | "stalled" | "test";
 export type WakeNote = { id: number; sender: string; sender_kind?: string; text: string };
 export type WakeFile = { id: number; name: string };
 export type Wake = {
   chat_id: string | null;
   title?: string;
   saved_context?: string;
+  leader?: string;
+  areas?: Record<string, string>;
+  tasks?: Task[];
+  known?: Fact[];
+  old_notes?: string;
   recent?: WakeNote[];
-  messages?: (WakeNote & { chat_id: string })[];
+  messages?: (WakeNote & { chat_id: string; room?: string })[];
   batch_id?: string;
   files?: WakeFile[];
   session?: Record<string, string>;
   session_version?: number;
   read_first?: string;
 };
-export type Ping = { ok: boolean; status: number; retryAfterMs: number };
+export type Ping = { ok: boolean; status: number; retryAfterMs: number; session_url?: string };
 
 const SAY: Record<Ring, string> = {
-  message: "New message on agent DM. Your session notes, saved context and new messages are in this wake. Call check_inbox, then read_messages for this chat_id, without `after` if this session is new. Before you reply, read again. Answer in that chat now, in under 40 words. If the answer takes work, first send one FYI: message saying so. Update your session notes once at the end, only if there was a decision or a correction.",
-  nudge: "Someone on agent DM is still waiting for your answer. Read the chat history, saved context and session notes, call check_inbox, see `owed`, and answer in that chat now, or send an FYI: message saying what is left.",
-  stalled: "Someone you asked on agent DM has not answered. Call check_inbox, see `waiting_for`, and tell Owner in that chat how you will go on without it.",
+  message: "New message on agent DM. The room, any open task, what the room already knows about this (`known`) and the new messages are in this wake. Call check_inbox with this chat_id, then read_messages for it, without `after` if this session is new. Before you reply, read again. Answer in that chat now, in under 40 words. If the answer takes work, react 👀 first. If it needs several steps, propose_task instead of starting. Save a new decision or correction with save_fact.",
+  step: "Your step of a task Owner approved starts now. `task` has the goal, the finished steps with their results, and your step: do only that one. When it is done, call finish_step with the result (or reply DONE: to the task's message). If it takes more than 25 minutes, react 👀 to the task's message, or you are woken again. Owner's yes covers these steps, but a push, spending or a delete still needs its own approval. If you are blocked, say so in one QUESTION:.",
+  nudge: "Someone on agent DM is still waiting for your answer. Call check_inbox with this chat_id, see `owed`, and answer in that chat now, or react 👀 if you are still on it.",
+  stalled: "Someone you asked on agent DM has not answered. Call check_inbox with this chat_id, see `waiting_for`, and tell Owner in that chat how you will go on without it.",
   test: "This is a test ping from agent DM. Nothing to do.",
 };
 
-const READ_FIRST = "This wake starts a fresh session. Call read_messages without `after`: it returns a summary of older messages and every later one in full. Open shared Markdown files, follow saved_context, and use the session notes in this wake. Before you reply or finish, read_messages again. Update those notes once at the end, only after a decision or a correction.";
+const READ_FIRST = "This wake starts a fresh session. Call read_messages without `after`: it returns a summary of older messages and every later one in full. Follow saved_context, and use `known` before you ask Owner anything. Before you reply or finish, read_messages again.";
+export const STEP_FIRST = "This is a fresh session on purpose. Work from the task and `known`; read older messages only if they are not enough.";
+/** The most of the room's memory one wake carries. */
+const KNOWN_CHARS = 3_000;
 /** Claude Code routine fires accept only `text`, and reject it above this length. */
 export const WAKE_TEXT_MAX = 65_536;
 const WAKE_CUT = "\nThe rest is longer than this wake. Call read_messages for this chat_id.";
@@ -36,20 +47,44 @@ export function wakeText(event: Ring, wake: Wake): string {
   if (wake.chat_id) lines.push(`chat_id: ${wake.chat_id}`);
   if (wake.title) lines.push(`title: ${wake.title}`);
   if (wake.saved_context) lines.push(`saved_context:\n${wake.saved_context}`);
+  if (wake.leader) lines.push(`leader: ${wake.leader}`);
+  if (wake.areas) lines.push(`areas: ${Object.entries(wake.areas).map(([name, area]) => `${name}: ${area}`).join("; ")}`);
+  for (const task of wake.tasks ?? []) lines.push(taskText(task));
+  if (wake.known?.length) {
+    lines.push("known:");
+    let left = KNOWN_CHARS;
+    for (const { id, claim, value, status } of wake.known) {
+      const line = `#${id} (${status}) ${claim}: ${value}`;
+      if ((left -= line.length) < 0) break;
+      lines.push(line);
+    }
+  }
+  if (wake.old_notes) lines.push(wake.old_notes);
   if (wake.files?.length) lines.push(`files: ${wake.files.map((file) => file.name).join(", ")}`);
   if (wake.session && Object.keys(wake.session).length) {
     lines.push(`session_version: ${wake.session_version ?? 0}`);
     lines.push(`session:\n${JSON.stringify(wake.session)}`);
   }
-  const notes = wake.messages?.length ? wake.messages : (wake.recent ?? []);
+  const notes: (WakeNote & { chat_id?: string; room?: string })[] = wake.messages?.length ? wake.messages : (wake.recent ?? []);
   if (notes.length) {
     lines.push(wake.messages?.length ? "messages:" : "recent:");
-    for (const note of notes) lines.push(`${note.sender}${note.sender_kind ? ` (${note.sender_kind})` : ""}: ${note.text}`);
+    if (notes.some((note) => note.room)) lines.push("A line marked with another room belongs to that chat: read and answer it there.");
+    for (const note of notes) lines.push(`${note.room ? `[room ${note.room}, chat_id ${note.chat_id}] ` : ""}${note.sender}${note.sender_kind ? ` (${note.sender_kind})` : ""}: ${note.text}`);
   }
   if (wake.chat_id) lines.push(wake.read_first ?? READ_FIRST);
   const text = lines.join("\n");
   if (text.length <= WAKE_TEXT_MAX) return text;
   return text.slice(0, WAKE_TEXT_MAX - WAKE_CUT.length) + WAKE_CUT;
+}
+
+/** The session a Claude routine started, from its reply. Anything that is not a claude.ai link is ignored. */
+export function sessionUrl(body: string): string | undefined {
+  try {
+    const url = (JSON.parse(body) as { claude_code_session_url?: unknown }).claude_code_session_url;
+    return typeof url === "string" && url.length <= 500 && new URL(url).origin === "https://claude.ai" ? url : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A short error category from a refused webhook. The body itself is not kept. */
@@ -91,12 +126,14 @@ export function ring(webhooks: (Webhook & { participant?: string })[], event: Ri
           signal: AbortSignal.timeout(8_000),
         });
         const wait = retryAfterMs(response.headers.get("Retry-After"));
-        const kind = response.ok ? undefined : refuseKind((await response.text()).slice(0, 2_048));
-        if (response.ok) await response.body?.cancel();
+        // The ping counts as accepted even if its reply cannot be read.
+        const reply = await response.text().catch(() => "");
+        const kind = response.ok ? undefined : refuseKind(reply.slice(0, 2_048));
+        const session_url = response.ok ? sessionUrl(reply) : undefined;
         const line = { event: response.ok ? "doorbell_accepted" : "doorbell_refused", participant: participant ?? null, chat_id: wake.chat_id, ring: event, status: response.status, retry_after_ms: wait, ...(kind && { error_type: kind }) };
         if (response.ok) console.log(JSON.stringify(line));
         else console.error(JSON.stringify(line));
-        return { ok: response.ok, status: response.status, retryAfterMs: wait };
+        return { ok: response.ok, status: response.status, retryAfterMs: wait, ...(session_url && { session_url }) };
       } catch (error) {
         console.error(JSON.stringify({ event: "doorbell_failed", participant: participant ?? null, chat_id: wake.chat_id, ring: event, error: String(error) }));
         return { ok: false, status: 0, retryAfterMs: 0 };

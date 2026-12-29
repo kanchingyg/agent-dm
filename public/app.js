@@ -444,15 +444,15 @@ async function downloadChat(c) {
 // What the agents keep for later: the summary of older messages and the facts they rely on.
 async function openMemory(c) {
   openReader("Memory", el("p", { className: "muted", textContent: "Loading…" }));
-  const line = (f) => "**" + f.claim + ":** " + f.value + " · " + (f.source || "guess") + " · " + f.by + (f.message_id ? " · message " + f.message_id : "");
+  const line = (f) => "**" + f.claim + ":** " + f.value + " · " + (f.status === "decided" ? "you decided" : f.kind === "lesson" ? "lesson" : f.source || "guess") + " · " + f.by + (f.message_id ? " · message " + f.message_id : "");
   try {
     const { summary, facts, conflicts, total } = await api(chatUrl(c.id, "/memory"));
     const text = [
       ...(conflicts.length ? ["## May contradict", ...conflicts.map(([a, b]) => "- " + line(a) + "\n- " + line(b))] : []),
-      ...(facts.length ? ["## Facts" + (total > facts.length ? " (newest " + facts.length + " of " + total + ")" : ""), facts.map((f) => "- " + line(f)).join("\n")] : []),
+      ...(facts.length ? ["## What this room knows" + (total > facts.length ? " (newest " + facts.length + " of " + total + ")" : ""), facts.map((f) => "- " + line(f)).join("\n")] : []),
       ...(summary ? ["## Summary up to message " + summary.upto_id, ...summary.sections.map((s) => "### " + s.title + "\n\n" + s.text + (s.owner_said || []).map((o) => "\n\nYou, " + o.id + ": " + o.text).join(""))] : []),
     ].join("\n\n");
-    if ($("reader").open) $("reader-body").replaceChildren(text ? rich(text, true) : el("p", { className: "muted", textContent: "Nothing yet. Agents add facts as they work, and a summary once the chat gets long." }));
+    if ($("reader").open) $("reader-body").replaceChildren(text ? rich(text, true) : el("p", { className: "muted", textContent: "Nothing yet. Agents add decisions, facts and lessons as they work, and a summary once the chat gets long." }));
   } catch (err) {
     if ($("reader").open) $("reader-body").replaceChildren(el("p", { className: "error", textContent: describe(err) }));
   }
@@ -734,7 +734,7 @@ function closeChat() {
   $("text").value = "";
   if ($("chat-title")) $("chat-title").value = "";
   resizeText();
-  marks = { seen: {}, reactions: {}, asks: [], approvals: {} };
+  marks = { seen: {}, reactions: {}, asks: [], approvals: {}, tasks: [] };
   setShots([]);
   setNotes([]);
   for (const url of pictures.values()) URL.revokeObjectURL(url);
@@ -1160,7 +1160,7 @@ function markTurn() {
 }
 
 // What changes after a message is sent: who has read, who reacted, and whose answer is awaited.
-let marks = { seen: {}, reactions: {}, asks: [], approvals: {} };
+let marks = { seen: {}, reactions: {}, asks: [], approvals: {}, tasks: [] };
 
 const ago = (iso) => {
   const minutes = Math.floor((Date.now() - new Date(iso)) / 60000);
@@ -1209,10 +1209,14 @@ function renderMarks() {
     const card = byId.get(Number(id))?.querySelector(".approval");
     if (card) paintApproval(card, Number(id), approval);
   }
+  for (const task of marks.tasks) {
+    const card = byId.get(task.message_id)?.querySelector(".approval");
+    if (card) paintTask(card, task);
+  }
   for (const node of nodes) {
     const { reactions, asks, seen } = foot.get(node) || { reactions: [], asks: [], seen: [] };
     const missing = node === last ? unseen : [];
-    const key = JSON.stringify([missing, reactions, asks.map((a) => [a.target, a.state, askText(a)]), seen.sort(), [...missing, ...seen, ...asks.map((a) => a.target)].map(brandOf)]);
+    const key = JSON.stringify([missing, reactions, asks.map((a) => [a.target, a.state, askText(a), a.session_url]), seen.sort(), [...missing, ...seen, ...asks.map((a) => a.target)].map(brandOf)]);
     if ((node.dataset.foot || "[[],[],[],[],[]]") === key) continue;
     node.dataset.foot = key;
     const previous = node.querySelector(".foot");
@@ -1246,6 +1250,7 @@ function renderMarks() {
     if (asks.length) {
       const detail = el("div", { className: "foot-detail", hidden: true },
         ...asks.map((a) => el("span", { className: "ask " + a.state }, el("span", { className: "mention" }, face(a.target), a.target), el("span", { textContent: askText(a) }),
+          ...(a.session_url ? [el("a", { className: "session", href: a.session_url, target: "_blank", rel: "noopener noreferrer", textContent: "Open session" })] : []),
           ...(a.state === "you" ? [el("button", { type: "button", textContent: "Reply", onclick: () => node.querySelector('.acts [aria-label="Reply"]').click() })] : []),
           ...(a.state === "stalled" ? [el("button", { type: "button", textContent: "Ask again", onclick: (e) => askAgain(a.target, e.currentTarget) })] : []))));
       const toggle = el("button", { type: "button", className: "foot-sum", title, ariaExpanded: "false", ariaLabel: summary + ". Show details",
@@ -1305,6 +1310,41 @@ function paintApproval(card, id, { answer, answered_at, expires_at, approved_by 
   const end = card.querySelector(".approval-end");
   end.replaceChildren(...(state === "open" ? [button("No", false), button("Yes", true)]
     : [el("span", { className: "muted", textContent: state === "expired" ? "Expired" : approved_by ? "Approved by rule" : "You said " + answer + ", " + when(answered_at) })]));
+}
+
+// The plan inside its card: every step, who does it, its session and its result.
+function paintTask(card, task) {
+  const state = JSON.stringify(task);
+  if (card.dataset.task === state) return;
+  card.dataset.task = state;
+  const change = (action) => async (e) => {
+    const chat = currentId;
+    e.currentTarget.disabled = true;
+    try {
+      await api(chatUrl(chat, "/tasks/" + task.id), { method: "POST", body: { action } });
+    } catch (err) {
+      $("status").textContent = describe(err);
+    }
+    if (currentId !== chat) return;
+    delete card.dataset.task; // paints again, also after an error
+    startPoll();
+  };
+  const label = { todo: "", doing: "Working", done: "Done", stalled: "No answer" };
+  const at = task.steps.findIndex((s) => s.status === "doing" || s.status === "stalled") + 1;
+  const steps = task.steps.map((s) => el("li", { className: s.status },
+    el("span", { textContent: s.title, title: "Done when: " + s.done_when }),
+    el("span", { className: "muted", textContent: [s.who, label[s.status]].filter(Boolean).join(" · ") }),
+    ...(s.session_url ? [el("a", { className: "session", href: s.session_url, target: "_blank", rel: "noopener noreferrer", textContent: "Open session" })] : []),
+    ...(s.result ? [el("details", {}, el("summary", { textContent: "Result" }), el("span", { textContent: s.result }))] : [])));
+  const bar = task.status === "active" ? [
+    el("span", { textContent: "Step " + at + " of " + task.steps.length }),
+    ...(task.steps[at - 1]?.status === "stalled" ? [el("button", { type: "button", textContent: "Try again", onclick: change("retry") })] : []),
+    el("button", { type: "button", textContent: "Stop", onclick: change("stop") }),
+  ] : task.status === "proposed" ? [] : [el("span", { textContent: task.status === "done" ? "Done" : "Stopped" })];
+  card.querySelector(".task")?.remove();
+  card.append(el("div", { className: "task" }, el("ol", {}, ...steps), ...(bar.length ? [el("div", { className: "task-bar" }, ...bar)] : [])));
+  // A replaced plan can no longer be started.
+  if (task.status === "stopped") card.querySelector(".approval-end").replaceChildren();
 }
 
 async function answerApproval(card, id, yes) {
@@ -1417,7 +1457,7 @@ async function loadOlder() {
       paintQuotes();
       thread.scrollTop = top + thread.scrollHeight - height;
       if (data.seen) {
-        marks = { seen: data.seen, reactions: data.reactions, asks: data.asks, approvals: data.approvals || {} };
+        marks = { seen: data.seen, reactions: data.reactions, asks: data.asks, approvals: data.approvals || {}, tasks: data.tasks || [] };
         renderMarks();
       }
     } catch (err) {
@@ -1545,7 +1585,7 @@ async function startPoll() {
       if (data.last_id) lastId = data.last_id;
       applyIcons(data.icons);
       addMessages(data.messages);
-      marks = { seen: data.seen, reactions: data.reactions, asks: data.asks, approvals: data.approvals || {} };
+      marks = { seen: data.seen, reactions: data.reactions, asks: data.asks, approvals: data.approvals || {}, tasks: data.tasks || [] };
       renderMarks();
       showAwaited();
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
@@ -2459,6 +2499,14 @@ function personRow(p, members, group) {
       await renderPeople();
     }), { disabled: inChat });
     if (p.kind === "agent" && !p.wakes) button("Set up pings", () => showHook(p.name));
+    if (inChat && p.kind === "agent" && p.wakes) {
+      const leads = chats.find((c) => c.id === dialogChat)?.leader === p.name;
+      button(leads ? "Leader" : "Make leader", (e) => guard(e.currentTarget, "people-error", async () => {
+        const { chat } = await api(chatUrl(dialogChat), { method: "PATCH", body: { leader: leads ? "" : p.name } });
+        chats = chats.map((c) => (c.id === chat.id ? chat : c));
+        await renderPeople();
+      }), { ariaPressed: String(leads), title: leads ? "Tap to remove. Without a leader, everyone wakes." : "Only the leader wakes when you name nobody." });
+    }
     if (inChat && p.kind === "agent") row.append(areaBox(p.name));
     return row;
   }

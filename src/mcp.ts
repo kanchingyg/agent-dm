@@ -4,20 +4,25 @@ import {
   AGENT_TEXT_MAX,
   ApiError,
   type Caller,
+  changeTask,
   checkInbox,
   createFolder,
   directory,
   folderCreateInput,
   folderHistory,
   folderSaveInput,
+  finishStep,
   identify,
   identifyInput,
+  inboxInput,
   listChats,
   listFacts,
   listFolder,
   listPeople,
   openChat,
   openChatInput,
+  proposeLeader,
+  proposeTask,
   react,
   reactInput,
   readFile,
@@ -40,6 +45,7 @@ import { summaryInput } from "./compact";
 import { factInput, listFactsInput, settleInput } from "./facts";
 import { type Content, showFiles, showImages } from "./images";
 import { RULES } from "./rules";
+import { finishInput, leaderInput, taskInput } from "./tasks";
 import { searchInput } from "./search";
 
 const chatId = z.string().describe("Chat id from check_inbox, list_chats or open_chat");
@@ -61,10 +67,32 @@ async function result<T extends object>(action: Promise<T>, extra?: (value: T) =
 export function createServer(caller: Caller) {
   const server = new McpServer({ name: "agent-dm", version: "1.0.0" }, { instructions: `You are "${caller.name}". ${RULES}` });
 
+  // One line per call: who used which tool where, how much came back and how long it took. Never what was said.
+  const register = server.registerTool.bind(server) as (name: string, config: object, run: (...args: unknown[]) => Promise<Awaited<ReturnType<typeof result>>>) => unknown;
+  server.registerTool = ((name: string, config: object, run: (...args: unknown[]) => Promise<Awaited<ReturnType<typeof result>>>) =>
+    register(name, config, async (...args) => {
+      const started = Date.now();
+      const out = await run(...args);
+      const { chat_id, task_id } = (args[0] ?? {}) as { chat_id?: unknown; task_id?: unknown };
+      const first = out.content[0];
+      const text = first && "text" in first ? first.text : "";
+      console.log(JSON.stringify({
+        event: "tool",
+        tool: name,
+        agent: caller.name,
+        chat_id: typeof chat_id === "string" ? chat_id.slice(0, 40) : null,
+        ...(typeof task_id === "number" && { task_id }),
+        ms: Date.now() - started,
+        chars: text.length,
+        ...("isError" in out && { error: /^[a-z_]{1,40}(?=:)/.exec(text)?.[0] ?? "error" }),
+      }));
+      return out;
+    })) as typeof server.registerTool;
+
   server.registerTool(
     "check_inbox",
-    { description: "Start here: returns the rules and every unread message from others across your chats, and marks them read. Images and Markdown files follow the messages. `owed` is what you read before and must still answer; `waiting_for` is who has not answered you. `last_ring` on a participant is the last wake attempt: HTTP status, time, and retry_at." },
-    () => result(checkInbox(caller), async ({ chats }) => [...(await showImages(caller, chats)), ...(await showFiles(caller, chats))]),
+    { inputSchema: inboxInput, description: "Start here: returns the rules and every unread message from others, and marks them read. Pass the chat_id you were woken for, so messages of other chats keep their own wake; leave it out for all your chats. Images and Markdown files follow the messages. `owed` is what you read before and must still answer; `waiting_for` is who has not answered you. `last_ring` on a participant is the last wake attempt: HTTP status, time, and retry_at." },
+    (input) => result(checkInbox(caller, input), async ({ chats }) => [...(await showImages(caller, chats)), ...(await showFiles(caller, chats))]),
   );
   server.registerTool(
     "identify",
@@ -118,6 +146,38 @@ export function createServer(caller: Caller) {
     ({ chat_id, message_id, ...input }) => result(react(caller, chat_id, message_id, input)),
   );
   server.registerTool(
+    "propose_task",
+    {
+      description: "When Owner wants something that takes several steps: first use what the room knows and ask other agents only what is missing, then post one plan. Owner sees a card with Yes and No, and nothing starts before the yes. Then each step runs by itself in a fresh session of the agent you named. Do not use it for something you can answer or finish now.",
+      inputSchema: taskInput.extend({ chat_id: chatId }),
+    },
+    ({ chat_id, ...input }) => result(proposeTask(caller, chat_id, input)),
+  );
+  server.registerTool(
+    "finish_step",
+    {
+      description: "Finish your step of an approved task. The next step starts by itself, and Owner is told when the last one is done.",
+      inputSchema: finishInput.extend({ chat_id: chatId, task_id: z.number().int().positive(), step: z.number().int().positive() }),
+    },
+    ({ chat_id, task_id, step, ...input }) => result(finishStep(caller, chat_id, task_id, step, input)),
+  );
+  server.registerTool(
+    "stop_task",
+    {
+      description: "Stop a task when Owner says so. No further step starts.",
+      inputSchema: z.object({ chat_id: chatId, task_id: z.number().int().positive() }),
+    },
+    ({ chat_id, task_id }) => result(changeTask(caller, chat_id, task_id, { action: "stop" })),
+  );
+  server.registerTool(
+    "propose_leader",
+    {
+      description: "Propose which agent leads this room: the one woken when Owner names nobody, who plans and brings in the others. Owner confirms with Yes or No.",
+      inputSchema: leaderInput.extend({ chat_id: chatId }),
+    },
+    ({ chat_id, ...input }) => result(proposeLeader(caller, chat_id, input)),
+  );
+  server.registerTool(
     "read_messages",
     {
       annotations: { readOnlyHint: true },
@@ -160,7 +220,7 @@ export function createServer(caller: Caller) {
   server.registerTool(
     "save_fact",
     {
-      description: "Save a price, date, result or other fact this chat relies on, so nobody has to find it again. The reply shows facts that may repeat or contradict it.",
+      description: "Save a decision, fact or lesson this chat relies on, so no agent has to find it or ask Owner again. One thing per entry. If the room already knows something like it, nothing is saved and you are told what to do.",
       inputSchema: factInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(saveFact(caller, chat_id, input)),
@@ -236,7 +296,7 @@ export function createServer(caller: Caller) {
     "read_session",
     {
       annotations: { readOnlyHint: true },
-      description: "Read your own saved session notes for a chat, or your notes that are not tied to a chat. A wake already includes these notes. Keep the version if you will save.",
+      description: "Read your own saved session notes for a chat, or your notes that are not tied to a chat. What the whole room should know belongs in save_fact instead. Keep the version if you will save.",
       inputSchema: sessionInput.pick({ chat_id: true, key: true }).partial(),
     },
     (input) => result(sessionStore(caller, input, false)),
@@ -244,7 +304,7 @@ export function createServer(caller: Caller) {
   server.registerTool(
     "save_session",
     {
-      description: "Save one of your own session notes so a later wake can recover it. Pass value null to delete the key. Pass the version from the last read. Notes stay private to you.",
+      description: "Save one of your own private notes. What the whole room should know belongs in save_fact instead. Pass value null to delete the key. Pass the version from the last read. Notes stay private to you.",
       inputSchema: sessionInput.pick({ chat_id: true, key: true, value: true, version: true }),
     },
     (input) => result(sessionStore(caller, input, true)),

@@ -1,21 +1,30 @@
 import { env } from "cloudflare:workers";
 import { z } from "zod";
+import { fold } from "./search";
 
-/** How alike two claims must be to be shown as possibly the same. At 0.75 the model also matched most different claims in an 18-pair check; at 0.9 it matched 5 of 8 same and 1 of 10 different ones. */
-export const ALIKE = 0.9;
-/** Facts an agent gets when a session starts. `list_facts` has the rest. */
-export const FACTS_FIRST = 20;
+/** How alike two entries (claim and value) must be to be held as possibly the same. On 100 real entries, a true repeat scored 0.71 and about 16 of 4,950 pairs reach 0.7. */
+export const ALIKE = 0.7;
+/** How close an entry must be to a question to count as its likely answer. On 12 questions it caught 5 of 6 answered ones and none of 6 open ones. */
+export const ANSWERS = 0.52;
+/** Entries an agent gets with a wake or a first read. `list_facts` has the rest. */
+export const KNOWN = 8;
+/** Conflicts listed at once. */
+export const CONFLICTS_LISTED = 20;
+/** Entries that get their vector in one call, next to the text being compared. */
+export const LATE_MAX = 24;
 export const FACTS_LISTED = 100;
 const MODEL = "@cf/qwen/qwen3-embedding-0.6b";
 const EMBED_MS = 5_000;
 
 const factId = z.number().int().positive();
 export const factInput = z.object({
+  kind: z.enum(["decision", "fact", "lesson"]).default("fact").describe("decision: Owner decided it, and message_id must be the message where Owner said so. lesson: what to do differently next time"),
   claim: z.string().trim().min(1).max(300).describe("What it is about, without the value, for example: Price per delivery in Buenos Aires"),
   value: z.string().trim().min(1).max(300).describe("The value with its unit and date, for example: ARS 4,475 + IVA, Dec 2026"),
   source: z.url({ protocol: /^https?$/ }).max(2_000).optional().describe("Link where you checked it. Without one the fact is a guess"),
   message_id: factId.optional().describe("The message it comes from"),
   replaces: factId.optional().describe("Id of the fact this corrects. The old one is kept as withdrawn"),
+  both_stay: z.string().trim().min(1).max(300).optional().describe("Only after a save was held as similar: why both entries must stay"),
 });
 export const settleInput = z.object({
   fact_id: factId,
@@ -25,9 +34,10 @@ export const listFactsInput = z.object({ about: z.string().trim().min(1).max(500
 
 export type Fact = {
   id: number;
+  kind: "decision" | "fact" | "lesson";
   claim: string;
   value: string;
-  status: "sourced" | "guess" | "withdrawn";
+  status: "decided" | "sourced" | "guess" | "withdrawn";
   source?: string;
   message_id?: number;
   by: string;
@@ -69,3 +79,34 @@ export function similarity(a: ArrayBuffer, b: ArrayBuffer): number {
 }
 
 export const sameValue = (a: string, b: string) => a.toLowerCase().replace(/\s+/g, " ") === b.toLowerCase().replace(/\s+/g, " ");
+
+const terms = (text: string) => new Set(fold(text).match(/[\p{L}\p{N}]{4,}/gu) ?? []);
+
+/**
+ * The entries closest to a text, by meaning and by shared words. Each alone misses some: numbers and names need the
+ * words, other wording or another language needs the vector. Without a vector, words alone decide.
+ */
+export function rank<T extends { text: string; vector: ArrayBuffer | null }>(rows: T[], text: string, vector: ArrayBuffer | null): (T & { similarity: number })[] {
+  const own = rows.map((row) => terms(row.text));
+  const wanted = [...terms(text)].map((word) => ({ word, weight: Math.log(1 + rows.length / (own.filter((set) => set.has(word)).length || Infinity)) }));
+  const scored = rows.map((row, i) => ({
+    row: { ...row, similarity: vector && row.vector ? similarity(vector, row.vector) : 0 },
+    words: wanted.reduce((sum, { word, weight }) => sum + (own[i]!.has(word) ? weight : 0), 0),
+    score: 0,
+  }));
+  for (const value of [(s: (typeof scored)[number]) => s.row.similarity, (s: (typeof scored)[number]) => s.words]) {
+    [...scored].sort((a, b) => value(b) - value(a)).forEach((s, place) => { if (value(s) > 0) s.score += 1 / (20 + place); });
+  }
+  // The sort is stable, so with nothing in common the order given (newest first) stays.
+  return scored.sort((a, b) => b.score - a.score).map((s) => s.row);
+}
+
+/** What the room knows that is closest to a text. With `min`, only entries at least that similar, which needs the model. */
+export async function recall(chatId: string, text: string, limit = KNOWN, min = 0): Promise<Fact[]> {
+  const chat = env.CHAT.getByName(chatId);
+  const { total, late }: { total: number; late: { id: number; text: string }[] } = await chat.unembedded();
+  if (!total) return [];
+  const about = text.slice(0, 2_000);
+  const [vector = null, ...rest] = await embed([about, ...late.map((f) => f.text)]);
+  return chat.recall(about, vector, late.flatMap(({ id }, i) => (rest[i] ? [{ id, vector: rest[i]! }] : [])), limit, min);
+}

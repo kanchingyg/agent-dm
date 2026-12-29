@@ -25,19 +25,45 @@ describe("facts", () => {
     chat = await open(a.key);
   });
 
-  it("report the same claim with another value as a conflict, across languages, and merge nothing", async () => {
+  it("hold a similar entry until it replaces the old one or says why both stay", async () => {
     await saved({ claim: "Price per delivery", value: "US$1.50" });
-    const second = await saved({ claim: "Precio por entrega", value: "US$2.70", source: "https://example.com/p" });
-    expect(second.fact.status).toBe("sourced");
-    expect(second.alike).toMatchObject([{ looks_like: "possible_conflict", fact: { value: "US$1.50", status: "guess" } }]);
-    expect((await saved({ claim: "price", value: "us$2.70" })).alike!.map((x) => x.looks_like).sort()).toEqual(["possible_conflict", "possible_duplicate"]);
-    expect((await saved({ claim: "Launch date", value: "March" })).alike).toBeUndefined();
-    expect(await list()).toMatchObject({ total: 4, conflicts: [{}, {}] });
+    const other = { claim: "Precio por entrega", value: "US$2.70", source: "https://example.com/p" };
+    const held = await save(other);
+    expect(held.status).toBe(409);
+    expect((await held.json<{ error: { message: string } }>()).error.message).toContain("US$1.50");
+    expect((await list()).total).toBe(1);
+    expect((await saved({ ...other, both_stay: "Another country" })).fact.status).toBe("sourced");
+    expect((await save({ claim: "Launch date", value: "March" })).status).toBe(201);
+    expect(await list()).toMatchObject({ total: 3, conflicts: [] });
+    expect((await save({ claim: "price", value: "3", replaces: 1 })).status).toBe(201);
+    expect((await list()).total).toBe(3);
+  });
+
+  it("take a decision only with the message where Owner said it", async () => {
+    await send(chat.id, a.key, "FYI: I think so");
+    await send(chat.id, ADMIN, "Buenos Aires first");
+    const decision = { kind: "decision", claim: "First market", value: "Buenos Aires" };
+    expect((await save(decision)).status).toBe(400);
+    expect((await save({ ...decision, message_id: 1 })).status).toBe(400);
+    expect((await saved({ ...decision, message_id: 2 })).fact.status).toBe("decided");
+  });
+
+  it("hold a question to Owner once when memory may answer it", async () => {
+    await saved({ claim: "Price per delivery", value: "US$1.50" });
+    const held = await send(chat.id, a.key, "QUESTION: What price do we charge, Owner?");
+    expect(held.status).toBe(409);
+    expect((await held.json<{ error: { code: string; message: string } }>()).error).toMatchObject({ code: "maybe_known", message: expect.stringContaining("US$1.50") });
+    expect((await send(chat.id, a.key, "QUESTION: What price do we charge, Owner?")).status).toBe(201);
+    expect((await send(chat.id, a.key, "QUESTION: Which logo do you want?")).status).toBe(201);
   });
 
   it("close a conflict by withdrawing, correcting or telling the two apart", async () => {
+    run.mockRejectedValue(new Error("down")); // saved unseen, so both are in and compared later
     await saved({ claim: "Price A", value: "1" });
     await saved({ claim: "Price B", value: "2" });
+    run.mockImplementation(near);
+    await list("?about=price");
+    expect((await list()).conflicts).toHaveLength(1);
     expect((await settle({ fact_id: 2, not_conflicting_with: 1 })).status).toBe(200);
     expect((await list()).conflicts).toEqual([]);
     const third = await saved({ claim: "Price B", value: "3", replaces: 2 });
