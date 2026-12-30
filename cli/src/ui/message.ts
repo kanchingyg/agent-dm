@@ -6,7 +6,7 @@ import { ago, clock, when } from "../time";
 import { snippet } from "../clean";
 import type { Approval, Ask, Compaction, Message, Task } from "../types";
 
-export const richOf = (model: Model): Rich => ({ theme: model.theme, mode: model.mode, names: [...model.people.keys()], colorOf: (name) => model.face(name).color });
+export const richOf = (model: Model): Rich => ({ theme: model.theme, mode: model.mode, names: [...model.people.keys()], chats: model.chats.map((chat) => chat.title), colorOf: (name) => model.face(name).color });
 
 export const isLong = (text: string): boolean => text.length > 900 || text.split("\n").length > 16;
 const CLAMP = 14;

@@ -1010,15 +1010,17 @@ function inline(parent, text, full = false) {
 // The same rule as the server's: the longest name wins, and only a whole one.
 function mentionPattern() {
   const names = [...people.keys(), "Owner"].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp("(?<![\\p{L}\\p{N}_])@(" + names.join("|") + ")(?![\\p{L}\\p{N}_])", "giu");
+  const titles = chats.map((c) => c.title).sort((a, b) => b.length - a.length).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp("(?<![\\p{L}\\p{N}_])(@(?:" + names.join("|") + ")" + (titles.length ? "|#(?:" + titles.join("|") + ")" : "") + ")(?![\\p{L}\\p{N}_])", "giu");
 }
 const properName = (name) => [...people.keys(), "Owner"].find((n) => n.toLowerCase() === name.toLowerCase());
 
 function plain(text) {
-  if (!text.includes("@")) return [text];
+  if (!/[@#]/.test(text)) return [text];
   return text.split(mentionPattern()).map((part, i) => {
     if (i % 2 === 0) return part;
-    const name = properName(part);
+    if (part[0] === "#") return el("span", { className: "mention" }, part);
+    const name = properName(part.slice(1));
     return name === "Owner" ? el("span", { className: "mention" }, "@You") : token(name);
   });
 }
@@ -1634,7 +1636,8 @@ function typedMention() {
 function showChoices() {
   const typed = typedMention();
   const members = new Set(current()?.participants || []);
-  choices = !typed ? [] : [...people.values()]
+  const link = typed ? null : typedChat();
+  choices = link ? chats.filter((c) => c.id !== currentId && !c.archived && c.title.toLowerCase().includes(link.query)).map((c) => ({ chat: c })) : !typed ? [] : [...people.values()]
     .filter((p) => (members.has(p.name) || (!p.seat && !solo)) && p.name.toLowerCase().includes(typed.query))
     .sort((a, b) => members.has(b.name) - members.has(a.name) || b.name.toLowerCase().startsWith(typed.query) - a.name.toLowerCase().startsWith(typed.query));
   chosen = 0;
@@ -1642,10 +1645,18 @@ function showChoices() {
   $("text").setAttribute("aria-expanded", String(choices.length > 0));
   $("mentions").replaceChildren(...choices.map((p, i) => el("button", { type: "button", role: "option", id: "mention-" + i, tabIndex: -1,
     onpointerdown: (e) => e.preventDefault(), // keeps the caret in the box
-    onpointermove: () => choose(i), onclick: () => mention(p.name) },
-    avatar(p.name), el("span", { textContent: p.name }),
-    el("small", { textContent: currentId && !members.has(p.name) ? "Adds to this chat" : p.kind === "human" ? "Person" : areaOf(p.name) || labelOf(p.name) || (p.wakes ? "Wakes" : "No pings") }))));
+    onpointermove: () => choose(i), onclick: () => pick(p) },
+    ...(p.chat ? [el("span", { textContent: "#" + p.chat.title }), el("small", { textContent: outside(p.chat, members) })] : [avatar(p.name), el("span", { textContent: p.name }),
+    el("small", { textContent: currentId && !members.has(p.name) ? "Adds to this chat" : p.kind === "human" ? "Person" : areaOf(p.name) || labelOf(p.name) || (p.wakes ? "Wakes" : "No pings") })]))));
   choose(0);
+}
+
+const pick = (p) => (p.chat ? linkChat(p.chat.title) : mention(p.name));
+
+// Which agents here cannot read the other chat, so Owner knows before sending.
+function outside(chat, members) {
+  const out = [...members].filter((name) => people.get(name)?.kind === "agent" && !chat.participants.includes(name));
+  return out.length ? "Not in it: " + out.join(", ") : "Adds its context";
 }
 
 function choose(i) {
@@ -1654,6 +1665,23 @@ function choose(i) {
   if (!choices.length) return $("text").removeAttribute("aria-activedescendant");
   $("text").setAttribute("aria-activedescendant", "mention-" + i);
   $("mentions").children[i].scrollIntoView({ block: "nearest" });
+}
+
+// The # being typed, up to the caret. "# " starts a heading instead.
+function typedChat() {
+  const box = $("text");
+  if (box.selectionStart !== box.selectionEnd) return null;
+  const found = /(?:^|[\s(])#((?!\s)[^\n#]{0,60})$/u.exec(box.value.slice(0, box.selectionStart));
+  return found && { query: found[1].toLowerCase(), from: box.selectionStart - found[1].length - 1 };
+}
+
+// Puts the chat's title at the # being typed.
+function linkChat(title) {
+  const box = $("text");
+  box.setRangeText("#" + title + " ", typedChat()?.from ?? box.selectionStart, box.selectionEnd, "end");
+  box.focus();
+  resizeText();
+  showChoices();
 }
 
 // Puts the name at the @ being typed, or at the caret.
@@ -1677,7 +1705,7 @@ function pickWithKeys(e) {
   if ($("mentions").hidden || e.isComposing) return false;
   if (e.key === "ArrowDown") choose((chosen + 1) % choices.length);
   else if (e.key === "ArrowUp") choose((chosen + choices.length - 1) % choices.length);
-  else if (e.key === "Enter" || e.key === "Tab") mention(choices[chosen].name);
+  else if (e.key === "Enter" || e.key === "Tab") pick(choices[chosen]);
   else if (e.key === "Escape") $("mentions").hidden = true;
   else return false;
   e.preventDefault();
@@ -1745,7 +1773,7 @@ function resizeText(opts = {}) {
   mirror.style.height = h + "px";
   mirror.style.overflow = "hidden";
   if (opts.mirrorParts) mirror.replaceChildren(...opts.mirrorParts, "\n");
-  else mirror.replaceChildren(...t.value.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)), "\n");
+  else mirror.replaceChildren(...t.value.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: part }) : part)), "\n");
   if (opts.stickBottom || natural > maxH) {
     t.scrollTop = t.scrollHeight;
     mirror.scrollTop = t.scrollTop;
@@ -2325,9 +2353,9 @@ function resizeTextVoice(session, before, committed, interim, after) {
   const head = before + gapBefore + committed;
   const tail = gapAfter + after;
   const parts = [];
-  if (head) parts.push(...head.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)));
+  if (head) parts.push(...head.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: part }) : part)));
   if (interim) parts.push(el("span", { className: "voice-interim", textContent: interim }));
-  if (tail) parts.push(...tail.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: "@" + part }) : part)));
+  if (tail) parts.push(...tail.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: part }) : part)));
   resizeText({ mirrorParts: parts, stickBottom: true });
 }
 

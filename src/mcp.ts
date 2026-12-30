@@ -202,7 +202,7 @@ export function createServer(caller: Caller) {
     {
       annotations: { readOnlyHint: true },
       description:
-        "Read one chat, oldest first. In a new session leave out `after`: you get the fixed block (decisions, open tasks, conflicts, lessons), a summary of older messages, if there is one, and every later message in full. To see what a summary section covers, pass `after` just below its from_id. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly. Images and Markdown files follow the messages.",
+        "Read one chat, oldest first. In a new session leave out `after`: you get the fixed block (decisions, open tasks, conflicts, lessons), a summary of older messages, if there is one, and every later message in full. To see what a summary section covers, pass `after` just below its from_id. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly. `linked_chats` has the context of other chats Owner named with #. Images and Markdown files follow the messages.",
       inputSchema: readInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(readMessages(caller, chat_id, input), async ({ messages }) => [...(await showImages(caller, [{ id: chat_id, messages }])), ...(await showFiles(caller, [{ id: chat_id, messages }]))]),

@@ -4,7 +4,7 @@ import { type ApprovalAsk, CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type F
 import { type Compaction, type CompactDue, type compactInput, KEEP_FULL, type Summary, type summaryInput, type undoInput } from "./compact";
 import { TITLES_STEP, type Untitled, writeTitles } from "./titles";
 import { type Alike, ANSWERS, embed, type Fact, type factInput, FACTS_LISTED, type Fixed, inFixed, KNOWN, type listFactsInput, recall, type settleInput } from "./facts";
-import { mentioned } from "./mentions";
+import { linkedTitles, mentioned } from "./mentions";
 import { currentStep, type failInput, type finishInput, type leaderInput, lessonHow, lessonIn, type retryInput, type Task, type taskAction, type taskInput } from "./tasks";
 import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
 import { dropChatSession, readSession, sentNotes, sessionProblem, writeSession } from "./session";
@@ -680,11 +680,40 @@ export async function memoryFor(chatId: string, messages: Message[]): Promise<{ 
   };
 }
 
+const LINKED_MAX = 3;
+const LINKED_SECTIONS = 4;
+const LINKED_RECENT = 10;
+export type Linked = { id: string; title: string; how: string; decisions?: Fixed["decisions"]; summary?: { title: string; text: string }[]; recent: { id: number; sender: string; text: string }[] };
+
+/** The chats Owner names with # in these messages, newest first. An agent only gets the ones it is in, and nothing there is marked read. */
+async function linkedChats(caller: Caller, chatId: string, messages: Message[]): Promise<Linked[]> {
+  const said = messages.filter((m) => m.sender === OWNER && m.text.includes("#")).reverse();
+  if (!said.length) return [];
+  const others = (await directory().listChats(caller.name)).filter((c) => c.id !== chatId);
+  const titles = others.map((c) => c.title);
+  const named = new Set(said.flatMap((m) => linkedTitles(m.text, titles)));
+  const picked = [...named].flatMap((title) => others.filter((c) => c.title === title)).slice(0, LINKED_MAX);
+  return Promise.all(
+    picked.map(async ({ id, title }) => {
+      const chat = chatObject(id);
+      const [fixed, summary, brief]: [Fixed, Summary | null, { recent: Linked["recent"] }] = await Promise.all([chat.fixed([]), chat.summary(), chat.brief(LINKED_RECENT)]);
+      return {
+        id,
+        title,
+        how: "Owner named this chat with #. This is background from it, cut short: for the rest call read_messages with this id. Answer in the chat where Owner named it.",
+        ...(fixed.decisions && { decisions: fixed.decisions }),
+        ...(summary && { summary: summary.sections.slice(-LINKED_SECTIONS).map((s) => ({ title: s.title, text: s.text })) }),
+        recent: brief.recent.map(({ id, sender, text }) => ({ id, sender, text })),
+      };
+    }),
+  );
+}
+
 export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; areas?: Record<string, string>; files?: { id: number; name: string }[]; session?: Record<string, string>; old_notes?: string; leader?: string; tasks?: Task[]; read_first?: string; summary?: Omit<Summary, "after">; fixed?: Fixed; ledger?: Known; rules?: string } & Partial<Marks>> {
+): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; areas?: Record<string, string>; files?: { id: number; name: string }[]; session?: Record<string, string>; old_notes?: string; leader?: string; tasks?: Task[]; read_first?: string; summary?: Omit<Summary, "after">; fixed?: Fixed; ledger?: Known; linked_chats?: Linked[]; rules?: string } & Partial<Marks>> {
   const chat = await chatFor(caller, chatId);
   const guest = caller.seat?.role === "guest";
   const first = input.after === undefined && input.before === undefined;
@@ -704,10 +733,12 @@ export async function readMessages(
   }
   if (messages.length && input.before === undefined) await directory().read(caller.name, [{ id: chatId, last: last_id }]);
   const waiting = await waitingFor(caller, chatId);
+  const linked = caller.seat || input.before !== undefined ? [] : await linkedChats(caller, chatId, messages);
   return {
     ...(fixed && { fixed }),
     ...(start && { summary: { upto_id: start.upto_id, sections: start.sections } }),
     ...(ledger && { ledger }),
+    ...(linked.length && { linked_chats: linked }),
     messages: withImageUrls(chatId, messages),
     last_id,
     ...brief,

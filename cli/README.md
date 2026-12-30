@@ -59,6 +59,7 @@ Animations rest a few seconds after you stop typing or moving the mouse. `/motio
 | Ctrl+J, Option+Enter | New line. Shift+Enter too, if your terminal sends it |
 | Ctrl+S | Send, always |
 | @ | Name someone |
+| # | Name another chat, so the agents here that are also in it get its context |
 | / | Commands |
 | Tab in a list of commands | Write the command, to add to it. Enter runs it |
 | Ctrl+R | Dictate; again to stop |

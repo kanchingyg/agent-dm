@@ -1,7 +1,7 @@
 import { cut, fit, type Line, lineWidth, type Seg, width, wrap } from "./lines";
 import type { Theme } from "./theme";
 
-export type Rich = { theme: Theme; mode: "dark" | "light"; names?: string[]; colorOf?: (name: string) => string };
+export type Rich = { theme: Theme; mode: "dark" | "light"; names?: string[]; chats?: string[]; colorOf?: (name: string) => string };
 
 const TERMINAL = /^(bash|sh|shell|zsh|console|terminal)$/i;
 const INLINE = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|(https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}])/g;
@@ -35,16 +35,17 @@ export function math(tex: string): string {
 }
 
 /** The same rule as the server's: the longest name wins, and only a whole one. */
-export function mentionPattern(names: string[]): RegExp {
-  const all = [...names, "Owner"].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp(`(?<![\\p{L}\\p{N}_])@(${all.join("|")})(?![\\p{L}\\p{N}_])`, "giu");
+export function mentionPattern(names: string[], chats: string[] = []): RegExp {
+  const any = (all: string[]) => [...all].sort((a, b) => b.length - a.length).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return new RegExp(`(?<![\\p{L}\\p{N}_])(@(?:${any([...names, "Owner"])})${chats.length ? `|#(?:${any(chats)})` : ""})(?![\\p{L}\\p{N}_])`, "giu");
 }
 
 function named(text: string, rich: Rich, base: Partial<Seg>): Seg[] {
-  if (!text.includes("@")) return text ? [{ ...base, t: text }] : [];
-  return text.split(mentionPattern(rich.names ?? [])).flatMap((part, i): Seg[] => {
+  if (!/[@#]/.test(text)) return text ? [{ ...base, t: text }] : [];
+  return text.split(mentionPattern(rich.names ?? [], rich.chats)).flatMap((part, i): Seg[] => {
     if (i % 2 === 0) return part ? [{ ...base, t: part }] : [];
-    const name = [...(rich.names ?? []), "Owner"].find((n) => n.toLowerCase() === part.toLowerCase()) ?? part;
+    if (part.startsWith("#")) return [{ ...base, t: part, c: rich.theme.link, b: true }];
+    const name = [...(rich.names ?? []), "Owner"].find((n) => n.toLowerCase() === part.slice(1).toLowerCase()) ?? part.slice(1);
     return [{ ...base, t: name === "Owner" ? "@You" : `@${name}`, c: name === "Owner" ? rich.theme.link : (rich.colorOf?.(name) ?? rich.theme.link), b: true }];
   });
 }

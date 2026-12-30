@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Api, describe as say } from "../src/api";
 import { clean, cleanAll } from "../src/clean";
-import { edit, newLine, press, rowOf, rows, typedMention } from "../src/edit";
+import { edit, newLine, press, rowOf, rows, typedChat, typedMention } from "../src/edit";
 import { cut, fit, lineWidth, paintLine, plainText, width, wrap } from "../src/lines";
 import { markdown, math } from "../src/markdown";
 import { THEMES } from "../src/theme";
@@ -67,6 +67,10 @@ describe("text box", () => {
   test("the @ being typed", () => {
     expect(typedMention(edit("hi @Grok B"))).toEqual({ query: "grok b", from: 3 });
     expect(typedMention(edit("mail@x"))).toBeNull();
+  });
+  test("the # being typed names a chat, and a heading does not", () => {
+    expect(typedChat(edit("mirá #Ruta C"))).toEqual({ query: "ruta c", from: 5 });
+    expect(typedChat(edit("# Title"))).toBeNull();
   });
 });
 

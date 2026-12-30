@@ -1,5 +1,5 @@
 import { fit, letters, type Line, lineWidth, width } from "../lines";
-import { edit, typedMention } from "../edit";
+import { edit, typedChat, typedMention } from "../edit";
 import type { Model } from "../model";
 import type { Session } from "../session";
 import { snippet } from "../clean";
@@ -20,8 +20,17 @@ export function choicesFor(model: Model, session: Session): Choice[] {
   const slash = /^\/([\w-]*)$/.exec(session.box.text);
   if (slash) return commandsFor(session).filter((command: Command) => command.name.startsWith(slash[1]!.toLowerCase())).map((command) => ({ label: `/${command.name}`, note: command.about, run: () => runCommand(session, command, ""), complete: () => session.setBox(edit(`/${command.name} `)) }));
   const typed = typedMention(session.box);
-  if (!typed) return [];
   const members = new Set(session.chat?.participants ?? []);
+  const link = typed ? null : typedChat(session.box);
+  if (link) {
+    return model.chats.filter((chat) => chat.id !== session.chatId && !chat.archived && chat.title.toLowerCase().includes(link.query)).map((chat) => {
+      const out = [...members].filter((name) => model.people.get(name)?.kind === "agent" && !chat.participants.includes(name));
+      const { text, at } = session.box;
+      const word = `#${chat.title} `;
+      return { label: word.trimEnd(), note: out.length ? `Not in it: ${out.join(", ")}` : "Adds its context", run: () => session.setBox({ text: text.slice(0, link.from) + word + text.slice(at), at: link.from + word.length }) };
+    });
+  }
+  if (!typed) return [];
   return [...model.people.values()]
     .filter((person) => (members.has(person.name) || !person.seat) && person.name.toLowerCase().includes(typed.query))
     .sort((a, b) => Number(members.has(b.name)) - Number(members.has(a.name)) || Number(b.name.toLowerCase().startsWith(typed.query)) - Number(a.name.toLowerCase().startsWith(typed.query)))

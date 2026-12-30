@@ -113,3 +113,9 @@ export function typedMention({ text, at }: Edit): { query: string; from: number 
   const found = /(?:^|[\s(])@([^\n@]{0,40})$/u.exec(text.slice(0, at));
   return found && { query: found[1]!.toLowerCase(), from: at - found[1]!.length - 1 };
 }
+
+/** The # being typed, up to the caret. "# " starts a heading instead. */
+export function typedChat({ text, at }: Edit): { query: string; from: number } | null {
+  const found = /(?:^|[\s(])#((?!\s)[^\n#]{0,60})$/u.exec(text.slice(0, at));
+  return found && { query: found[1]!.toLowerCase(), from: at - found[1]!.length - 1 };
+}

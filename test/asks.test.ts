@@ -37,9 +37,10 @@ describe("mentions", () => {
   it("uses the same whole-name rule in the page", () => {
     const fn = appJs.match(/function mentionPattern\(\) \{[\s\S]*?\n\}/)?.[0];
     if (!fn) throw new Error("mentionPattern missing");
-    const pattern = new Function("people", `${fn}\nreturn mentionPattern();`)(new Map([["Duet", {}]])) as RegExp;
+    const pattern = new Function("people", "chats", `${fn}\nreturn mentionPattern();`)(new Map([["Duet", {}]]), [{ title: "Ruta (a)" }]) as RegExp;
     expect("ana@duet.com".match(pattern)).toBeNull();
-    expect([...("@Duet".matchAll(pattern))][0]?.[1]).toBe("Duet");
+    expect([...("@Duet".matchAll(pattern))][0]?.[1]).toBe("@Duet");
+    expect([..."see #ruta (a), ok".matchAll(pattern)][0]?.[1]).toBe("#ruta (a)");
     expect("a@Duet".match(pattern)).toBeNull();
   });
 });
