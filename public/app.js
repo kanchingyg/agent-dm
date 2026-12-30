@@ -1637,7 +1637,8 @@ function showChoices() {
   const typed = typedMention();
   const members = new Set(current()?.participants || []);
   const link = typed ? null : typedChat();
-  choices = link ? chats.filter((c) => c.id !== currentId && !c.archived && c.title.toLowerCase().includes(link.query)).map((c) => ({ chat: c })) : !typed ? [] : [...people.values()]
+  const slash = typedCommand();
+  choices = slash ? commandsNow().filter((c) => c.name.startsWith(slash.query)).map((c) => ({ command: c })) : link ? chats.filter((c) => c.id !== currentId && !c.archived && c.title.toLowerCase().includes(link.query)).map((c) => ({ chat: c })) : !typed ? [] : [...people.values()]
     .filter((p) => (members.has(p.name) || (!p.seat && !solo)) && p.name.toLowerCase().includes(typed.query))
     .sort((a, b) => members.has(b.name) - members.has(a.name) || b.name.toLowerCase().startsWith(typed.query) - a.name.toLowerCase().startsWith(typed.query));
   chosen = 0;
@@ -1646,12 +1647,53 @@ function showChoices() {
   $("mentions").replaceChildren(...choices.map((p, i) => el("button", { type: "button", role: "option", id: "mention-" + i, tabIndex: -1,
     onpointerdown: (e) => e.preventDefault(), // keeps the caret in the box
     onpointermove: () => choose(i), onclick: () => pick(p) },
-    ...(p.chat ? [el("span", { textContent: "#" + p.chat.title }), el("small", { textContent: outside(p.chat, members) })] : [avatar(p.name), el("span", { textContent: p.name }),
+    ...(p.command ? [el("span", { textContent: "/" + p.command.name }), el("small", { textContent: p.command.about })] : p.chat ? [el("span", { textContent: "#" + p.chat.title }), el("small", { textContent: outside(p.chat, members) })] : [avatar(p.name), el("span", { textContent: p.name }),
     el("small", { textContent: currentId && !members.has(p.name) ? "Adds to this chat" : p.kind === "human" ? "Person" : areaOf(p.name) || labelOf(p.name) || (p.wakes ? "Wakes" : "No pings") })]))));
   choose(0);
 }
 
-const pick = (p) => (p.chat ? linkChat(p.chat.title) : mention(p.name));
+const pick = (p) => (p.command ? runCommand(p.command) : p.chat ? linkChat(p.chat.title) : mention(p.name));
+
+// The names match the terminal app's commands.
+const COMMANDS = [
+  { name: "compact", about: "Summarise older messages", chat: true, run: async (c) => { await openMemory(c); $("reader-body").querySelector(".context-size form")?.scrollIntoView({ block: "center" }); } },
+  { name: "context", about: "What agents read, by size", chat: true, run: openMemory },
+  { name: "memory", about: "Summary, decisions and facts", chat: true, run: openMemory },
+  { name: "folder", about: "Shared files", chat: true, run: openFolder },
+  { name: "people", about: "People, areas and leader", chat: true, run: (c) => showPeople(c.id) },
+  { name: "brief", about: "Context agents read", chat: true, run: editContext },
+  { name: "transcript", about: "Read the whole chat", chat: true, run: openTranscript },
+  { name: "save", about: "Download as Markdown", chat: true, run: downloadChat },
+  { name: "rename", about: "Rename", chat: true, run: (c) => editTitle($("title"), c) },
+  { name: "pin", about: "Pin or unpin", chat: true, run: (c) => changeChats([c.id], { method: "PATCH", body: { pinned: !c.pinned } }) },
+  { name: "archive", about: "Archive or unarchive", chat: true, run: (c) => changeChats([c.id], { method: "PATCH", body: { archived: !c.archived } }) },
+  { name: "delete", about: "Delete for good", chat: true, run: (c) => deleteChats([c.id], '"' + c.title + '"') },
+  { name: "new", about: "Start a new chat", run: () => startNewChat() },
+  { name: "dictate", about: "Speak instead of typing", run: () => toggleRecording() },
+  { name: "participants", about: "All participants, keys and pings", run: () => showPeople(null) },
+  { name: "rules", about: "Agent rules and auto-approve", run: () => $("rules").click() },
+  { name: "theme", about: "Light or dark", run: () => $("theme").click() },
+];
+const commandsNow = () => COMMANDS.filter((c) => !c.chat || current());
+
+// The / being typed, up to the caret. A / inside a word, a date or a path is text.
+function typedCommand() {
+  const box = $("text");
+  if (box.selectionStart !== box.selectionEnd) return null;
+  const found = /(?:^|\s)\/([a-z-]*)$/i.exec(box.value.slice(0, box.selectionStart));
+  return found && { query: found[1].toLowerCase(), from: box.selectionStart - found[1].length - 1 };
+}
+
+// Takes the command out of the box, keeps the rest as a draft, and runs it.
+function runCommand(command) {
+  const box = $("text");
+  const typed = typedCommand();
+  if (typed) box.setRangeText("", typed.from, box.selectionEnd, "end");
+  resizeText();
+  showChoices();
+  keepDraft();
+  return command.run(current());
+}
 
 // Which agents here cannot read the other chat, so Owner knows before sending.
 function outside(chat, members) {
@@ -1782,6 +1824,11 @@ function resizeText(opts = {}) {
 
 async function send(event) {
   event.preventDefault();
+  const command = commandsNow().find((c) => "/" + c.name === $("text").value.trim().toLowerCase());
+  if (command) {
+    $("text").value = "";
+    return runCommand(command);
+  }
   abortVoiceSession(); // send while dictating: drop late recognition before clear
   let id = currentId;
   const fromHome = !id;
@@ -2213,14 +2260,28 @@ $("attach").addEventListener("click", () => {
     $("attach").setAttribute("aria-expanded", "false");
     return;
   }
+  const typing = document.activeElement === $("text");
   const box = $("attach").getBoundingClientRect();
   const pick = (id) => () => { closeCtx(); $("attach").setAttribute("aria-expanded", "false"); $(id).click(); };
   popup(box.left, box.top, [
     el("button", { type: "button", role: "menuitem", textContent: "Photos", onclick: pick("files") }),
     el("button", { type: "button", role: "menuitem", textContent: "Markdown files", onclick: pick("markdown") }),
   ]);
-  $("ctx").style.top = Math.max(8, box.top - $("ctx").offsetHeight) + "px";
+  placeAttach();
   $("attach").setAttribute("aria-expanded", "true");
+  if (typing) $("text").focus(); // the phone's keyboard stays open
+});
+function placeAttach() {
+  $("ctx").style.top = Math.max(8, $("attach").getBoundingClientRect().top - $("ctx").offsetHeight) + "px";
+}
+// The keyboard opening or closing moves the bar, and the menu goes with it.
+addEventListener("resize", () => { if ($("attach").getAttribute("aria-expanded") === "true") placeAttach(); });
+// Pressing the bar around the text writes in it, and the image button does not take the focus from it.
+document.querySelector("#composer .bar").addEventListener("mousedown", (e) => {
+  if (e.target.closest("#attach")) return e.preventDefault();
+  if (e.target.closest("button,input,textarea,#mentions")) return;
+  e.preventDefault();
+  $("text").focus();
 });
 $("files").addEventListener("change", () => { const picked = [...$("files").files]; $("files").value = ""; addShots(picked); });
 $("markdown").addEventListener("change", () => { const picked = [...$("markdown").files]; $("markdown").value = ""; addShots(picked); });
