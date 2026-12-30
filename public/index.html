@@ -88,9 +88,9 @@ header .ascii{display:none}
 #login .ascii{justify-self:center;margin:var(--s2) 0}
 #theme .sun,:root[data-theme="dark"] #theme .moon{display:none}
 :root[data-theme="dark"] #theme .sun{display:block}
-#search{position:absolute;inset:6px 0;width:100%;padding-right:44px;border-radius:var(--r-m);clip-path:inset(0 0 0 calc(100% - var(--h)) round var(--r-m));opacity:0;visibility:hidden;transition:clip-path var(--slow) var(--ease),opacity var(--fast),visibility 0s var(--slow)}
+#search{position:absolute;inset:6px 0;width:100%;padding-right:44px;border-radius:var(--r-m);transform:translateX(24px);opacity:0;visibility:hidden;transition:transform var(--slow) var(--ease),opacity var(--fast),visibility 0s var(--slow)}
 /* Visible at once when it opens, or the tap could not focus it and bring up the keyboard. */
-.finding #search{clip-path:inset(0 round var(--r-m));opacity:1;visibility:visible;transition:clip-path var(--slow) var(--ease),opacity var(--fast),visibility 0s}
+.finding #search{transform:none;opacity:1;visibility:visible;transition:transform var(--slow) var(--ease),opacity var(--fast),visibility 0s}
 #search::-webkit-search-cancel-button{display:none}
 #chats,#found{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:var(--s1);user-select:none;-webkit-user-select:none}
 #chats button,#found button,#log-list button,#share-list button{flex-direction:column;align-items:stretch;justify-content:center;gap:0;width:100%;height:auto;min-height:52px;padding:var(--s2) var(--s3);text-align:left;border-color:transparent;border-radius:var(--r-m);background:transparent}
@@ -107,12 +107,14 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .msg,.sending{position:relative;max-width:760px;margin:0 auto 40px;scroll-margin-top:calc(var(--head) + var(--s6));animation-timing-function:var(--spring)}
 .msg.found .body,.msg.found .shots img{outline:2px solid var(--focus);outline-offset:2px}
 .sending{padding-left:12%}
+/* Only what comes in while the chat is open moves; opening a chat does not. */
+.msg.arriving,.sending{animation:in var(--slow) var(--ease)}
+:root.lite .msg.arriving{animation:none}
 .sending .line-row .line{max-width:100%!important}
 .sending .body{opacity:.55}
 .day{max-width:760px;margin:0 auto var(--s6);text-align:center;color:var(--muted);font-size:var(--t-xs);font-weight:500}
 .swipe-icon{position:absolute;left:0;bottom:var(--s2);color:var(--muted);pointer-events:none}
 @keyframes in{from{opacity:0;transform:translateY(10px) scale(.99)}}
-@keyframes rise{from{transform:translateY(100%)}}
 @keyframes pop{from{opacity:0;transform:translateY(8px) scale(.96)}}
 .meta{display:flex;align-items:center;gap:var(--s2);margin-bottom:var(--s1);font-size:var(--t-xs);color:var(--muted)}
 .line-row{display:flex;align-items:flex-end;gap:6px;max-width:100%;min-width:0}
@@ -170,7 +172,9 @@ dialog[open]{opacity:1;transform:none}
 #dock>#status:not(:empty){width:fit-content;max-width:calc(100% - 2*var(--s4));margin-bottom:var(--s2);padding:var(--s2) var(--s4);border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);box-shadow:var(--shadow);animation:pop var(--slow) var(--ease)}
 /* Nothing to send yet: the button waits quietly. */
 .bar:has(#text:placeholder-shown):has(#shots[hidden]):has(#notes[hidden]) #send:not(:disabled){background:var(--hover);color:var(--muted);border-color:transparent;box-shadow:none}
-dialog::backdrop{background:rgb(10 14 24/.55);backdrop-filter:blur(3px)}
+dialog::backdrop{background:rgb(10 14 24/.55);backdrop-filter:blur(3px);opacity:0;transition:opacity var(--slow) var(--ease),overlay var(--slow) allow-discrete,display var(--slow) allow-discrete}
+dialog[open]::backdrop{opacity:1}
+@starting-style{dialog[open]::backdrop{opacity:0}}
 dialog form,dialog .stack{display:grid;gap:var(--s3)}
 .enter-pref{margin-top:var(--s2)}
 .part{margin-top:var(--s6);padding-top:var(--s4);border-top:1px solid var(--line)}
@@ -228,7 +232,9 @@ legend{font-size:var(--t-xs);text-transform:uppercase}
 .end{justify-content:flex-end}
 code{display:block;margin-top:var(--s1);max-height:96px;overflow-y:auto;padding:var(--s2) var(--s3);border-radius:var(--r-m);background:var(--bg);border:1px solid var(--line);font:var(--t-xs)/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 /* Liquid glass: blurred, lit from above, with a highlight that follows the pointer. */
-main{flex:1;min-width:0;display:flex;flex-direction:column;container-type:inline-size;position:relative;isolation:isolate;overflow:clip;--head:64px;--dock:120px}
+main{flex:1;min-width:0;display:flex;flex-direction:column;container-type:inline-size;position:relative;isolation:isolate;overflow:clip;--head:64px}
+/* Not inherited, so a taller message bar does not restyle the messages. */
+@property --dock{syntax:"<length>";inherits:false;initial-value:100px}
 main::before{content:"";position:absolute;inset:-25%;pointer-events:none;background:radial-gradient(34% 30% at 28% 26%,var(--aura1),transparent 70%),radial-gradient(30% 36% at 76% 70%,var(--aura2),transparent 70%)}
 header,.bar,dialog,#login form{background-color:color-mix(in srgb,var(--panel) 90%,transparent);background-image:radial-gradient(240px circle at var(--mx,50%) var(--my,-60%),var(--sheen),transparent 62%);-webkit-backdrop-filter:blur(20px) saturate(1.7);backdrop-filter:blur(20px) saturate(1.7);border:1px solid color-mix(in srgb,var(--fg) 11%,transparent);box-shadow:inset 0 1px 0 var(--shine),var(--shadow)}
 /* A flat bar from edge to edge, as tall as the row over the chat list, so both line up across panes. */
@@ -455,7 +461,12 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #selection{gap:var(--s1)}
 #selection button{height:var(--h-s);padding:0 var(--s2);font-size:var(--t-s)}
 #chats .group{padding:var(--s2) var(--s3);font-size:var(--t-xs);color:var(--muted);background:transparent;border:0;min-height:var(--h-s);height:var(--h-s);width:auto;flex-direction:row}
-#ctx{position:fixed;z-index:10;min-width:200px;display:grid;padding:6px;border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);box-shadow:var(--shadow);animation:pop var(--fast) var(--ease)}
+#ctx-shade{display:none}
+#ctx{position:fixed;z-index:10;min-width:200px;display:grid;padding:6px;border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);box-shadow:var(--shadow)}
+/* Menus leave the way they came. */
+#ctx,#type-size{transition:opacity var(--fast) var(--ease),transform var(--fast) var(--ease),display var(--fast) allow-discrete}
+:is(#ctx,#type-size)[hidden]{opacity:0;transform:translateY(6px) scale(.98);pointer-events:none}
+@starting-style{:is(#ctx,#type-size):not([hidden]){opacity:0;transform:translateY(6px) scale(.98)}}
 #ctx button{justify-content:flex-start;height:36px;padding:0 var(--s3);border:0;border-radius:var(--r-s);background:transparent}
 @media (hover:hover){#ctx button:hover{background:var(--hover)}}
 @media (pointer:coarse){#ctx:not(.emoji) button{height:48px}}
@@ -489,7 +500,7 @@ main.is-home :is(header,.bar,#login form){-webkit-backdrop-filter:none;backdrop-
 @media (pointer:coarse),(max-width:700px){
   header,.bar,dialog,#login form,main:not(.is-home) #veil{-webkit-backdrop-filter:none;backdrop-filter:none}
   header,.bar,dialog,#login form{background-color:var(--panel);background-image:none}
-  .msg{animation:none}
+  dialog::backdrop{backdrop-filter:none}
   .ask:is(.waiting,.read,.working) .avatar,.who.pinged .avatar{animation:none}
 }
 html.vv-lock{overflow:hidden}
@@ -523,9 +534,13 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   #chats button[data-chat]{padding-right:36px}
   /* The dots end where the row padding ends, like the title starts, and the tap area stays 44px. */
   #chats .more{right:0;width:44px;height:44px;padding-right:var(--s3);text-align:right}
-  /* A menu is a sheet too. Its shade is part of it, so a tap outside only closes it. */
-  #ctx.sheet{inset:auto 0 0!important;z-index:21;padding:var(--s6) var(--s2) max(var(--s3),env(safe-area-inset-bottom));border-width:1px 0 0;border-radius:var(--r-xl) var(--r-xl) 0 0;box-shadow:0 0 0 100vmax rgb(0 0 0/.45);animation:rise var(--slow) var(--ease)}
-  #ctx.sheet::after{content:"";position:absolute;left:0;right:0;bottom:100%;height:100vh}
+  /* A menu is a sheet too. A tap on its shade only closes it. */
+  #ctx.sheet{inset:auto 0 0!important;z-index:21;padding:var(--s6) var(--s2) max(var(--s3),env(safe-area-inset-bottom));border-width:1px 0 0;border-radius:var(--r-xl) var(--r-xl) 0 0;box-shadow:none;transition-duration:var(--slow)}
+  #ctx.sheet[hidden]{opacity:1;transform:translateY(100%)}
+  @starting-style{#ctx.sheet:not([hidden]){opacity:1;transform:translateY(100%)}}
+  /* Its own layer, so it fades in place while the sheet slides. */
+  #ctx-shade{display:block;position:fixed;inset:0;z-index:20;background:rgb(0 0 0/.45);opacity:0;pointer-events:none;transition:opacity var(--slow) var(--ease)}
+  #ctx.sheet:not([hidden])+#ctx-shade{opacity:1;pointer-events:auto}
   #ctx.sheet button{height:48px;border-radius:var(--r-m);font-size:var(--msg-size)}
   dialog:not(#viewer,#markup,#key-dialog)::before,#ctx.sheet::before{content:"";position:absolute;z-index:1;top:8px;left:calc(50% - 18px);width:36px;height:4px;border-radius:var(--r-full);background:color-mix(in srgb,var(--fg) 24%,transparent)}
   /* Dialogs rise from the bottom, under the thumb. */
@@ -541,7 +556,6 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   .brand{gap:0}
   #members{gap:2px}
   #text,#mirror,input,select{font-size:16px}
-  main{--dock:84px}
   /* Bubbles use the whole width: longer lines are easier to read than a narrow column. */
   .line,.msg:not(.mine) .line-row{margin-left:0;max-width:100%}
   .mine .line,.mine .line-row .line{max-width:min(88%,100%)}
@@ -802,6 +816,7 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 <div id="toast" role="status" hidden></div>
 <div id="drop" hidden>Drop to open side by side</div>
 <div id="ctx" role="menu" hidden></div>
+<div id="ctx-shade" aria-hidden="true"></div>
 
 <dialog id="people-dialog" aria-labelledby="people-h">
   <div class="row people-top"><h2 id="people-h" class="grow">Participants</h2><button type="button" class="icon" data-close aria-label="Close" title="Close">&#10005;</button></div>

@@ -24,6 +24,7 @@ let chats = [];
 let currentId = null;
 let lastId = 0;          // poll cursor: advanced only by reads, never by our own sends
 const PAGE = 100;        // newest messages on open; older ones load on scroll up
+const FIRST = 30;        // of them, drawn at once on a phone; the others wait for the scroll
 let history = false;     // newest page is in, so the poll asks only for what follows
 let noOlder = false;
 let olderJob = null;
@@ -121,6 +122,18 @@ function rememberPlace() {
   if (!solo && currentId) localStorage.setItem(PLACE, currentId);
 }
 
+// The people, chats and messages kept on the phone are shown at once; the first refresh then checks the key and brings what is new.
+async function resume(key) {
+  const kept = await readKept("").catch(() => null);
+  if (adminKey) return;
+  if (!kept?.people?.length) return login(key, false);
+  adminKey = key;
+  chats = kept.chats;
+  const before = solo || localStorage.getItem(PLACE);
+  if (before) await recall(before);
+  if (adminKey === key) enter(kept.people);
+}
+
 async function login(key, remember) {
   clearTimeout(loginTimer);
   let directory;
@@ -146,11 +159,16 @@ async function login(key, remember) {
   adminKey = key;
   if (remember) localStorage.setItem(STORE, key);
   $("admin-key").value = "";
+  enter(directory.participants);
+}
+
+function enter(list) {
   $("login").hidden = true;
   $("app").hidden = false;
   syncVisualViewport();
   $("status").textContent = "";
-  setPeople(directory.participants);
+  setPeople(list);
+  renderChats();
   startRefresh();
   const before = solo || localStorage.getItem(PLACE);
   if (arrival) goTo(arrival.chat, arrival.message);
@@ -182,6 +200,10 @@ function logout(message = "") {
   $("log-list").replaceChildren();
   closeChat();
   chats = [];
+  forgetKept();
+  for (const url of pictures.values()) URL.revokeObjectURL(url);
+  pictures.clear();
+  for (const name of iconBlobs.keys()) dropIconBlob(name);
   shotDrafts.clear();
   noteDrafts.clear();
   clearShotStore();
@@ -189,6 +211,58 @@ function logout(message = "") {
   clearSearch();
   renderChats();
   showLogin(message);
+}
+
+/* ---------- chats kept on the phone ---------- */
+
+// Each chat's newest page, so it opens without the network. "" holds the people and the list of chats. Logging out clears it.
+const kept = new Map(); // chat id -> { messages, last_id, noOlder, marks }
+let keptDb = null;
+
+function keptStore(mode, run) {
+  keptDb ||= new Promise((resolve, reject) => {
+    const open = indexedDB.open("agentdm.chats", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("chats");
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  return keptDb.then((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction("chats", mode);
+    const request = run(tx.objectStore("chats"));
+    tx.oncomplete = () => resolve(request?.result);
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  }));
+}
+const readKept = (id) => keptStore("readonly", (store) => store.get(id));
+// Nothing is written after a logout. A private window can refuse IndexedDB: the copy in memory still works.
+const writeKept = (id, value) => keptStore("readwrite", (store) => (adminKey ? store.put(value, id) : null)).catch(() => {});
+
+async function recall(id) {
+  if (kept.has(id)) return;
+  const saved = await readKept(id).catch(() => null);
+  if (saved && adminKey && !kept.has(id)) kept.set(id, saved);
+}
+
+const newestPage = (chat) => (chat.messages.length <= PAGE ? chat : { ...chat, messages: chat.messages.slice(-PAGE), noOlder: false });
+
+function forgetChat(id) {
+  kept.delete(id);
+  keptStore("readwrite", (store) => store.delete(id)).catch(() => {});
+}
+
+function forgetKept() {
+  kept.clear();
+  keptStore("readwrite", (store) => store.clear()).catch(() => {});
+}
+
+// Chats deleted elsewhere leave the phone too.
+function keepList(list) {
+  writeKept("", { people: list, chats });
+  const ids = new Set(["", ...chats.map((c) => c.id)]);
+  for (const id of kept.keys()) if (!ids.has(id)) kept.delete(id);
+  keptStore("readwrite", (store) => {
+    store.getAllKeys().onsuccess = (e) => { for (const id of e.target.result) if (!ids.has(id)) store.delete(id); };
+  }).catch(() => {});
 }
 
 /* ---------- chat list ---------- */
@@ -213,6 +287,7 @@ async function refreshChats() {
     chats = data.chats;
     renderChats();
     renderHeader();
+    keepList(directory.participants);
   } catch (err) {
     if (adminKey) $("side-error").textContent = describe(err);
   }
@@ -751,11 +826,14 @@ $("thread").addEventListener("scroll", () => {
   else if (scrollTop < lastTop && byHand()) pinned = false;
   else if (pinned) setTimeout(() => { if (byHand()) pinned = false; else stick(); }, 80); // Safari can report the wheel after the scroll
   lastTop = scrollTop;
-  if (scrollTop < 240) loadOlder();
+  if (scrollTop < (olderHere() ? clientHeight : 240)) loadOlder();
   // Scrolled further, the footer would show through under the message bar.
   $("thread").classList.toggle("at-end", scrollHeight - scrollTop - clientHeight < 40);
   paintJump();
 }, { passive: true });
+
+// Drawing what the phone already has starts a screen early, so the scroll never meets an end.
+const olderHere = () => kept.get(currentId)?.messages[0]?.id < Number($("thread").querySelector(".msg")?.dataset.id);
 
 function paintJump() {
   const thread = $("thread");
@@ -892,6 +970,7 @@ function setSending(sending) {
 }
 
 function closeChat() {
+  if (kept.has(currentId)) kept.set(currentId, newestPage(kept.get(currentId)));
   poll?.abort();
   poll = null;
   currentId = null;
@@ -910,9 +989,8 @@ function closeChat() {
   marks = marksOf({});
   setShots([]);
   setNotes([]);
-  for (const url of pictures.values()) URL.revokeObjectURL(url);
-  pictures.clear();
-  for (const name of iconBlobs.keys()) dropIconBlob(name);
+  // The pictures seen last stay in memory, for coming back to a chat.
+  for (const [key, url] of [...pictures].slice(0, -PICTURES_KEPT)) { URL.revokeObjectURL(url); pictures.delete(key); }
   setSending(false);
   $("status").textContent = "";
   $("paused").hidden = true;
@@ -937,7 +1015,30 @@ function openChat(id) {
   setReply(null);
   restoreDraft();
   if (flying.has(id)) { setSending(true); $("text").readOnly = false; }
-  startPoll();
+  if (drawKept(id)) return void startPoll();
+  recall(id).then(() => {
+    if (currentId !== id || history) return;
+    drawKept(id);
+    startPoll();
+  });
+}
+
+const pageHere = () => (noTurns() ? FIRST : PAGE); // the list of your messages needs them all
+
+// Draws the end of the copy on the phone. The rest of it is drawn when scrolling up, without asking the server.
+function drawKept(id) {
+  const chat = kept.get(id);
+  if (!chat) return false;
+  history = true;
+  lastId = chat.last_id;
+  noOlder = chat.noOlder && chat.messages.length <= pageHere();
+  marks = marksOf(chat.marks);
+  addMessages(chat.messages.slice(-pageHere()));
+  renderMarks();
+  if (!chat.messages.length) $("thread").querySelector(".empty")?.replaceWith(placeholder("No messages yet. Write the first one."));
+  $("thread").animate({ opacity: [0, 1] }, { duration: still.matches ? 0 : 160, easing: "ease-out" });
+  showAwaited();
+  return true;
 }
 
 // The app an agent runs in, from what it said it is or what it was named.
@@ -960,7 +1061,7 @@ async function iconSrc(name) {
   const cached = iconBlobs.get(name);
   if (cached?.at === at) return cached.url;
   dropIconBlob(name);
-  const res = await fetch("/api/icons/" + encodeURIComponent(name), { headers: { Authorization: "Bearer " + adminKey } });
+  const res = await fetch("/api/icons/" + encodeURIComponent(name) + "?v=" + encodeURIComponent(at), { headers: { Authorization: "Bearer " + adminKey } });
   if (!res.ok) return null;
   const url = URL.createObjectURL(await res.blob());
   iconBlobs.set(name, { at, url });
@@ -1200,7 +1301,7 @@ function codeBlock(lang, code) {
     el("pre", {}, ...lines));
 }
 
-function addMessages(messages) {
+function addMessages(messages, arriving = false) {
   const thread = $("thread");
   if (messages.length) thread.querySelector(".empty")?.remove();
   const top = thread.scrollTop;
@@ -1225,7 +1326,10 @@ function addMessages(messages) {
     node.dataset.id = m.id;
     node.dataset.kind = m.sender_kind;
     node.dataset.sender = m.sender;
-    if (m.sender !== "Owner") node.dataset.brand = brandOf(m.sender);
+    if (m.sender !== "Owner") {
+      node.dataset.brand = brandOf(m.sender);
+      if (arriving) node.classList.add("arriving");
+    }
     // Our own send can arrive before an earlier message from someone else: keep id order.
     if (m.sender === "Owner" && m.text?.trim() === flying.get(currentId)?.trim()) thread.querySelector(".sending")?.remove();
     let before = thread.querySelector(".sending");
@@ -1290,6 +1394,7 @@ const titleTried = new Set(); // asked once, so a failing model is not asked in 
 
 function askTitles() {
   clearTimeout(titleTimer);
+  if (noTurns()) return;
   titleTimer = setTimeout(async () => {
     const id = currentId;
     const missing = [...$("thread").querySelectorAll(".msg.mine")].map((node) => node.dataset.id).filter((key) => !(key in titles) && !titleTried.has(id + key));
@@ -1308,7 +1413,11 @@ function askTitles() {
 }
 
 // Consecutive messages of yours with no reply between them share one tick, and so do turns about one subject.
+const turnsOff = matchMedia("(hover:none), (max-width:700px)"); // where index.html never shows the list
+const noTurns = () => turnsOff.matches && !(solo && matchMedia("(hover:hover)").matches);
+turnsOff.addEventListener("change", () => { drawTurns(); askTitles(); });
 function drawTurns() {
+  if (noTurns()) return;
   if (titlesFor !== currentId) { titles = {}; titlesFor = currentId; }
   const nodes = [...$("thread").querySelectorAll(".msg")];
   let steps = [];
@@ -1341,6 +1450,7 @@ function drawTurns() {
 
 // The step being read: your last message above the upper third, or the newest one at the bottom.
 function markTurn() {
+  if (noTurns()) return;
   const thread = $("thread");
   const steps = [...$("turns").children];
   const line = thread.getBoundingClientRect().top + thread.clientHeight / 3;
@@ -1697,10 +1807,12 @@ function setReply(m) {
 $("reply-cancel").addEventListener("click", () => { setReply(null); keepDraft(); $("text").focus(); });
 
 function quote(id) {
+  // Drawn, or on the phone and still above what is drawn.
   const node = $("thread").querySelector('[data-id="' + Number(id) + '"]');
-  const who = node?.dataset.sender;
+  const saved = node ? null : kept.get(currentId)?.messages.find((m) => m.id === Number(id));
+  const who = node?.dataset.sender || saved?.sender;
   const button = el("button", { type: "button", className: "quote", onclick: () => reveal(id),
-    textContent: node ? (who === "Owner" ? "You" : who) + ": " + snippet(node.querySelector(".body")?.textContent || "") : "An earlier message" });
+    textContent: who ? (who === "Owner" ? "You" : who) + ": " + snippet(node ? node.querySelector(".body")?.textContent || "" : saved.text || "") : "An earlier message" });
   button.dataset.quote = id;
   return button;
 }
@@ -1721,20 +1833,25 @@ async function loadOlder() {
   if (!oldest) return;
   const id = currentId;
   const thread = $("thread");
+  const chat = kept.get(id);
+  const here = (chat?.messages || []).filter((m) => m.id < oldest);
   const job = (async () => {
     try {
-      const data = await api(chatUrl(id, "/messages?before=" + oldest + "&limit=" + PAGE));
+      const data = here.length ? { messages: here.slice(-pageHere()) } : await api(chatUrl(id, "/messages?before=" + oldest + "&limit=" + PAGE));
       if (currentId !== id) return;
-      if (data.messages.length < PAGE) noOlder = true;
+      if (here.length) noOlder = chat.noOlder && here.length <= pageHere();
+      else {
+        noOlder = data.messages.length < PAGE;
+        const now = kept.get(id);
+        if (now) kept.set(id, { ...now, noOlder, messages: [...data.messages, ...now.messages] });
+      }
       const height = thread.scrollHeight;
       const top = thread.scrollTop;
       addMessages(data.messages);
       paintQuotes();
       thread.scrollTop = top + thread.scrollHeight - height;
-      if (data.seen) {
-        marks = marksOf(data);
-        renderMarks();
-      }
+      if (data.seen) marks = marksOf(data);
+      renderMarks();
     } catch (err) {
       if (currentId === id) $("status").textContent = describe(err);
     }
@@ -1922,16 +2039,19 @@ async function startPoll() {
       const live = history;
       const data = await api(chatUrl(id, history ? "/messages?after=" + lastId + "&limit=" + PAGE + "&wait=" + wait : "/messages?limit=" + PAGE), { signal: ac.signal });
       if (ac.signal.aborted) return;
-      if (!history) {
-        history = true;
-        noOlder = data.messages.length < PAGE;
-      }
       if (data.last_id) lastId = data.last_id;
+      const before = live ? kept.get(id) : { messages: [], noOlder: data.messages.length < PAGE };
+      if (before) {
+        kept.set(id, { ...before, messages: [...before.messages, ...data.messages], last_id: lastId, marks: marksOf(data) });
+        writeKept(id, newestPage(kept.get(id)));
+      }
       applyIcons(data.icons);
-      addMessages(data.messages);
-      if (live && data.messages.length && !pinned) $("jump").classList.add("new");
       marks = marksOf(data);
-      renderMarks();
+      if (live) {
+        addMessages(data.messages, wait > 0);
+        renderMarks();
+      } else drawKept(id);
+      if (live && data.messages.length && !pinned) $("jump").classList.add("new");
       showAwaited();
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
       const empty = $("thread").querySelector(".empty");
@@ -1943,6 +2063,7 @@ async function startPoll() {
       if (ac.signal.aborted) return;
       $("status").textContent = describe(err);
       if (err.status === 404) {
+        forgetChat(id);
         closeChat();
         if (!solo) localStorage.removeItem(PLACE);
         renderHeader();
@@ -2047,7 +2168,7 @@ async function send(event) {
     persistShots(id, shotDrafts.get(id));
     noteDrafts.set(id, []);
     if (currentId === id) {
-      message.images?.forEach((image, i) => { const id = image.id ?? image; if (!pictures.has(id)) pictures.set(id, sending[i].url); }); // shown without downloading
+      message.images?.forEach((image, i) => { const key = id + "/" + (image.id ?? image); if (!pictures.has(key)) pictures.set(key, sending[i].url); }); // shown without downloading
       setShots(unsent(shots));
       setNotes([]);
       if (replyTo?.id === answering?.id) setReply(null);
@@ -2080,7 +2201,8 @@ const SHOTS_MAX = 3;
 let shots = [];                // waiting to be sent: { ready: Promise<Blob>, url }
 const shotDrafts = new Map();
 const noteDrafts = new Map();
-const pictures = new Map();    // image id in the open chat -> object URL
+const pictures = new Map();    // chat id/image id -> object URL
+const PICTURES_KEPT = 40;
 
 function shotDb() {
   return new Promise((resolve, reject) => {
@@ -2452,7 +2574,7 @@ function picture(image, folderOf = null) {
   node.dataset.chat = folderOf?.id ?? currentId;
   node.dataset.image = id;
   if (folderOf) nearbyInFolder.observe(node);
-  else if (pictures.has(id)) loadPicture(node);
+  else if (pictures.has(currentId + "/" + id)) loadPicture(node);
   else nearby.observe(node);
   return node;
 }
@@ -2462,15 +2584,16 @@ async function loadPicture(node) {
   const id = node.dataset.chat;
   const image = Number(node.dataset.image);
   try {
-    let src = id === currentId ? pictures.get(image) : ""; // ids repeat across chats, and only the open one is kept
+    const key = id + "/" + image; // ids repeat across chats
+    let src = pictures.get(key);
     if (!src) {
       node.textContent = "Loading…";
       const res = await fetch(chatUrl(id, "/images/" + image), { headers: { Authorization: "Bearer " + adminKey } });
       if (!res.ok) throw new Error();
       const blob = await res.blob();
       if (!node.isConnected) return;
-      src = (id === currentId && pictures.get(image)) || URL.createObjectURL(blob);
-      if (id === currentId) pictures.set(image, src);
+      src = pictures.get(key) || URL.createObjectURL(blob);
+      pictures.set(key, src);
     }
     node.replaceChildren(el("img", { src, alt: "" }));
   } catch {
@@ -3287,7 +3410,8 @@ const sizes = new ResizeObserver(() => {
     headH = nextHead;
     dockH = nextDock;
     main.style.setProperty("--head", nextHead + "px");
-    main.style.setProperty("--dock", nextDock + "px");
+    // Not on main: that restyled every message each time the message bar grew a line.
+    for (const id of ["thread", "jump", "veil", "turns", "home"]) $(id).style.setProperty("--dock", nextDock + "px");
     stick();
     fadeTurns();
   });
@@ -3384,7 +3508,7 @@ document.querySelector("main").addEventListener("click", (e) => { if (!e.target.
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSide(false); });
 $("new-chat").addEventListener("click", startNewChat);
 $("jump").addEventListener("click", jumpToLatest);
-$("ctx").addEventListener("click", (e) => { if (e.target === $("ctx")) closeCtx(); });
+$("ctx-shade").addEventListener("click", closeCtx);
 $("chat-more").addEventListener("click", () => {
   if (headOpen()) return closeHeadMenu();
   showMenu(current(), 0, 0, true);
@@ -3396,7 +3520,7 @@ setCollapsed(localStorage.getItem("agent-dm-collapsed") === "1");
 $("picked-cancel").addEventListener("click", () => { picked.clear(); renderChats(); });
 $("picked-archive").addEventListener("click", () => archive([...picked], true));
 $("picked-delete").addEventListener("click", () => deleteChats([...picked], picked.size + " chats"));
-addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && !$("head-menu").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target) && !$("attach").contains(e.target)) { closeCtx(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); } });
+addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && e.target !== $("ctx-shade") && !$("head-menu").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target) && !$("attach").contains(e.target)) { closeCtx(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); } });
 addEventListener("keydown", (e) => { if (e.key === "Escape") { closeCtx(); hideDrop(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
 
 // Drag a chat from the list onto the conversation to open it beside it.
@@ -3973,6 +4097,7 @@ if ("serviceWorker" in navigator) {
 }
 navigator.serviceWorker?.addEventListener("message", ({ data }) => {
   if (data?.refresh) return void refreshChats();
+  if (data?.version) return void compareVersion(data.version);
   if (!data?.chat || solo) return;
   if (adminKey) goTo(data.chat, data.message);
   else arrival = data;
@@ -4017,20 +4142,24 @@ showNotifyState();
 
 /* ---------- self-refresh ---------- */
 
-// An installed app can stay open for days. When a deploy changes the page, reload once nothing would be lost.
-const version = async () =>
-  (await Promise.all(["/", "/app.js"].map((path) => fetch(path, { method: "HEAD", cache: "no-store" }).then((r) => r.headers.get("etag"))))).join();
-let loaded = null;
+// An installed app opens from its saved copy, and sw.js brings the new one behind it. The page takes it on once it is out of sight.
+const SHELL = ["/", "/app.js", "/theme.js"];
+const tags = (responses) => responses.map((r) => r?.headers.get("etag")?.replace(/^W\//, "")).join();
+const served = () => Promise.all(SHELL.map((path) => fetch(path, { method: "HEAD", cache: "no-store" }))).then(tags);
+let loaded = navigator.serviceWorker?.controller ? Promise.all(SHELL.map((path) => caches.match(path))).then(tags).catch(() => null) : null;
+async function compareVersion(now) {
+  loaded = (await loaded) || now;
+  if (now !== loaded) $("update").hidden = false;
+}
 async function refreshIfStale() {
   if (document.hidden || solo) return;
-  const now = await version().catch(() => null);
-  if (!now) return;
-  loaded ??= now;
-  if (now !== loaded) {
-    $("update").hidden = false;
-    if (!$("text").value && !$("chat-title").value && !document.querySelector("dialog[open]")) location.reload();
-  }
+  const worker = navigator.serviceWorker?.controller;
+  if (worker) worker.postMessage({ check: true }); // it answers with the version it now has saved
+  else served().then(compareVersion, () => {});
 }
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && !$("update").hidden && !$("text").value && !$("chat-title").value && !flying.size && !document.querySelector("dialog[open]")) location.reload();
+});
 $("update").addEventListener("click", () => { rememberPlace(); location.reload(); });
 refreshIfStale();
 setInterval(refreshIfStale, 60000);
@@ -4043,5 +4172,5 @@ const link = new URLSearchParams(location.search);
 if (!solo && link.has("chat")) arrival = { chat: link.get("chat"), message: Number(link.get("m")) || 0 };
 if (!solo && location.search) window.history.replaceState(null, "", "/"); // a reload should not jump again
 const saved = localStorage.getItem(STORE);
-if (saved) login(saved, false);
+if (saved) resume(saved);
 else showLogin();

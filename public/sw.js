@@ -1,11 +1,12 @@
-// Cache the shell and logos so an installed phone picks up a deploy, then always revalidate.
-const CACHE = "agent-dm-avatars-9";
-const SHELL = ["/", "/app.js", "/theme.js", "/logos/grok.svg", "/logos/engineer.png", "/logos/duet.svg", "/logos/duet-line.svg", "/logos/claude.svg", "/logos/cursor.svg", "/icon-192.png"];
+// The app opens from its saved copy, without waiting for the network. A newer one is fetched behind it and used the next time.
+const CACHE = "agent-dm-shell-10";
+const PAGE = ["/", "/app.js", "/theme.js"]; // one version of the app: always replaced together
+const SHELL = [...PAGE, "/fonts/geist.woff2", "/logos/grok.svg", "/logos/engineer.png", "/logos/duet.svg", "/logos/duet-line.svg", "/logos/claude.svg", "/logos/cursor.svg", "/icon-192.png"];
 // Who wrote, as a picture. Notifications take no SVG, and an agent without one here gets none.
 const face = (sender = "") => ["engineer", "cursor", "grok", "duet"].find((name) => sender.toLowerCase().includes(name));
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL.map((path) => new Request(path, { cache: "no-cache" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (event) => {
   event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
@@ -35,18 +36,50 @@ async function keepShared(request) {
   } catch { /* the app still opens */ }
   return Response.redirect("/", 303);
 }
+const tags = (responses) => responses.map((r) => r?.headers.get("etag")?.replace(/^W\//, "")).join();
+let updating = null;
+/** Saves the server's version of the app if it changed, and tells the open pages which one is saved. */
+const update = () => (updating ||= (async () => {
+  try {
+    const cache = await caches.open(CACHE);
+    const [fresh, saved] = await Promise.all([
+      Promise.all(PAGE.map((path) => fetch(path, { cache: "no-cache" }))),
+      Promise.all(PAGE.map((path) => cache.match(path))),
+    ]);
+    if (!fresh.every((response) => response.ok)) return;
+    const version = tags(fresh);
+    if (version !== tags(saved)) {
+      // Read whole first, so a dropped connection cannot leave half of each version.
+      const bodies = await Promise.all(fresh.map((response) => response.blob()));
+      await Promise.all(PAGE.map((path, i) => cache.put(path, new Response(bodies[i], { headers: fresh[i].headers }))));
+    }
+    for (const client of await clients.matchAll({ type: "window" })) client.postMessage({ version });
+  } catch { /* offline: the saved copy stays */ }
+})().finally(() => { updating = null; }));
+
+self.addEventListener("message", (event) => { if (event.data?.check) event.waitUntil(update()); });
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method === "POST" && url.origin === location.origin && url.pathname === "/share") return event.respondWith(keepShared(event.request));
-  if (event.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/") || url.pathname === "/mcp") return;
-  event.respondWith(fetch(event.request).then((response) => {
-    // A link to one message is the same page as "/", which is kept already.
-    if (!url.search) {
-      const copy = response.clone();
-      caches.open(CACHE).then((cache) => cache.put(event.request, copy));
-    }
-    return response;
-  }).catch(() => caches.match(event.request, { ignoreSearch: true })));
+  if (event.request.method !== "GET" || url.origin !== location.origin) return;
+  // A link to one message is the same page as "/".
+  if (PAGE.includes(url.pathname)) {
+    event.respondWith(caches.open(CACHE).then((cache) => cache.match(url.pathname)).then((saved) => saved || fetch(event.request)));
+    // Later, so this page does not get its own /app.js from the next version. It runs here too, so a broken page can still be replaced.
+    if (url.pathname === "/") event.waitUntil(new Promise((done) => setTimeout(done, 3000)).then(update));
+    return;
+  }
+  if (!/^\/(logos|fonts|vendor)\/|^\/(icon|badge|manifest)[^/]*$/.test(url.pathname)) return;
+  event.respondWith(caches.open(CACHE).then(async (cache) => {
+    const saved = await cache.match(event.request);
+    const fresh = fetch(event.request).then(async (response) => {
+      if (response.ok) await cache.put(event.request, response.clone());
+      return response;
+    });
+    if (!saved) return fresh;
+    event.waitUntil(fresh.catch(() => {}));
+    return saved;
+  }));
 });
 
 self.addEventListener("push", (event) => {
