@@ -15,6 +15,8 @@ const svg = (d) => {
   node.append(path);
   return node;
 };
+const skeleton = () => el("div", { className: "skeleton", role: "status", ariaLabel: "Loading" }, el("i"), el("i"), el("i"));
+const buzz = () => navigator.vibrate?.(8);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let adminKey = "";
@@ -49,9 +51,11 @@ function draftKey(id = currentId) {
   return id || "";
 }
 
+let inFlight = null; // { id, text } sent and not confirmed: a draft until then
+
 function keepDraft() {
   const key = draftKey();
-  const text = $("text").value;
+  const text = $("text").value || (inFlight?.id === currentId ? inFlight.text : "");
   const title = currentId ? "" : $("chat-title").value;
   const all = draftStore();
   const savedNotes = notes.map(({ name, text }) => ({ name, text }));
@@ -210,10 +214,11 @@ async function refreshChats() {
   }
 }
 
+const timeOf = (d) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const when = (iso) => {
   const d = new Date(iso);
   return d.toDateString() === new Date().toDateString()
-    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    ? timeOf(d)
     : d.toLocaleDateString([], { month: "short", day: "numeric" });
 };
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -248,11 +253,15 @@ function chatItem(c) {
     hold = setTimeout(() => {
       if (button.dataset.held) return;
       button.dataset.held = "1";
+      buzz();
       const box = button.getBoundingClientRect();
       showMenu(c, box.left, box.bottom);
     }, 450);
   });
   const clearHold = () => { clearTimeout(hold); hold = 0; };
+  let from = null;
+  button.addEventListener("pointerdown", (e) => { from = e; });
+  button.addEventListener("pointermove", (e) => { if (hold && Math.hypot(e.clientX - from.clientX, e.clientY - from.clientY) > 10) clearHold(); });
   button.addEventListener("pointerup", clearHold);
   button.addEventListener("pointercancel", clearHold);
   button.addEventListener("pointerleave", clearHold);
@@ -266,6 +275,7 @@ function chatItem(c) {
 function waitingCard(c) {
   const { message_id, action } = c.waiting;
   const reply = (label, yes) => el("button", { type: "button", className: yes ? "primary" : "", textContent: label, ariaLabel: label + ": " + action, onclick: async () => {
+    buzz();
     for (const b of row.querySelectorAll("button")) b.disabled = true;
     let failed = "";
     $("side-error").textContent = "";
@@ -326,9 +336,26 @@ async function changeChats(ids, change) {
     }
     picked.clear();
     await refreshChats();
+    return true;
   } catch (err) {
     $("side-error").textContent = describe(err);
+    return false;
   }
+}
+
+async function archive(ids, archived) {
+  const set = (archived) => changeChats(ids, { method: "PATCH", body: { archived } });
+  if (await set(archived)) toast(archived ? "Archived" : "Back in the list", () => set(!archived));
+}
+
+let toastTimer = 0;
+function toast(text, undo) {
+  clearTimeout(toastTimer);
+  const node = $("toast");
+  const hide = () => { node.hidden = true; };
+  node.replaceChildren(text, ...(undo ? [el("button", { type: "button", textContent: "Undo", onclick: () => { hide(); undo(); } })] : []));
+  node.hidden = false;
+  toastTimer = setTimeout(hide, undo ? 6000 : 2200);
 }
 
 // Asks in the app's own sheet. Resolves to true, or to the text when there is a box; to null when closed.
@@ -353,6 +380,7 @@ const deleteChats = async (ids, what) => {
 const startNewChat = () => { keepDraft(); closeChat(); if (!solo) localStorage.removeItem(PLACE); restoreDraft(); renderChats(); setSide(false); $("text").focus(); };
 
 function closeHeadMenu() {
+  watchBack(null);
   document.querySelector("header").classList.remove("menu-open");
   $("head-menu").setAttribute("aria-hidden", "true");
   $("head-menu").inert = true;
@@ -376,7 +404,7 @@ function showMenu(c, x, y, fromHeader = false) {
       tile("Context", "Chat context", "M5 6h14M5 12h14M5 18h9", () => editContext(c)),
       tile("Memory", "Context size, summary and facts", "M4 5h16M4 10h16M4 15h9M16 17l2 2 4-4", () => openMemory(c)),
       tile("Folder", "Shared files and photos", "M4 7h6l2 2h8v10H4z", () => openFolder(c)),
-      tile("Notes", "Open transcript", "M6 3h8l4 4v14H6zM9 12h6M9 16h6", () => openTranscript(c)),
+      tile("Transcript", "Open transcript", "M6 3h8l4 4v14H6zM9 12h6M9 16h6", () => openTranscript(c)),
       tile("Save", "Download as Markdown", "M12 4v12M7 11l5 5 5-5M5 20h14", () => downloadChat(c)),
     ] : [tile("New chat", "New chat", "M12 5v14M5 12h14", startNewChat)];
     const dark = document.documentElement.dataset.theme === "dark";
@@ -389,7 +417,8 @@ function showMenu(c, x, y, fromHeader = false) {
     $("head-menu").setAttribute("aria-hidden", "false");
     document.querySelector("header").classList.add("menu-open");
     $("chat-more").setAttribute("aria-expanded", "true");
-    acts[0].focus();
+    acts[0].focus({ focusVisible: false });
+    watchBack(closeHeadMenu);
     return;
   }
   popup(x, y, [
@@ -401,9 +430,9 @@ function showMenu(c, x, y, fromHeader = false) {
     item("Download as Markdown", () => downloadChat(c)),
     item("Select", () => togglePick(c.id)),
     el("hr"),
-    item(c.archived ? "Unarchive" : "Archive", () => changeChats([c.id], { method: "PATCH", body: { archived: !c.archived } })),
+    item(c.archived ? "Unarchive" : "Archive", () => archive([c.id], !c.archived)),
     item("Delete", () => deleteChats([c.id], '"' + c.title + '"'), "danger"),
-  ]);
+  ], "sheet");
 }
 
 async function editContext(c) {
@@ -441,7 +470,18 @@ function editTitle(shown, c) {
   box.select();
 }
 
+// Android's back closes an open menu before it does anything else.
+let menuWatcher = null;
+function watchBack(close) {
+  menuWatcher?.destroy();
+  menuWatcher = null;
+  if (!close || !window.CloseWatcher || !phone.matches) return;
+  menuWatcher = new CloseWatcher();
+  menuWatcher.onclose = () => { menuWatcher = null; close(); };
+}
+
 function closeCtx() {
+  watchBack(null);
   $("ctx").hidden = true;
   setTimeout(() => { for (const button of $("chats").querySelectorAll("button[data-held]")) delete button.dataset.held; }, 0);
 }
@@ -453,7 +493,8 @@ function popup(x, y, children, className = "") {
   menu.hidden = false;
   menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
   menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + "px";
-  menu.firstElementChild.focus();
+  menu.firstElementChild.focus({ focusVisible: false });
+  watchBack(() => { closeAttach(); closeCtx(); });
 }
 
 function download(name, text) {
@@ -522,7 +563,7 @@ function contextBox(c, size) {
 
 // What the agents keep for later: the summary of older messages and the facts they rely on.
 async function openMemory(c) {
-  openReader("Memory", el("p", { className: "muted", textContent: "Loading…" }));
+  openReader("Memory", skeleton());
   const line = (f) => "**" + f.claim + ":** " + f.value + " · " + (f.status === "decided" ? "you decided" : f.kind === "lesson" ? "lesson" : f.source || "guess") + " · " + f.by + (f.message_id ? " · message " + f.message_id : "");
   try {
     const [{ summary, facts, conflicts, total }, size] = await Promise.all([api(chatUrl(c.id, "/memory")), api(chatUrl(c.id, "/context"))]);
@@ -538,7 +579,7 @@ async function openMemory(c) {
 }
 
 async function openFolder(c) {
-  openReader("Folder", el("p", { className: "muted", textContent: "Loading…" }));
+  openReader("Folder", skeleton());
   try {
     const { files, images } = await api(chatUrl(c.id, "/folder"));
     if ($("reader").open) showFolderList(c, files, images);
@@ -549,9 +590,15 @@ async function openFolder(c) {
 
 function showFolderList(c, files, images) {
   const name = el("input", { type: "text", maxLength: 80, placeholder: "ledger.md", ariaLabel: "New file name" });
+  const create = () => {
+    const title = name.value.trim();
+    if (!title) return name.focus();
+    editFolder(c, { name: /\.md$/i.test(title) ? title : title + ".md", text: "", version: 0 });
+  };
+  name.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); create(); } });
   $("reader-body").replaceChildren(
     el("p", { className: "muted", textContent: "Shared Markdown and photos for you and this chat's agents. Open a photo in the chat to save it here." }),
-    el("div", { className: "folder-new" }, name, el("button", { type: "button", textContent: "Create", onclick: () => editFolder(c, { name: name.value.trim(), text: "", version: 0 }) })),
+    el("div", { className: "folder-new" }, name, el("button", { type: "button", textContent: "Create", onclick: create })),
     ...(files.length ? files.map((file) => el("button", { type: "button", className: "file-card", onclick: () => editFolder(c, file) }, file.name, el("small", { textContent: "Version " + file.version + " · " + file.updated_by }))) : [el("p", { className: "muted", textContent: "No files yet." })]),
     ...(images.length ? [el("p", { className: "muted", textContent: "Photos" }), el("div", { className: "shots" }, ...images.map((image) => picture(image, c)))] : []),
   );
@@ -559,7 +606,7 @@ function showFolderList(c, files, images) {
 
 async function editFolder(c, file) {
   const creating = !file.id;
-  openReader(creating ? "New file" : file.name, el("p", { className: "muted", textContent: "Loading…" }));
+  openReader(creating ? "New file" : file.name, skeleton());
   try {
     const doc = creating ? { name: file.name, text: "", version: 0 } : await api(chatUrl(c.id, "/folder/" + file.id));
     const history = creating ? [] : (await api(chatUrl(c.id, "/folder/" + file.id + "/history"))).history;
@@ -572,6 +619,7 @@ async function editFolder(c, file) {
         const saved = creating
           ? await api(chatUrl(c.id, "/folder"), { method: "POST", body: { name: doc.name, text: text.value } })
           : await api(chatUrl(c.id, "/folder/" + doc.id), { method: "PUT", body: { text: text.value, version: doc.version } });
+        delete $("reader").dataset.dirty;
         await editFolder(c, saved);
       } catch (err) {
         warn.hidden = false;
@@ -597,7 +645,7 @@ async function editFolder(c, file) {
 }
 
 async function openTranscript(c) {
-  openReader(c.title, el("p", { className: "muted", textContent: "Loading…" }));
+  openReader(c.title, skeleton());
   try {
     const text = await chatMarkdown(c);
     if ($("reader").open) $("reader-body").replaceChildren(rich(text, true));
@@ -692,6 +740,7 @@ function paintJump() {
   const thread = $("thread");
   const away = Boolean(currentId) && thread.scrollHeight - thread.scrollTop - thread.clientHeight >= 40;
   $("jump").hidden = !away;
+  if (!away) $("jump").classList.remove("new");
 }
 
 function jumpToLatest() {
@@ -1130,10 +1179,12 @@ function codeBlock(lang, code) {
 function addMessages(messages) {
   const thread = $("thread");
   if (messages.length) thread.querySelector(".empty")?.remove();
+  const top = thread.scrollTop;
+  if (messages.length) for (const day of thread.querySelectorAll(".day")) day.remove();
   for (const m of messages) {
     if (thread.querySelector('[data-id="' + Number(m.id) + '"]')) continue;
     const meta = el("div", { className: "meta" });
-    const time = el("time", { dateTime: m.created_at, textContent: when(m.created_at) });
+    const time = el("time", { dateTime: m.created_at, textContent: timeOf(new Date(m.created_at)) });
     if (m.sender !== "Owner") meta.append(avatar(m.sender), el("b", { textContent: m.sender }), el("span", { className: "tag", textContent: tagText(m.sender, m.sender_kind) }));
     const node = el("article", { className: m.sender === "Owner" ? "msg mine" : "msg" },
       ...(m.sender === "Owner" ? [] : [meta]),
@@ -1152,16 +1203,31 @@ function addMessages(messages) {
     node.dataset.sender = m.sender;
     if (m.sender !== "Owner") node.dataset.brand = brandOf(m.sender);
     // Our own send can arrive before an earlier message from someone else: keep id order.
-    let before = null;
-    for (let n = thread.lastElementChild; n && Number(n.dataset.id) > m.id; n = n.previousElementSibling) before = n;
+    if (m.sender === "Owner") thread.querySelector(".sending")?.remove();
+    let before = thread.querySelector(".sending");
+    for (let n = before ? before.previousElementSibling : thread.lastElementChild; n && Number(n.dataset.id) > m.id; n = n.previousElementSibling) before = n;
     thread.insertBefore(node, before);
     growth.observe(node);
   }
+  if (messages.length) { paintDays(); if (!pinned) thread.scrollTop = top; }
   const tail = [...thread.querySelectorAll(".msg")].slice(-20);
   $("paused").hidden = !(tail.length === 20 && tail.every((n) => n.dataset.kind !== "human"));
   stick();
   paintJump();
   if (messages.length) { drawTurns(); askTitles(); }
+}
+
+// One line where each day starts.
+function paintDays() {
+  let last = "";
+  for (const node of $("thread").querySelectorAll(".msg")) {
+    const at = new Date(node.querySelector("time").dateTime);
+    if (at.toDateString() === last) continue;
+    last = at.toDateString();
+    const back = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 864e5);
+    node.before(el("div", { className: "day", textContent: back === 0 ? "Today" : back === 1 ? "Yesterday"
+      : at.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" }) }));
+  }
 }
 
 function showMessage(node) {
@@ -1402,7 +1468,7 @@ function compactionNode(c) {
     el("summary", { textContent: c.by + " summarised messages " + c.from_id + " to " + c.upto_id + " · " + when(c.at) }), body);
   node.addEventListener("toggle", async () => {
     if (!node.open || body.dataset.ready) return;
-    body.replaceChildren(el("p", { className: "muted", textContent: "Loading…" }));
+    body.replaceChildren(skeleton());
     try {
       const { summary } = await api(chatUrl(chat, "/memory"));
       const sections = (summary?.sections || []).filter((s) => s.from_id >= c.from_id && s.to_id <= c.upto_id);
@@ -1531,12 +1597,16 @@ async function resendApproval(card, id) {
 async function answerApproval(card, id, yes) {
   const chat = currentId;
   const buttons = [...card.querySelectorAll(".approval-end button")];
-  for (const b of buttons) b.disabled = true;
+  buzz();
+  paintApproval(card, id, { answer: yes ? "yes" : "no", answered_at: new Date().toISOString() });
+  for (const b of card.querySelectorAll(".approval-end button")) b.disabled = true;
   try {
     await api(chatUrl(chat, "/messages/" + id + "/approval"), { method: "PUT", body: { yes } });
+    for (const b of card.querySelectorAll(".approval-end button")) b.disabled = false;
   } catch (err) {
     $("status").textContent = describe(err);
-    for (const b of buttons) b.disabled = false;
+    card.dataset.state = "open";
+    card.querySelector(".approval-end").replaceChildren(...buttons);
   }
   if (currentId === chat) startPoll(); // shows the answer, also when it was given on another device
 }
@@ -1579,7 +1649,7 @@ function actions(m) {
     button("Reply", "M9 7 4 12l5 5M4 12h9a7 7 0 0 1 7 7", () => { setReply(m); keepDraft(); $("text").focus(); }),
     ...(m.text ? [button("Copy", "M9 9h11v11H9zM5 15H4V4h11v1", async (e) => {
       const target = e.currentTarget;
-      try { await navigator.clipboard.writeText(m.text); target.title = "Copied"; target.classList.add("done"); setTimeout(() => { target.title = "Copy"; target.classList.remove("done"); }, 1200); }
+      try { await navigator.clipboard.writeText(m.text); toast("Copied"); target.title = "Copied"; target.classList.add("done"); setTimeout(() => { target.title = "Copy"; target.classList.remove("done"); }, 1200); }
       catch { $("status").textContent = "Could not copy. Select the text instead."; }
     })] : []));
 }
@@ -1825,6 +1895,7 @@ async function startPoll() {
   let wait = 0;
   while (!ac.signal.aborted) {
     try {
+      const live = history;
       const data = await api(chatUrl(id, history ? "/messages?after=" + lastId + "&limit=" + PAGE + "&wait=" + wait : "/messages?limit=" + PAGE), { signal: ac.signal });
       if (ac.signal.aborted) return;
       if (!history) {
@@ -1834,12 +1905,14 @@ async function startPoll() {
       if (data.last_id) lastId = data.last_id;
       applyIcons(data.icons);
       addMessages(data.messages);
+      if (live && data.messages.length && !pinned) $("jump").classList.add("new");
       marks = marksOf(data);
       renderMarks();
       showAwaited();
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
       const empty = $("thread").querySelector(".empty");
-      if (empty) empty.replaceWith(placeholder("No messages yet. Write the first one."));
+      if (empty && $("thread").querySelector(".sending")) empty.remove();
+      else if (empty) empty.replaceWith(placeholder("No messages yet. Write the first one."));
       $("status").textContent = "";
       wait = data.messages.length < PAGE ? 20 : 0;
     } catch (err) {
@@ -1886,6 +1959,17 @@ function resizeText(opts = {}) {
   mirror.scrollTop = t.scrollTop;
 }
 
+// The message is in the chat at once, faded until the server has it.
+function showSending(id, text) {
+  inFlight = { id, text };
+  $("text").value = "";
+  resizeText();
+  $("thread").querySelector(".empty:not(.loading)")?.remove();
+  $("thread").append(el("div", { className: "sending mine" }, el("div", { className: "line-row" }, el("div", { className: "line" }, messageBody(text)))));
+  pinned = true;
+  stick();
+}
+
 async function send(event) {
   event.preventDefault();
   const command = commandsNow().find((c) => "/" + c.name === $("text").value.trim().toLowerCase());
@@ -1921,9 +2005,11 @@ async function send(event) {
       setSending(true);
     }
     const files = notes.map(({ name, text }) => ({ name, text }));
+    if (text.trim() && !blobs.length && !files.length) showSending(id, text);
     const { message } = await api(chatUrl(id, "/messages"), { method: "POST", body: blobs.length || files.length ? messageForm(text, blobs, answering?.id, files) : { text, reply_to: answering?.id } });
     const keep = (message.images || []).filter((_, i) => sending[i]?.folder);
     Promise.all(keep.map((image) => keepInFolder(id, image.id))).catch((err) => { if (currentId === id) $("status").textContent = "Sent, but not saved to the folder. " + describe(err); });
+    inFlight = null;
     clearDraft(id);
     if (fromHome) {
       clearDraft("");
@@ -1948,9 +2034,14 @@ async function send(event) {
     }
     refreshChats();
   } catch (err) {
-    if (currentId === id) $("status").textContent = describe(err);
-  } finally {
     if (currentId === id) {
+      if (inFlight && !$("text").value) { $("text").value = inFlight.text; resizeText(); }
+      $("status").textContent = "Not sent. " + describe(err);
+    }
+  } finally {
+    inFlight = null;
+    if (currentId === id) {
+      $("thread").querySelector(".sending")?.remove();
       setSending(false);
       $("text").focus();
     }
@@ -2218,7 +2309,7 @@ function fileCard(file) {
 
 async function openFile(file) {
   const id = currentId;
-  openReader(file.name, el("p", { className: "muted", textContent: "Loading…" }));
+  openReader(file.name, skeleton());
   try {
     const res = await fetch(chatUrl(id, "/files/" + file.id), { headers: { Authorization: "Bearer " + adminKey } });
     if (!res.ok) throw new Error();
@@ -2919,7 +3010,7 @@ function showPeople(chatId) {
   $("person-form").reset();
   showApp();
   $("people-error").textContent = "";
-  $("people-list").replaceChildren("Loading…");
+  $("people-list").replaceChildren(skeleton());
   $("people-h").textContent = chatId ? "Add to this chat" : "Participants and keys";
   $("person-submit").textContent = chatId ? "Create and add" : "Create";
   $("invite-form").reset();
@@ -3076,7 +3167,7 @@ async function showLogs() {
   $("log-h").textContent = "Your coding sessions";
   $("log-about").hidden = false;
   $("log-back").hidden = $("log-save").hidden = true;
-  $("log-list").replaceChildren("Loading…");
+  $("log-list").replaceChildren(skeleton());
   if (!$("log-dialog").open) $("log-dialog").showModal();
   try {
     const { sessions } = await api("/api/transcripts");
@@ -3247,7 +3338,9 @@ $("login-form").addEventListener("submit", (e) => {
   e.preventDefault();
   login($("admin-key").value.trim(), true);
 });
-$("logout").addEventListener("click", () => logout());
+$("logout").addEventListener("click", async () => {
+  if (await ask({ title: "Log out?", text: "You need the admin key to come back. Drafts with photos are erased.", yes: "Log out", danger: true })) logout();
+});
 $("head-menu").inert = true;
 const phone = matchMedia("(max-width:700px)");
 $("menu").addEventListener("click", () => (phone.matches ? setSide(!$("app").classList.contains("side-open")) : setCollapsed(false)));
@@ -3255,6 +3348,7 @@ document.querySelector("main").addEventListener("click", (e) => { if (!e.target.
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSide(false); });
 $("new-chat").addEventListener("click", startNewChat);
 $("jump").addEventListener("click", jumpToLatest);
+$("ctx").addEventListener("click", (e) => { if (e.target === $("ctx")) closeCtx(); });
 $("chat-more").addEventListener("click", () => {
   if (headOpen()) return closeHeadMenu();
   showMenu(current(), 0, 0, true);
@@ -3264,7 +3358,7 @@ $("people").addEventListener("click", () => showPeople(null));
 $("collapse").addEventListener("click", () => (phone.matches ? setSide(false) : setCollapsed(true)));
 setCollapsed(localStorage.getItem("agent-dm-collapsed") === "1");
 $("picked-cancel").addEventListener("click", () => { picked.clear(); renderChats(); });
-$("picked-archive").addEventListener("click", () => changeChats([...picked], { method: "PATCH", body: { archived: true } }));
+$("picked-archive").addEventListener("click", () => archive([...picked], true));
 $("picked-delete").addEventListener("click", () => deleteChats([...picked], picked.size + " chats"));
 addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && !$("head-menu").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target) && !$("attach").contains(e.target)) { closeCtx(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); } });
 addEventListener("keydown", (e) => { if (e.key === "Escape") { closeCtx(); hideDrop(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
@@ -3298,6 +3392,116 @@ addEventListener("storage", (e) => {
   }
   if (e.key === STORE && !e.newValue) logout();
 });
+
+/* ---------- gestures ---------- */
+
+// A one-finger drag on a phone. `begin` says what it moves, or null; a drag the other way is left to the browser.
+function onDrag(root, begin) {
+  let x = 0, y = 0, at = 0, job = null, live = false;
+  const stop = (cancelled) => {
+    const was = live && job;
+    live = false;
+    job = null;
+    if (was) was.end(was.d, cancelled ? 0 : was.d / Math.max(1, Date.now() - at), cancelled);
+  };
+  root.addEventListener("touchstart", (e) => {
+    if (live || e.touches.length > 1) return stop(true);
+    [{ clientX: x, clientY: y }] = e.touches;
+    at = Date.now();
+    job = phone.matches ? begin(e.target, x) : null;
+  }, { passive: true });
+  root.addEventListener("touchmove", (e) => {
+    if (!job) return;
+    const dx = e.touches[0].clientX - x;
+    const dy = e.touches[0].clientY - y;
+    if (!live) {
+      const [along, across] = job.axis === "x" ? [dx, dy] : [dy, dx];
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+      if (Math.abs(along) < 1.3 * Math.abs(across) || Math.sign(along) !== job.sign || !e.cancelable) { job = null; return; }
+      live = true;
+    }
+    e.preventDefault();
+    job.d = job.axis === "x" ? dx : dy;
+    job.move(job.d);
+  }, { passive: false });
+  root.addEventListener("touchend", () => stop(false));
+  root.addEventListener("touchcancel", () => stop(true));
+}
+
+// The chat list follows the finger: in from the left edge, out from anywhere on it.
+function dragSide(opening) {
+  const side = $("side");
+  const main = document.querySelector("main");
+  const width = side.offsetWidth;
+  return { axis: "x", sign: opening ? 1 : -1, d: 0,
+    move(d) {
+      const shown = Math.min(1, Math.max(0, (opening ? d : width + d) / width));
+      side.style.cssText = "transition:none;visibility:visible;transform:translateX(" + (shown - 1) * 100 + "%)";
+      main.style.setProperty("--dim", shown);
+    },
+    end(d, speed, cancelled) {
+      side.style.cssText = "";
+      main.style.removeProperty("--dim");
+      const far = Math.abs(d) > width / 3 || Math.abs(speed) > 0.5;
+      setSide(!cancelled && far ? opening : !opening);
+    } };
+}
+
+// A message dragged to the right is answered.
+function dragReply(msg) {
+  const row = msg.querySelector(".line-row");
+  const arrow = el("span", { className: "swipe-icon" }, icon("M9 7 4 12l5 5M4 12h9a7 7 0 0 1 7 7"));
+  let ready = false;
+  return { axis: "x", sign: 1, d: 0,
+    move(d) {
+      if (!arrow.isConnected) msg.append(arrow);
+      const by = Math.min(72, Math.max(0, d * 0.7));
+      row.style.cssText = "transition:none;transform:translateX(" + by + "px)";
+      arrow.style.opacity = Math.min(1, by / 48);
+      if (by >= 48 && !ready) buzz();
+      ready = by >= 48;
+    },
+    end(d, speed, cancelled) {
+      row.style.cssText = "transition:transform var(--slow) var(--ease)";
+      setTimeout(() => { if (row.style.transform === "") row.style.cssText = ""; }, 300);
+      arrow.remove();
+      if (ready && !cancelled) msg.querySelector('.acts [aria-label="Reply"]').click();
+    } };
+}
+
+onDrag($("app"), (target, x) => {
+  if ($("app").classList.contains("side-open")) return dragSide(false);
+  if (x < 28) return dragSide(true);
+  if (target.closest("pre, .table, .math, input, button:not(.quote)")) return null;
+  const msg = target.closest(".msg");
+  return msg && dragReply(msg);
+});
+
+// A dialog closes by dragging it down or pressing outside, unless something typed in it would be lost.
+// The key is shown once, and marking up draws with the finger.
+const holds = (dialog) => ["key-dialog", "markup", "viewer"].includes(dialog.id) || dialog.dataset.dirty;
+document.addEventListener("input", (e) => { const dialog = e.target.closest("dialog"); if (dialog) dialog.dataset.dirty = "1"; });
+document.addEventListener("close", (e) => { delete e.target.dataset.dirty; }, true);
+addEventListener("pointerdown", (e) => {
+  const dialog = e.target;
+  if (!(dialog instanceof HTMLDialogElement) || holds(dialog)) return;
+  const box = dialog.getBoundingClientRect();
+  const outside = (at) => at.clientX < box.left || at.clientX > box.right || at.clientY < box.top || at.clientY > box.bottom;
+  // On the click, or it would land on what is under the dialog.
+  if (outside(e)) dialog.addEventListener("click", (up) => { if (up.target === dialog && outside(up)) dialog.close(); }, { once: true });
+});
+onDrag(document, (target) => {
+  const dialog = target.closest?.("dialog");
+  if (!dialog || holds(dialog) || target.closest("input, textarea")) return null;
+  for (let n = target; n !== dialog.parentElement; n = n.parentElement) if (n.scrollTop > 0) return null;
+  return { axis: "y", sign: 1, d: 0,
+    move(d) { dialog.style.cssText = "transition:none;transform:translateY(" + Math.max(0, d) + "px)"; },
+    end(d, speed, cancelled) {
+      dialog.style.cssText = "";
+      if (!cancelled && (d > 120 || speed > 0.6)) dialog.close();
+    } };
+});
+
 $("invite-form").addEventListener("submit", createInvite);
 $("logs").addEventListener("click", showLogs);
 $("log-back").addEventListener("click", showLogs);
@@ -3593,6 +3797,7 @@ $("rules-form").addEventListener("submit", (event) => {
   guard($("rules-save"), "rules-error", async () => {
     await api("/api/rules", { method: "PUT", body: { readOnly: $("rules-readonly").checked, extra: $("rules-extra").value } });
     $("rules-dialog").close();
+    toast("Rules saved");
   });
 });
 
@@ -3648,7 +3853,7 @@ async function runSearch() {
     if (job.signal.aborted) return;
     show(...hits.map((hit) => el("li", {}, el("button", { type: "button", onclick: () => goTo(hit.chat_id, hit.id) },
       el("span", { className: "sub", textContent: [hit.title, hit.sender === "Owner" ? "You" : hit.sender, when(hit.created_at)].join(" · ") }),
-      el("span", { className: "hit" }, ...marked(hit.text, wanted))))), ...(hits.length || named.length ? [] : [note("Nothing found.")]));
+      el("span", { className: "hit" }, ...marked(hit.text, wanted))))), ...(hits.length || named.length ? [] : [note("Nothing found for “" + query + "”.")]));
   } catch (err) {
     if (!job.signal.aborted) show(note(describe(err)));
   }
