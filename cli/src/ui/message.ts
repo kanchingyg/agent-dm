@@ -81,11 +81,11 @@ function card(session: Session, message: Message, size: number, selected: boolea
       const mark = { todo: "○", doing: "◐", done: "●", stalled: "!" }[step.status];
       body.push(...wrap([{ t: `${mark} ${step.n}. ${step.title}`, c: step.status === "stalled" ? theme.err : undefined }, { t: `  ${[step.who, STEP[step.status], step.result && "has a result"].filter(Boolean).join(" · ")}`, c: theme.muted }], inner, [{ t: "     " }]));
     }
-    if (task.status === "active") body.push([{ t: `Step ${at} of ${task.steps.length}`, c: theme.muted }, ...(selected ? [{ t: `   ${task.steps[at - 1]?.status === "stalled" ? "t try again · " : ""}x stop`, c: theme.link }] : [])]);
+    if (task.status === "active") body.push([{ t: `Step ${at} of ${task.steps.length}`, c: theme.muted }, ...(selected ? [{ t: `   ${task.steps[at - 1]?.status === "stalled" ? "t try again" : ""}`, c: theme.link, k: "t" }, { t: "  " }, { t: "x stop", c: theme.link, k: "x" }] : [])]);
     else if (task.status !== "proposed" && !(task.status === "stopped" && state !== "yes")) body.push([{ t: task.status === "done" ? "Done" : "Stopped", c: theme.muted }]);
   }
-  if (state === "open") body.push([], selected ? [{ t: " y Yes ", bg: theme.accent, c: theme.onAccent, b: true }, { t: "  " }, { t: " n No ", bg: theme.hover, b: true }] : [{ t: "Yes or No? Select this card to answer.", c: theme.muted }]);
-  else body.push([{ t: state === "expired" ? "Expired" : state === "stopped" ? "Stopped" : state === "replaced" ? "Replaced by a newer card" : approval.approved_by ? "Approved by rule" : `You said ${state}${approval.answered_at ? `, ${when(approval.answered_at)}` : ""}`, c: theme.muted }, ...(selected && canResend(state) ? [{ t: "   a ask again", c: theme.link }] : [])]);
+  if (state === "open") body.push([], [{ t: selected ? " y Yes " : "  Yes  ", bg: theme.accent, c: theme.onAccent, b: true, k: "y" }, { t: "  " }, { t: selected ? " n No " : "  No  ", bg: theme.hover, b: true, k: "n" }, { t: "  Asks twice", c: theme.muted }]);
+  else body.push([{ t: state === "expired" ? "Expired" : state === "stopped" ? "Stopped" : state === "replaced" ? "Replaced by a newer card" : approval.approved_by ? "Approved by rule" : `You said ${state}${approval.answered_at ? `, ${when(approval.answered_at)}` : ""}`, c: theme.muted }, ...(selected && canResend(state) ? [{ t: "   a ask again", c: theme.link, k: "a" }] : [])]);
   return [
     [{ t: `╭${"─".repeat(inner + 2)}╮`, ...line }],
     ...body.map((row): Line => [{ t: "│ ", ...line }, ...row, { t: " ".repeat(Math.max(0, inner - lineWidth(row))) }, { t: " │", ...line }]),
@@ -119,11 +119,11 @@ function draw(session: Session, message: Message, size: number, foot: ReturnType
     const to = session.message(message.reply_to);
     content.push([{ t: `↳ ${fit(to ? `${to.sender === "Owner" ? "You" : to.sender}: ${snippet(to.text) || "Image"}` : "An earlier message", room - 2)}`, c: theme.muted, i: true }]);
   }
-  for (const [i] of (message.images ?? []).entries()) content.push([{ t: `▧ Image${message.images!.length > 1 ? ` ${i + 1}` : ""}`, c: theme.link }]);
-  for (const file of message.files ?? []) content.push([{ t: `▤ ${fit(file.name, room - 2)}`, c: theme.link }]);
+  for (const [i] of (message.images ?? []).entries()) content.push([{ t: `▧ Image${message.images!.length > 1 ? ` ${i + 1}` : ""}`, c: theme.link, k: "o" }]);
+  for (const file of message.files ?? []) content.push([{ t: `▤ ${fit(file.name, room - 2)}`, c: theme.link, k: "o" }]);
   if (message.text) {
     const lines = body(session, message, room);
-    if (isLong(message.text) && lines.length > CLAMP + 2 && !session.expanded.has(message.id)) content.push(...lines.slice(0, CLAMP), [{ t: `Show ${lines.length - CLAMP} more lines${selected ? " (Space)" : ""}`, c: theme.link }]);
+    if (isLong(message.text) && lines.length > CLAMP + 2 && !session.expanded.has(message.id)) content.push(...lines.slice(0, CLAMP), [{ t: `Show ${lines.length - CLAMP} more lines${selected ? " (Space)" : ""}`, c: theme.link, k: " " }]);
     else content.push(...lines);
   }
   if (message.approval) content.push(...card(session, message, room, selected));
@@ -148,7 +148,7 @@ function draw(session: Session, message: Message, size: number, foot: ReturnType
   if (reactions.length) under.push(reactions.map(([emoji, who]) => ({ t: `${emoji} ${who.map((name) => (name === "Owner" ? "You" : name)).join(", ")}   `, c: theme.muted })));
   for (const ask of asks) {
     const sign = { waiting: "○", read: "◔", working: "◐", stalled: "!", you: "→" }[ask.state];
-    under.push([{ t: `${sign} ${ask.target} `, c: model.face(ask.target).color }, { t: askText(model, ask), c: ask.state === "stalled" ? theme.err : ask.state === "you" ? theme.warn : theme.muted }, ...(selected && ask.state === "stalled" ? [{ t: " · a ask again", c: theme.link }] : [])]);
+    under.push([{ t: `${sign} ${ask.target} `, c: model.face(ask.target).color }, { t: askText(model, ask), c: ask.state === "stalled" ? theme.err : ask.state === "you" ? theme.warn : theme.muted }, ...(selected && ask.state === "stalled" ? [{ t: " · a ask again", c: theme.link, k: "a" }] : [])]);
   }
   if (!asks.length && (missing.length || seen.length)) under.push([{ t: `${missing.length ? "○ Not seen yet by" : "✓ Seen by"} ${(missing.length ? missing : seen.sort()).join(", ")}`, c: theme.muted }]);
   for (const line of under.flatMap((row) => wrap(row, room))) out.push(mine ? [{ t: " ".repeat(Math.max(0, size - lineWidth(line) - 1)) }, ...line] : [{ t: "  " }, ...line]);

@@ -87,7 +87,7 @@ async function opened() {
     if (url.pathname.endsWith("/folder")) return answer({ files: [last] });
     return answer(versions.find((one) => String(one.version) === url.searchParams.get("version")) ?? last);
   }) as unknown as typeof fetch;
-  const model = new Model(new Api("http://x.test", "test-key", fetcher), { enterSends: true, alerts: false, sidebar: true, drafts: {} });
+  const model = new Model(new Api("http://x.test", "test-key", fetcher), { enterSends: true, alerts: false, sidebar: true, motion: false, mouse: true, drafts: {} });
   openFolder(model, { id: "c", title: "Chat" } as Chat);
   const app = render(<ModelProvider value={model}><Top /></ModelProvider>);
   const type = async (...keys: string[]) => {

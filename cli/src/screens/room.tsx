@@ -37,7 +37,7 @@ function Reader({ title, load, end, name = fileName(title) }: { title: string; l
     }
   }, data !== null);
   return (
-    <Screen title={title} keys="↑↓ scroll · s save · c copy">
+    <Screen title={title} keys="↑↓ scroll · s save · c copy" still>
       {(size) => (data === null ? <Waiting error={error} width={size.width} /> : <Scroll make={make} {...size} end={end} />)}
     </Screen>
   );

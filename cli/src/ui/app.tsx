@@ -2,7 +2,7 @@ import { Box, render, useWindowSize } from "ink";
 import { useState } from "react";
 import type { Api } from "../api";
 import { insert, newLine, press, rowOf, rows } from "../edit";
-import { fit, type Line, lineWidth, width } from "../lines";
+import { fit, ground, type Line, lineWidth, width } from "../lines";
 import { attach, pasteImage, pathsIn } from "../mac/media";
 import { Model } from "../model";
 import { toggleDictation } from "../screens/voice";
@@ -12,8 +12,12 @@ import { messageKey } from "./actions";
 import { ChatList, openChats } from "./chats";
 import { COMMANDS, commandsFor, openMenu } from "./commands";
 import { choicesFor, Composer, composerHeight, runCommand } from "./composer";
+import { SMALL_EYES, SmallEyes } from "./eyes";
 import { Home } from "./home";
-import { ActiveContext, Lines, ModelProvider, useKeys, useModel, usePasted } from "./kit";
+import { keyAt, reportMouse } from "../mouse";
+import { openRename } from "../screens/room";
+import { openPeople } from "../screens/people";
+import { ActiveContext, Lines, ModelProvider, useKeys, useModel, usePasted, useTick, Zone } from "./kit";
 import { approvalOf, cardState, footers, taskOf, turnsOf } from "./message";
 import { Thread, Turns } from "./thread";
 
@@ -139,10 +143,10 @@ function Main() {
 
   const pane = (one: Session, size: number) => <Pane key={one.chatId ?? "new"} session={one} width={size} height={high - 1} active={one === session} choices={one === session ? choices : []} chosen={pick} />;
   return (
-    <Box flexDirection="column" width={columns} height={high} backgroundColor={theme.bg}>
+    <Box flexDirection="column" width={columns} height={high} backgroundColor={ground(theme.bg)}>
       <Box height={high - 1}>
         {side ? (
-          <Box flexDirection="column" width={side} height={high - 1} backgroundColor={theme.side}>
+          <Box flexDirection="column" width={side} height={high - 1} backgroundColor={ground(theme.side)}>
             <ChatList width={side} height={high - 1} active={model.focus === "chats"} bg={theme.side}
               onLeave={() => {
                 model.focus = "box";
@@ -201,13 +205,14 @@ function Header({ session, width: size, active }: { session: Session; width: num
   const title = fit(chat?.title ?? (session.chatId ? "Loading…" : "New chat"), Math.max(10, size >> 1));
   const last = session.messages.at(-1)?.id ?? 0;
   const busy = new Set([...footers(session).values()].flatMap(({ asks }) => asks.filter((ask) => ask.state === "working" || ask.state === "read").map((ask) => ask.target)));
+  const tick = useTick(140, busy.size > 0);
   const names = [...(chat?.participants ?? [])].sort((a, b) => Number(busy.has(b)) - Number(busy.has(a)));
   const room = size - width(title) - 4;
   const faces: Line = [];
   for (const [i, name] of names.entries()) {
     const person = model.people.get(name);
     const face = model.face(name);
-    const state = busy.has(name) ? " …" : person?.silent ? " !" : person?.pinged && !((session.marks.seen[name] ?? 0) >= last) ? " ○" : "";
+    const state = busy.has(name) ? ` ${"◐◓◑◒"[tick % 4]}` : person?.silent ? " !" : person?.pinged && !((session.marks.seen[name] ?? 0) >= last) ? " ○" : "";
     const more = names.length - i;
     const next = { t: `${chat?.leader === name ? "★" : ""}${face.mark} ${name}${state}  `, c: face.color };
     if (lineWidth(faces) + width(next.t) + (more > 1 ? 4 : 0) > room) {
@@ -217,10 +222,19 @@ function Header({ session, width: size, active }: { session: Session; width: num
     faces.push(next);
   }
   const gap = Math.max(1, size - width(title) - lineWidth(faces) - 2);
-  return <Lines width={size} lines={[[{ t: ` ${title}`, b: true, c: active ? theme.accent : theme.muted }, { t: " ".repeat(gap) }, ...faces], [{ t: "─".repeat(size), c: active && model.panes.length > 1 ? theme.mark : theme.line }]]} />;
+  const top: Line = [{ t: ` ${title}`, b: true, c: active ? theme.accent : theme.muted, k: "title" }, { t: " ".repeat(gap) }, ...faces.map((seg) => ({ ...seg, k: "people" }))];
+  return (
+    <Zone onMouse={({ kind, x, y }) => {
+      const key = kind === "down" && !y && chat ? keyAt(top, x) : undefined;
+      if (key === "title") openRename(model, chat!);
+      if (key === "people") openPeople(model, chat!.id);
+    }}>
+      <Lines width={size} lines={[top, [{ t: "─".repeat(size), c: active && model.panes.length > 1 ? theme.mark : theme.line }]]} />
+    </Zone>
+  );
 }
 
-function KeyBar({ width: size }: { width: number }) {
+function KeyBar({ width: full }: { width: number }) {
   const model = useModel();
   const { theme, session } = model;
   const message = session.selected === null ? undefined : session.message(session.selected);
@@ -230,38 +244,48 @@ function KeyBar({ width: size }: { width: number }) {
     : model.focus === "thread" && !session.chatId ? [["Enter", "change"], ["Tab", "write"]]
     : model.focus === "thread" ? [...(approval && cardState(approval, taskOf(session, message!.id)) === "open" ? [["y", "yes"], ["n", "no"]] as [string, string][] : []), ["Enter", "more"], ["r", "reply"], ["e", "react"], ["c", "copy"], ["o", "open"], ["Tab", "write"]]
     : [["Ctrl+K", "chats"], ["Ctrl+O", "menu"], ["Tab", session.chatId ? "messages" : "agents"], ["/", "commands"], ["Ctrl+G", "keys"], ...(model.panes.length > 1 ? [["Ctrl+L", "other chat"]] as [string, string][] : [])];
+  const eyes = full >= 40;
+  const size = full - (eyes ? SMALL_EYES : 0);
   const line: Line = [{ t: " " }];
   for (const [key, does] of keys) {
     if (lineWidth(line) + key.length + does.length + 4 > size) break;
-    line.push({ t: key, b: true, c: theme.fg }, { t: ` ${does}   `, c: theme.muted });
+    line.push({ t: key, b: true, c: theme.fg, k: key }, { t: ` ${does}`, c: theme.muted, k: key }, { t: "   " });
   }
-  return <Lines lines={[line]} width={size} bg={theme.side} />;
+  return (
+    <Box>
+      <Zone onMouse={({ kind, x, quick }) => {
+        const key = kind === "down" ? keyAt(line, x) : undefined;
+        if (key && !(quick && (key === "y" || key === "n"))) model.mouse.press(key);
+      }}>
+        <Lines lines={[line]} width={size} bg={theme.side} />
+      </Zone>
+      {eyes ? <SmallEyes /> : null}
+    </Box>
+  );
 }
 
-/** Ink drops the terminal's focus reports, so they are heard as the keys are read. Returns how to stop. */
-export function hearFocus(stdin: { read: (size?: number) => unknown }, model: Model): () => void {
-  const { read } = stdin;
-  stdin.read = function (size) {
-    const chunk = read.call(this, size);
-    const last = chunk === null ? undefined : String(chunk).match(/\x1b\[[IO]/g)?.at(-1);
+/** Ink drops the terminal's focus and mouse reports, so they are heard as the keys are read. Returns how to stop. */
+export function hearTerminal(stdin: Parameters<Model["mouse"]["listen"]>[0], model: Model): () => void {
+  return model.mouse.listen(stdin, (chunk) => {
+    const last = chunk.match(/\x1b\[[IO]/g)?.at(-1);
     if (last) model.focusChanged(last === "\x1b[I");
-    return chunk;
-  };
-  return () => void (stdin.read = read);
+  });
 }
 
 /** The full-screen app until Owner leaves. Resolves with a last message to print, if any. */
 export async function runApp(api: Api, prefs: Prefs, start?: { chat?: string }): Promise<string | undefined> {
   if (start?.chat) prefs.place = start.chat;
   const model = new Model(api, prefs);
-  const deafen = hearFocus(process.stdin, model);
+  const deafen = hearTerminal(process.stdin, model);
   const app = render(<ModelProvider value={model}><App /></ModelProvider>, { alternateScreen: true, exitOnCtrlC: false, incrementalRendering: true, patchConsole: true });
   // Reports when the window goes to the back, so an open terminal does not hold back the phone's notifications.
   process.stdout.write("\x1b[?1004h");
+  if (prefs.mouse) reportMouse(true);
   let last: string | undefined;
   const leave = (message?: string) => {
     last = message;
     process.stdout.write("\x1b[?1004l");
+    reportMouse(false);
     app.unmount();
   };
   model.onExit = leave;
@@ -277,5 +301,6 @@ export async function runApp(api: Api, prefs: Prefs, start?: { chat?: string }):
   }
   deafen();
   process.stdout.write("\x1b[?1004l");
+  reportMouse(false);
   return last;
 }

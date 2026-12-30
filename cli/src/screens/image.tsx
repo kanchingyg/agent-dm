@@ -9,7 +9,7 @@ import { openLink } from "../mac/system";
 import type { Model } from "../model";
 import type { Session } from "../session";
 import type { SavedMark, Shot } from "../store";
-import { boxLines, Lines, Screen, useKeys, useLoad, useModel, usePasted, Waiting } from "../ui/kit";
+import { boxLines, Lines, Screen, useKeys, useLoad, useModel, usePasted, Waiting, Zone } from "../ui/kit";
 
 async function readImage(path: string): Promise<Raster> {
   try {
@@ -38,7 +38,7 @@ function Images({ chatId, ids }: { chatId: string; ids: number[] }) {
     }
   });
   return (
-    <Screen title={ids.length > 1 ? `Image ${at + 1} of ${ids.length}` : "Image"} keys={`Enter full size${ids.length > 1 ? " · ←→ other images" : ""}`}>
+    <Screen title={ids.length > 1 ? `Image ${at + 1} of ${ids.length}` : "Image"} keys={`Enter full size${ids.length > 1 ? " · ←→ other images" : ""}`} still>
       {(size) => <Sent key={ids[at]} chatId={chatId} id={ids[at]!} {...size} />}
     </Screen>
   );
@@ -129,13 +129,13 @@ function Marker({ session, shot, image }: { session: Session; shot: Shot; image:
   };
 
   return (
-    <Screen title="Mark up" keys={now.note ? "Enter done · Tab next note" : "s done · Enter number · b box · u undo · x remove"} onEscape={() => (now.note || now.corner ? set({ note: null, corner: null }) : close())}>
-      {(size) => <Canvas {...size} image={image} now={now} live={now.corner && next()} type={type} onKey={onKey} />}
+    <Screen title="Mark up" keys={now.note ? "Enter done · Tab next note" : "s done · Enter number · b box · u undo · x remove"} still onEscape={() => (now.note || now.corner ? set({ note: null, corner: null }) : close())}>
+      {(size) => <Canvas {...size} image={image} now={now} live={now.corner && next()} type={type} onKey={onKey} onPlace={(cursor) => (set({ cursor, note: null }), place())} />}
     </Screen>
   );
 }
 
-function Canvas({ width, height, image, now, live, type, onKey }: { width: number; height: number; image: Raster; now: Marking; live: SavedMark | null; type: (box: Edit) => void; onKey: (input: string, key: Press, width: number, small: Raster) => void }) {
+function Canvas({ width, height, image, now, live, type, onKey, onPlace }: { onPlace: (at: Point) => void; width: number; height: number; image: Raster; now: Marking; live: SavedMark | null; type: (box: Edit) => void; onKey: (input: string, key: Press, width: number, small: Raster) => void }) {
   const { theme } = useModel();
   const { marks, cursor, note } = now;
   const under = height > 20 ? 4 : 2;
@@ -149,11 +149,16 @@ function Canvas({ width, height, image, now, live, type, onKey }: { width: numbe
     return [...number, { t: fit(mark.note, width - 6), c: theme.muted }];
   });
   const from = Math.max(0, Math.min(note?.at ?? rows.length, rows.length - under + 1));
-  const hint = live ? "Move to the other corner, then Enter." : "Enter places a number. b starts a box.";
+  const hint = live ? "Move to the other corner, then Enter." : "Click or Enter places a number. b starts a box.";
   const picture = centered(preview(small, image, live ? [...marks, live] : marks, note ? undefined : cursor), small.width, width);
   return (
     <>
-      <Lines lines={picture} width={width} height={height - under} />
+      <Zone onMouse={({ kind, x, y }) => {
+        const at = { x: ((x - ((width - small.width) >> 1) + 0.5) * image.width) / small.width, y: ((y * 2 + 1) * image.height) / small.height };
+        if (kind === "down" && at.x >= 0 && at.x <= image.width && at.y <= image.height) onPlace(at);
+      }}>
+        <Lines lines={picture} width={width} height={height - under} />
+      </Zone>
       <Lines lines={[[], ...(live || !rows.length ? [[{ t: hint, c: theme.muted }]] : rows.slice(from, from + under - 1))]} width={width} height={under} />
     </>
   );

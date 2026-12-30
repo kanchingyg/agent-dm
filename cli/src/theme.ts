@@ -1,9 +1,13 @@
 /** The web app's own colors. Chalk maps them to 256 or 16 colors where the terminal has no more. */
-export type Theme = Record<"bg" | "side" | "panel" | "hover" | "line" | "fg" | "muted" | "mark" | "accent" | "onAccent" | "link" | "err" | "ok" | "warn", string>;
+export type Theme = Record<"bg" | "side" | "panel" | "hover" | "line" | "fg" | "muted" | "mark" | "accent" | "onAccent" | "link" | "err" | "ok" | "warn", string> & {
+  /** Blues that 256 colors have exactly: behind the item under the cursor, and the towers from the floor up. */
+  glow: string[];
+  sky: string[];
+};
 
 export const THEMES: Record<"dark" | "light", Theme> = {
-  dark: { bg: "#161412", side: "#1c1917", panel: "#24211e", hover: "#3a342e", line: "#4a433b", fg: "#f5f0e8", muted: "#a8a29e", mark: "#d6d3d1", accent: "#f5f0e8", onAccent: "#1c1917", link: "#7aa7ff", err: "#fca5a5", ok: "#86efac", warn: "#fcd34d" },
-  light: { bg: "#f7f4ee", side: "#efeae1", panel: "#fffdf9", hover: "#e0d8c9", line: "#c9bfae", fg: "#1c1917", muted: "#57534e", mark: "#44403c", accent: "#1c1917", onAccent: "#faf7f2", link: "#1d4ed8", err: "#b42318", ok: "#3f7330", warn: "#92400e" },
+  dark: { bg: "#161412", side: "#1c1917", panel: "#24211e", hover: "#3a342e", line: "#4a433b", fg: "#f5f0e8", muted: "#a8a29e", mark: "#d6d3d1", accent: "#f5f0e8", onAccent: "#1c1917", link: "#7aa7ff", err: "#fca5a5", ok: "#86efac", warn: "#fcd34d", glow: ["#005faf", "#00005f"], sky: ["#00005f", "#000087", "#0000af", "#005fd7", "#0087ff", "#5fafff", "#87d7ff"] },
+  light: { bg: "#f7f4ee", side: "#efeae1", panel: "#fffdf9", hover: "#e0d8c9", line: "#c9bfae", fg: "#1c1917", muted: "#57534e", mark: "#44403c", accent: "#1c1917", onAccent: "#faf7f2", link: "#1d4ed8", err: "#b42318", ok: "#3f7330", warn: "#92400e", glow: ["#87afff", "#afd7ff"], sky: ["#d7d7ff", "#afd7ff", "#87afff", "#5f87ff"] },
 };
 
 const HUES = {

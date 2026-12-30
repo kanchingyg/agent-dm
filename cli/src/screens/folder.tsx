@@ -8,7 +8,8 @@ import { type Edit, edit, insert, newLine, press, rowOf, rows } from "../edit";
 import { type Line, wrap } from "../lines";
 import type { Model } from "../model";
 import type { Chat, FolderDoc, FolderFile } from "../types";
-import { boxLines, confirm, Form, Lines, List, Screen, useKeys, useLoad, useModel, usePasted, Waiting } from "../ui/kit";
+import { boxLines, confirm, Form, Lines, List, Screen, useKeys, useLoad, useModel, usePasted, Waiting, Zone, hints } from "../ui/kit";
+import { keyAt, reportMouse } from "../mouse";
 import { when } from "../time";
 import { openReader } from "./room";
 
@@ -230,7 +231,12 @@ function Editor({ sheet }: { sheet: Sheet }) {
   const outside = () =>
     work(model, sheet, async () => {
       let next: string | null = null;
-      await suspendTerminal(async () => void (next = await editOutside(editor!, sheet.box.text)));
+      if (model.prefs.mouse) reportMouse(false);
+      try {
+        await suspendTerminal(async () => void (next = await editOutside(editor!, sheet.box.text)));
+      } finally {
+        if (model.prefs.mouse) reportMouse(true);
+      }
       if (next === null) sheet.notice = { text: "The editor closed with an error. Your text did not change.", bad: true };
       else if (next !== sheet.box.text) sheet.box = { text: next, at: 0 };
     });
@@ -254,12 +260,12 @@ function Editor({ sheet }: { sheet: Sheet }) {
     confirm(model, `Leave ${sheet.name}? Your text that is not saved will be lost.`, "Leave without saving", () => model.pop());
   };
   return (
-    <Screen title={sheet.id ? sheet.name : `New file · ${sheet.name}`} keys="Ctrl+S save" onEscape={leave}>
+    <Screen title={sheet.id ? sheet.name : `New file · ${sheet.name}`} keys="Ctrl+S save" onEscape={leave} still>
       {({ width, height }) => {
         if (!sheet.ready) return <Waiting error={sheet.notice.text} width={width} />;
         const state = [sheet.id ? `Version ${sheet.version} · ${sheet.by}` : "New", sheet.busy ? "Working…" : dirty ? "Not saved" : ""].filter(Boolean).join(" · ");
         const notice = sheet.notice.text ? wrap([{ t: sheet.notice.text, c: sheet.notice.bad ? theme.err : theme.ok }], width) : [];
-        const help = wrap([{ t: ["Ctrl+P preview", sheet.id && "Ctrl+R history", sheet.conflict && "Ctrl+O saved copy", editor && "Ctrl+E your editor"].filter(Boolean).join(" · "), c: theme.muted }], width);
+        const help = wrap(hints(["Ctrl+P preview", sheet.id && "Ctrl+R history", sheet.conflict && "Ctrl+O saved copy", editor && "Ctrl+E your editor"].filter(Boolean).join(" · "), theme), width);
         size.width = width;
         size.height = Math.max(3, height - 1 - notice.length - help.length);
         const { lines, top } = view(sheet.box, sheet.top, width, size.height, theme);
@@ -267,8 +273,8 @@ function Editor({ sheet }: { sheet: Sheet }) {
         return (
           <>
             <Lines lines={[[{ t: state, c: theme.muted }]]} width={width} />
-            <Lines lines={lines} width={width} height={size.height} bg={theme.panel} />
-            <Lines lines={[...notice, ...help]} width={width} />
+            <Zone onMouse={({ kind, by }) => kind === "wheel" && change(movePage(sheet.box, by * 3, size.width, size.height))}><Lines lines={lines} width={width} height={size.height} bg={theme.panel} /></Zone>
+            <Zone onMouse={({ kind, x, y }) => kind === "down" && model.mouse.press(keyAt(help[y - notice.length], x) ?? "")}><Lines lines={[...notice, ...help]} width={width} /></Zone>
           </>
         );
       }}

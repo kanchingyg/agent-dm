@@ -8,7 +8,7 @@ import { Api } from "../src/api";
 import { lineWidth } from "../src/lines";
 import { Model } from "../src/model";
 import { loadPrefs } from "../src/store";
-import { App, hearFocus } from "../src/ui/app";
+import { App, hearTerminal } from "../src/ui/app";
 import { ModelProvider } from "../src/ui/kit";
 import { canResend, cardState } from "../src/ui/message";
 import type { Task } from "../src/types";
@@ -91,7 +91,7 @@ beforeEach(async () => {
   stdout.columns = 120;
   model = new Model(new Api("http://dm.test", KEY, backend.fetcher), { ...loadPrefs(), place: "c1" });
   app = render(<ModelProvider value={model}><App /></ModelProvider>, { stdout: stdout as never, stdin: stdin as never, exitOnCtrlC: false, interactive: true, patchConsole: false });
-  deafen = hearFocus(stdin, model);
+  deafen = hearTerminal(stdin, model);
   void model.start();
   await until("Push abc to main");
 });
@@ -179,4 +179,54 @@ test("a window in the back stops telling the server that Owner is looking", asyn
   expect(model.present).toBe(true);
   expect(backend.calls.slice(before).some((call) => call.path.endsWith("/messages"))).toBe(true);
   expect(model.session.box.text).toBe("");
+});
+
+/** Sends what a terminal sends for the mouse over the first place `text` is drawn. */
+async function mouse(text: string, code = 0) {
+  await settle(60);
+  const lines = Bun.stripANSI(frame).split("\n");
+  const y = lines.findIndex((line) => line.includes(text));
+  expect(y).toBeGreaterThanOrEqual(0);
+  const x = lineWidth([{ t: lines[y]!.slice(0, lines[y]!.indexOf(text)) }]) + 1;
+  const at = `${x};${y + 1}`;
+  await type(`\x1b[<${code};${at}M`, ...(code ? [] : [`\x1b[<0;${at}m`]));
+}
+
+test("a click opens a chat, runs a menu item and presses a button, and no report is typed", async () => {
+  await mouse("Second room");
+  await settle(100);
+  expect(model.session.chatId).toBe("c2");
+  await mouse("menu");
+  await until("◉ Chats");
+  await settle(400);
+  await mouse("○ System");
+  await until("Light or dark");
+  const before = model.mode;
+  await mouse("Light or dark");
+  expect(model.mode).not.toBe(before);
+  expect(model.screens).toEqual([]);
+  await type("hi", "\x1b[<35;3", ";4M"); // a report cut in half
+  expect(model.session.box.text).toBe("hi");
+  await settle(400);
+  await mouse("Send");
+  await settle(100);
+  expect(sent().length).toBe(1);
+});
+
+test("a card takes two separate clicks on Yes, and a double click is not a yes", async () => {
+  await mouse("Yes");
+  expect(model.session.selected).toBe(3);
+  await mouse("y Yes");
+  expect(answers()).toEqual([]);
+  await settle(450);
+  await mouse("y Yes");
+  await settle(80);
+  expect(answers()).toEqual([{ method: "PUT", path: "/api/chats/c1/messages/3/approval", body: { yes: true } }]);
+});
+
+test("a click right after a screen opens does nothing", async () => {
+  model.push(null);
+  model.pop();
+  await mouse("Second room");
+  expect(model.session.chatId).toBe("c1");
 });

@@ -1,10 +1,12 @@
-import { Box, Text, useInput, usePaste, useWindowSize } from "ink";
+import { Box, type BoxProps, type DOMElement, Text, useInput, usePaste, useWindowSize } from "ink";
 import { createContext, type ReactNode, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { describe } from "../api";
 import { clean } from "../clean";
 import { edit, type Edit, newLine, type Press, press, rowOf, rows } from "../edit";
-import { fit, letters, type Line, paintLine, width, wrap } from "../lines";
+import { cut, fit, ground, letters, type Line, lineWidth, paintLine, width, wrap } from "../lines";
 import type { Model } from "../model";
+import { glow, sweep, towers } from "../motion";
+import { keyAt, bytesOf, type MouseEvent, rectOf } from "../mouse";
 
 const ModelContext = createContext<Model>(null!);
 export const ModelProvider = ModelContext.Provider;
@@ -37,6 +39,39 @@ export function usePasted(handler: (text: string) => void, active = true): void 
   usePaste((text) => handler(clean(text)), { isActive: front && active });
 }
 
+/** A count that goes up while someone is looking, for animations. */
+export function useTick(ms: number, on = true): number {
+  const front = useContext(ActiveContext);
+  const model = useContext(ModelContext);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!on || !front) return;
+    const timer = setInterval(() => model.lively && setTick((now) => now + 1), ms);
+    return () => clearInterval(timer);
+  }, [ms, on, front]);
+  return tick;
+}
+
+/** A box that hears the mouse while its screen is in front. `place` gives its spot on the window. */
+export function Zone({ onMouse, place, children, ...box }: BoxProps & { onMouse?: (event: MouseEvent) => void; place?: { current: DOMElement | null }; children: ReactNode }) {
+  const model = useContext(ModelContext);
+  const own = useRef<DOMElement>(null);
+  const node = place ?? own;
+  const now = useRef({ onMouse, front: true });
+  now.current = { onMouse, front: useContext(ActiveContext) };
+  useEffect(() => model.mouse.add({ node: () => node.current, front: () => now.current.front && !!now.current.onMouse, on: (event) => now.current.onMouse?.(event) }), []);
+  return <Box ref={node as never} flexDirection="column" {...box}>{children}</Box>;
+}
+
+/** Hints like "Enter open · s save", where clicking one presses its key. */
+export function hints(text: string, theme: Model["theme"]): Line {
+  return text.split(" · ").flatMap((part, i): Line => {
+    const name = part.split(" ").find((word) => bytesOf(word) !== undefined && (word.length > 1 || word === part.split(" ")[0]));
+    const sign = name === "Enter" ? { t: "✕ ", c: theme.link } : name === "Esc" ? { t: "○ ", c: theme.err } : { t: "" };
+    return [{ t: i ? "   " : "" }, { ...sign, b: true, k: name }, { t: part, c: theme.muted, k: name }];
+  });
+}
+
 /** Lines filling exactly `width` columns, and `height` rows when given. */
 export function Lines({ lines, width: size, height, fg, bg }: { lines: Line[]; width: number; height?: number; fg?: string; bg?: string }) {
   const { theme } = useModel();
@@ -60,7 +95,7 @@ export function boxLines(value: Edit, size: number, max: number, { focused, plac
 }
 
 /** A screen over the chat: a title, its content and one line of keys. Esc closes it unless `onEscape` says otherwise. */
-export function Screen({ title, keys = "", children, onEscape }: { title: string; keys?: string; children: (size: { width: number; height: number }) => ReactNode; onEscape?: () => void }) {
+export function Screen({ title, keys = "", children, onEscape, still = false }: { title: string; keys?: string; /** No animation behind, for a screen full of text. */ still?: boolean; children: (size: { width: number; height: number }) => ReactNode; onEscape?: () => void }) {
   const model = useModel();
   const { theme } = model;
   const { columns, rows: high } = useWindowSize();
@@ -71,27 +106,43 @@ export function Screen({ title, keys = "", children, onEscape }: { title: string
   const wide = Math.max(10, outer - 4);
   const height = Math.max(3, high - 4 - (model.status.text ? 1 : 0));
   const border = { t: "│", c: theme.line };
-  const edge = (left: string, text: string, right: string): Line => {
-    const label = text ? ` ${fit(text, outer - 6)} ` : "";
-    return [{ t: `${left}─`, c: theme.line }, { t: label, b: true, c: left === "╭" ? theme.accent : theme.muted }, { t: `${"─".repeat(Math.max(0, outer - 3 - width(label)))}${right}`, c: theme.line }];
-  };
-  const side = Array.from({ length: height + 1 }, (): Line => [border]);
+  const top = `${"─".repeat(Math.max(0, outer - 5 - width(fit(title, outer - 6))))}╮`;
+  const foot: Line = [{ t: "╰─ ", c: theme.line }, ...cut(hints([keys, "Esc back"].filter(Boolean).join(" · "), theme), outer - 5), { t: " " }];
+  const under = `${"─".repeat(Math.max(0, outer - 1 - lineWidth(foot)))}╯`;
+  const tick = useTick(110, !still);
+  const opening = useOpening();
+  const tall = Math.max(1, Math.ceil((height + 1) * opening));
+  const side = Array.from({ length: tall }, (): Line => [border]);
+  const sky = Math.min(9, height - 3);
   return (
-    <Box width={columns} height={high} justifyContent="center" backgroundColor={theme.bg}>
+    <Box width={columns} height={high} justifyContent="center" backgroundColor={ground(theme.bg)}>
       <Box flexDirection="column" width={outer}>
-        <Lines lines={[edge("╭", title, "╮")]} width={outer} />
+        <Lines lines={[[{ t: "╭─", c: theme.line }, { t: ` ${fit(title, outer - 6)} `, b: true, c: theme.accent }, ...(still ? [{ t: top, c: theme.line }] : sweep(top, width(title) + 4, outer, tick, theme))]]} width={outer} />
         <Box>
           <Lines lines={side} width={1} />
-          <Box flexDirection="column" width={wide + 2} height={height + 1} paddingX={1} overflow="hidden" backgroundColor={theme.bg}>
+          <Box flexDirection="column" width={wide + 2} height={tall} paddingX={1} overflow="hidden" backgroundColor={ground(theme.bg)}>
+            {still || sky < 3 || opening < 1 || !model.prefs.motion ? null : <Box position="absolute" top={height + 1 - sky} left={1}><Lines lines={towers(wide, sky, tick, theme)} width={wide} /></Box>}
             {children({ width: wide, height })}
           </Box>
           <Lines lines={side} width={1} />
         </Box>
         {model.status.text ? <Lines lines={[[border, { t: ` ${fit(model.status.text, wide)}`, c: model.status.bad ? theme.err : theme.ok }]]} width={outer} /> : null}
-        <Lines lines={[edge("╰", [keys, "Esc back"].filter(Boolean).join(" · "), "╯")]} width={outer} />
+        <Zone onMouse={({ kind, x }) => kind === "down" && model.mouse.press(keyAt(foot, x) ?? "")}><Lines lines={[[...foot, { t: under, c: theme.line }]]} width={outer} /></Zone>
       </Box>
     </Box>
   );
+}
+
+/** From 0 to 1 as a screen opens. */
+function useOpening(): number {
+  const { motion } = useModel().prefs;
+  const [step, setStep] = useState(motion ? 1 : 5);
+  useEffect(() => {
+    if (step >= 5) return;
+    const timer = setTimeout(() => setStep(step + 1), 35);
+    return () => clearTimeout(timer);
+  }, [step]);
+  return 1 - (1 - step / 5) ** 2;
 }
 
 /** Scrollable lines. `make` gets the width, so they wrap again on a resize. */
@@ -103,18 +154,19 @@ export function Scroll({ make, width: size, height, active = true, end = false }
   const at = Math.min(top, last);
   const place = useRef(at); // several keys can arrive before the next drawing
   place.current = at;
+  const move = (by: number) => setTop((place.current = Math.max(0, Math.min(last, place.current + by))));
   useKeys((input, key) => {
     const at = place.current;
     const by = key.upArrow || input === "k" ? -1 : key.downArrow || input === "j" ? 1 : key.pageUp || input === "b" ? -(height - 1) : key.pageDown || input === " " ? height - 1 : key.home || input === "g" ? -at : key.end || input === "G" ? last - at : 0;
-    if (by) setTop((place.current = Math.max(0, Math.min(last, at + by))));
+    if (by) move(by);
   }, active);
   const thumb = last ? Math.max(1, Math.round((height * height) / lines.length)) : 0;
   const from = last ? Math.round((at / last) * (height - thumb)) : 0;
   return (
-    <Box>
+    <Zone flexDirection="row" onMouse={({ kind, by }) => kind === "wheel" && move(by * 3)}>
       <Lines lines={lines.slice(at, at + height)} width={size - 1} height={height} />
       <Lines lines={Array.from({ length: height }, (_, i): Line => (thumb ? [{ t: i >= from && i < from + thumb ? "┃" : "│", c: i >= from && i < from + thumb ? theme.mark : theme.line }] : []))} width={1} />
-    </Box>
+    </Zone>
   );
 }
 
@@ -130,15 +182,22 @@ export type Item = {
 };
 /** A list to choose from. Arrows move, Enter picks; `onKey` gets every other key with the item under the cursor. */
 export function List({ items, width: size, height, onPick, onKey, empty = "Nothing here.", active = true, bg: ground }: { bg?: string; items: Item[]; width: number; height: number; onPick?: (item: Item) => void; onKey?: (input: string, key: Press, item: Item | undefined) => void; empty?: string; active?: boolean }) {
-  const { theme } = useModel();
+  const model = useModel();
+  const { theme } = model;
   const [at, setAt] = useState<string | null>(null);
   const found = items.findIndex((item) => item.id === at);
   // Where the cursor is: for when its item goes away, and for several keys arriving before the next drawing.
   const place = useRef(0);
   const now = found >= 0 ? found : Math.min(place.current, Math.max(0, items.length - 1));
   place.current = now;
+  const node = useRef<DOMElement>(null);
+  const [over, setOver] = useState<string | null>(null); // under the pointer in a list that does not have the keys
+  // The first line shown. It follows the cursor, except after the mouse: a list must not move under the pointer.
+  const looked = useRef(0); // the cursor's row, for the eyes
+  const view = useRef({ top: 0, follow: true, look: false });
   useKeys((input, key) => {
     const now = place.current;
+    view.current.follow = view.current.look = true;
     const page = Math.max(1, (height >> 1) - 1);
     const by = key.upArrow ? -1 : key.downArrow ? 1 : key.pageUp ? -page : key.pageDown ? page : key.home ? -now : key.end ? items.length : 0;
     if (by) {
@@ -149,23 +208,57 @@ export function List({ items, width: size, height, onPick, onKey, empty = "Nothi
       if (item) onPick?.(item);
     } else onKey?.(input, key, items[now]);
   }, active);
+  useEffect(() => {
+    const rect = view.current.look && active ? rectOf(node.current) : null;
+    view.current.look = false;
+    if (rect) model.mouse.look(rect.x + 8, rect.y + looked.current);
+  }, [now, active]);
   if (!items.length) return <Lines lines={wrap([{ t: empty, c: theme.muted }], size)} width={size} bg={ground} />;
   const lines: Line[] = [];
+  const owner: number[] = []; // which item each line belongs to
   let from = 0;
   let to = 0;
   items.forEach((item, i) => {
-    if (item.group && item.group !== items[i - 1]?.group) lines.push(...(lines.length ? [[]] : []), [{ t: item.group, c: theme.muted, b: true }]);
     if (i === now) from = lines.length;
+    if (item.group && item.group !== items[i - 1]?.group) lines.push(...(lines.length ? [[]] : []), [{ t: item.group, c: theme.muted, b: true }]);
+    const start = lines.length;
     const mark = i === now && active;
-    const bg = mark ? theme.hover : undefined;
+    const bg = item.id === over && !mark ? theme.hover : undefined;
     const title = fit(item.title, size - 2);
     const inline = item.note && width(title) + width(item.note) + 5 <= size;
-    lines.push([{ t: mark ? "▌ " : "  ", c: theme.mark, bg }, { t: title, b: mark, c: item.color, bg }, ...(inline ? [{ t: `  ${item.note}`, c: theme.muted, bg }] : []), ...(mark ? [{ t: " ".repeat(Math.max(0, size - 2 - width(title) - (inline ? width(item.note!) + 2 : 0))), bg }] : [])]);
+    const row: Line = [{ t: mark ? "▌ " : "  ", c: theme.mark, bg }, { t: title, b: mark, c: item.color, bg }, ...(inline ? [{ t: `  ${item.note}`, c: theme.muted, bg }] : []), ...(bg ? [{ t: " ".repeat(Math.max(0, size - 2 - width(title) - (inline ? width(item.note!) + 2 : 0))), bg }] : [])];
+    lines.push(mark ? glow(row, size, theme, ground ?? theme.bg) : row);
     if (item.note && !inline) lines.push(...wrap([{ t: size < 40 ? fit(item.note, size - 4) : item.note, c: theme.muted }], size - 4).slice(0, 2).map((line): Line => [{ t: mark ? "▌   " : "    ", c: theme.mark }, ...line]));
     if (i === now) to = lines.length;
+    for (let line = start; line < lines.length; line++) owner[line] = i;
   });
-  const top = Math.max(0, Math.min(from - Math.max(1, (height - (to - from)) >> 1), lines.length - height));
-  return <Lines lines={lines.slice(top, top + height)} width={size} height={height} bg={ground} />;
+  const last = Math.max(0, lines.length - height);
+  let top = view.current.top;
+  if (view.current.follow) top = Math.max(Math.min(top, from), to - height);
+  top = view.current.top = Math.max(0, Math.min(top, last));
+  looked.current = from - top;
+  const onMouse = ({ kind, y, by }: MouseEvent) => {
+    if (kind === "leave") return setOver(null);
+    view.current.follow = false;
+    if (kind === "wheel") {
+      view.current.top = Math.max(0, Math.min(last, top + by * 3));
+      return model.changed();
+    }
+    const i = owner[top + y];
+    const item = i === undefined ? undefined : items[i];
+    if (!active) setOver(item?.id ?? null);
+    if (!item) return;
+    if (active && i !== place.current) {
+      place.current = i!;
+      setAt(item.id);
+    }
+    if (kind === "down") onPick?.(item);
+  };
+  return (
+    <Zone onMouse={onMouse} place={node}>
+      <Lines lines={lines.slice(top, top + height)} width={size} bg={ground} />
+    </Zone>
+  );
 }
 
 export type Field =
@@ -241,14 +334,16 @@ export function Form({ fields, submit, onSubmit, width: size, active = true }: {
     change(field.id, { text: old.slice(0, caret) + more + old.slice(caret), at: caret + more.length }, field.max);
   }, active);
   const lines: Line[] = [];
+  const owner: number[] = []; // which field each line belongs to
   fields.forEach((one, i) => {
+    const start = lines.length;
     const value = values[one.id]!;
     const focused = i === shown && active;
     const bar = { t: focused ? "▌ " : "  ", c: theme.mark };
     if (one.type === "toggle") lines.push([bar, { t: `${value.text ? "[x]" : "[ ]"} ${one.label}`, b: focused }]);
     else {
       lines.push([bar, { t: one.label, c: theme.muted }]);
-      if (one.type === "choice") lines.push(...wrap(one.options.flatMap((option) => [{ t: `${option.value === value.text ? "●" : "○"} ${option.label}`.replace(/ /g, "\u00a0"), b: option.value === value.text, c: option.value === value.text ? theme.accent : theme.muted }, { t: "   " }]), size - 2).map((line): Line => [bar, ...line.map((seg) => ({ ...seg, t: seg.t.replace(/\u00a0/g, " ") }))]));
+      if (one.type === "choice") lines.push(...wrap(one.options.flatMap((option) => [{ t: `${option.value === value.text ? "●" : "○"} ${option.label}`.replace(/ /g, "\u00a0"), b: option.value === value.text, c: option.value === value.text ? theme.accent : theme.muted, k: option.value }, { t: "   " }]), size - 2).map((line): Line => [bar, ...line.map((seg) => ({ ...seg, t: seg.t.replace(/\u00a0/g, " ") }))]));
       else {
         const shown = boxLines(value, size - 4, one.type === "long" ? (one.rows ?? 5) : 1, { focused, placeholder: one.placeholder, mask: one.type === "secret", theme });
         for (const line of shown) {
@@ -258,12 +353,24 @@ export function Form({ fields, submit, onSubmit, width: size, active = true }: {
       }
     }
     if (one.hint) lines.push(...wrap([{ t: one.hint, c: theme.muted }], size - 4).map((line): Line => [{ t: "  " }, ...line]));
+    for (let line = start; line < lines.length; line++) owner[line] = i;
     lines.push([]);
   });
   const onButton = shown === fields.length && active;
+  owner[lines.length] = fields.length;
   lines.push([{ t: onButton ? "▌ " : "  ", c: theme.mark }, { t: ` ${state.busy ? "Working…" : submit} `, b: true, ...(onButton ? { bg: theme.accent, c: theme.onAccent } : { bg: theme.hover }) }]);
   if (state.error) lines.push(...wrap([{ t: state.error, c: theme.err }], size - 2).map((line): Line => [{ t: "  " }, ...line]));
-  return <Lines lines={lines} width={size} />;
+  const onMouse = ({ kind, x, y }: MouseEvent) => {
+    const i = owner[y];
+    if (kind !== "down" || i === undefined) return;
+    setAt((place.current = i));
+    const field = fields[i];
+    if (!field) return void send();
+    if (field.type === "toggle") change(field.id, edit(values[field.id]!.text ? "" : "1"));
+    const option = field.type === "choice" ? keyAt(lines[y], x) : undefined;
+    if (option !== undefined) change(field.id, edit(option));
+  };
+  return <Zone onMouse={onMouse}><Lines lines={lines} width={size} /></Zone>;
 }
 
 /** Asks before something that cannot be taken back. No is what Enter does first. */

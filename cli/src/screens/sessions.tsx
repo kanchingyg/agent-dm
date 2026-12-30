@@ -61,7 +61,7 @@ function OneSession({ of: t }: { of: Transcript }) {
     }
   });
   return (
-    <Screen title={[t.tool, t.place].filter(Boolean).join(" · ")} keys="↑↓ PgUp PgDn · s save as .md">
+    <Screen title={[t.tool, t.place].filter(Boolean).join(" · ")} keys="↑↓ scroll · s save as .md" still>
       {({ width, height }) => (data ? <Entries entries={data} width={width} height={height} /> : <Waiting error={error} width={width} />)}
     </Screen>
   );

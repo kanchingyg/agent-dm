@@ -2,7 +2,7 @@ import chalk from "chalk";
 import stringWidth from "string-width";
 
 /** A piece of one line, and a line of a screen. Everything drawn is made of these, so scrolling and wrapping are plain arithmetic. */
-export type Seg = { t: string; c?: string; bg?: string; b?: boolean; i?: boolean; u?: boolean; inv?: boolean };
+export type Seg = { t: string; c?: string; bg?: string; b?: boolean; i?: boolean; u?: boolean; inv?: boolean; /** The key a click on it presses. */ k?: string };
 export type Line = Seg[];
 
 export const width = (text: string): number => (/^[\t\x20-\x7e]*$/.test(text) ? text.length : stringWidth(text.replace(/\t/g, " ")));
@@ -43,7 +43,7 @@ export function wrap(line: Line, max: number, hang: Line = []): Line[] {
   const put = (seg: Seg) => {
     const last = out.at(-1)!;
     const before = last.at(-1);
-    if (before && before.c === seg.c && before.bg === seg.bg && before.b === seg.b && before.i === seg.i && before.u === seg.u && before.inv === seg.inv) last[last.length - 1] = { ...before, t: before.t + seg.t };
+    if (before && before.c === seg.c && before.bg === seg.bg && before.b === seg.b && before.i === seg.i && before.u === seg.u && before.inv === seg.inv && before.k === seg.k) last[last.length - 1] = { ...before, t: before.t + seg.t };
     else last.push(seg);
     used += width(seg.t);
   };
@@ -94,10 +94,25 @@ export function cut(line: Line, max: number): Line {
   return out;
 }
 
+/** The nearest of 256 colors. Chalk's own rounding turns the dark warm grays red, which macOS Terminal showed. */
+export function nearest(hex: string): number {
+  const rgb = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  const cube = [0, 95, 135, 175, 215, 255];
+  const side = rgb.map((value) => cube.reduce((best, level, i) => (Math.abs(level - value) < Math.abs(cube[best]! - value) ? i : best), 0));
+  const gray = Math.max(0, Math.min(23, Math.round((rgb.reduce((sum, value) => sum + value, 0) / 3 - 8) / 10)));
+  const far = (levels: number[]) => levels.reduce((sum, level, i) => sum + (level - rgb[i]!) ** 2, 0);
+  return far(side.map((i) => cube[i]!)) < far([0, 0, 0].map(() => 8 + gray * 10)) ? 16 + 36 * side[0]! + 6 * side[1]! + side[2]! : 232 + gray;
+}
+const codes = new Map<string, number>();
+const code = (hex: string): number => codes.get(hex) ?? codes.set(hex, nearest(hex)).get(hex)!;
+
+/** A color for Ink's own boxes, rounded as `paint` rounds it. */
+export const ground = (hex: string): string => (chalk.level === 2 ? `ansi256(${code(hex)})` : hex);
+
 export function paint({ t, c, bg, b, i, u, inv }: Seg): string {
   let out = t.replace(/\t/g, " "); // a tab moves the cursor by an unknown amount
-  if (c) out = chalk.hex(c)(out);
-  if (bg) out = chalk.bgHex(bg)(out);
+  if (c) out = chalk.level === 2 ? chalk.ansi256(code(c))(out) : chalk.hex(c)(out);
+  if (bg) out = chalk.level === 2 ? chalk.bgAnsi256(code(bg))(out) : chalk.bgHex(bg)(out);
   if (b) out = chalk.bold(out);
   if (i) out = chalk.italic(out);
   if (u) out = chalk.underline(out);

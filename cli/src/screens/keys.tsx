@@ -4,7 +4,7 @@ import { type Line, wrap } from "../lines";
 import { copy } from "../mac/system";
 import type { Model } from "../model";
 import type { Row } from "../setup";
-import { type Field, Form, type Item, Lines, List, Screen, useKeys, useModel } from "../ui/kit";
+import { type Field, Form, type Item, Lines, List, Screen, useKeys, useModel, Zone } from "../ui/kit";
 
 /** Closes this screen wherever it is, since another one may be over it by the time an answer arrives. */
 export function close(model: Model, screen: ReactNode): void {
@@ -18,7 +18,7 @@ export function showRows(model: Model, title: string, rows: Row[]): void {
 }
 function Rows({ title, rows }: { title: string; rows: Row[] }) {
   return (
-    <Screen title={title} keys="↑↓ · Enter copy · PgUp PgDn">
+    <Screen title={title} keys="↑↓ · Enter copy · PgUp · PgDn" still>
       {({ width, height }) => <RowList rows={rows} width={width} height={height} />}
     </Screen>
   );
@@ -55,7 +55,18 @@ function RowList({ rows, width, height }: { rows: Row[]; width: number; height: 
     setNow(next);
     setTop(starts[next]!);
   });
-  return <Lines lines={[...warning, ...lines.slice(at, at + room)]} width={width} height={height} />;
+  return (
+    <Zone onMouse={({ kind, y, by }) => {
+      if (kind === "wheel") return setTop(Math.max(0, Math.min(last, at + by * 3)));
+      const i = starts.findLastIndex((start) => start <= at + y - warning.length);
+      if (kind !== "down" || y < warning.length || i < 0) return;
+      setNow(i);
+      copy(rows[i]!.value);
+      model.say(`Copied: ${rows[i]!.label}`);
+    }}>
+      <Lines lines={[...warning, ...lines.slice(at, at + room)]} width={width} height={height} />
+    </Zone>
+  );
 }
 
 /** One form on its own screen. It closes when `run` is done, and stays with the error when it fails. */

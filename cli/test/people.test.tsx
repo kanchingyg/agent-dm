@@ -78,7 +78,7 @@ async function start(open: (model: Model) => void) {
     const call = `${method} ${new URL(url).pathname}`;
     calls.push(body ? `${call} ${body}` : call);
     return call in answers ? Response.json(answers[call]) : Response.json({ error: { message: "No such chat." } }, { status: 404 });
-  }) as unknown as typeof fetch), { enterSends: true, alerts: false, sidebar: true, drafts: {}, place: "c1" });
+  }) as unknown as typeof fetch), { enterSends: true, alerts: false, sidebar: true, motion: false, mouse: true, drafts: {}, place: "c1" });
   await model.refresh();
   open(model);
   const app = render(<ModelProvider value={model}><Top /></ModelProvider>);

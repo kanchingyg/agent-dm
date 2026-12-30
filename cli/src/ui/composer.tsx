@@ -1,11 +1,15 @@
-import { fit, type Line, lineWidth } from "../lines";
+import { fit, letters, type Line, lineWidth, width } from "../lines";
 import { typedMention } from "../edit";
 import type { Model } from "../model";
 import type { Session } from "../session";
 import { snippet } from "../clean";
 import { dictating } from "../screens/voice";
 import { type Command, commandsFor } from "./commands";
-import { boxLines, Lines, useModel } from "./kit";
+import { rowOf, rows } from "../edit";
+import { keyAt, type MouseEvent, rectOf } from "../mouse";
+import type { DOMElement } from "ink";
+import { useEffect, useRef } from "react";
+import { boxLines, Lines, useModel, Zone } from "./kit";
 
 export type Choice = { label: string; note: string; color?: string; run: () => void };
 
@@ -54,19 +58,52 @@ export function Composer({ session, width: size, height, focused, choices, chose
   const edge = { c: focused ? theme.mark : theme.line };
   const row = (line: Line): Line => [{ t: "│ ", ...edge }, ...line, { t: " ".repeat(Math.max(0, inner - lineWidth(line))) }, { t: " │", ...edge }];
   const files = [...session.shots.map((shot, i) => `▧ ${shot.name || `Image ${i + 1}`}${shot.marks?.length ? " (marked)" : ""}`), ...session.notes.map((note) => `▤ ${note.name}`)];
-  const text = boxLines(session.box, inner - 2, Math.max(1, Math.min(8, Math.floor(height * 0.35))), { focused: focused && !session.sending, placeholder: session.chatId ? "Message" : "Message your agents", theme });
+  const most = Math.max(1, Math.min(8, Math.floor(height * 0.35)));
+  const text = boxLines(session.box, inner - 2, most, { focused: focused && !session.sending, placeholder: session.chatId ? "Message" : "Message your agents", theme });
   const label = session.sending ? " Sending… " : recording ? " ● Listening. Ctrl+R stops " : "";
   const from = Math.max(0, Math.min(chosen - 2, choices.length - 6));
+  const roomy = size >= 44;
+  const buttons: Line = roomy ? [{ t: " + Attach ", c: theme.muted, k: "Ctrl+B" }, { t: "─", ...edge }, { t: recording ? " ■ Stop " : " ● Dictate ", c: recording ? theme.err : theme.muted, k: "Ctrl+R" }] : [];
+  const send: Line = roomy ? [{ t: " ▶ Send ", c: theme.link, b: true, k: "Ctrl+S" }] : [];
   const lines: Line[] = [
     ...choices.slice(from, from + 6).map((choice, i): Line => {
       const on = from + i === chosen;
       return [{ t: on ? " ▌ " : "   ", c: theme.mark, bg: on ? theme.hover : theme.panel }, { t: choice.label, b: on, c: choice.color, bg: on ? theme.hover : theme.panel }, { t: `  ${fit(choice.note, size - lineWidth([{ t: choice.label }]) - 7)}`, c: theme.muted, bg: on ? theme.hover : theme.panel }];
     }),
     [{ t: "╭─", ...edge }, { t: label, c: recording ? theme.err : theme.muted, b: true }, { t: `${"─".repeat(Math.max(0, size - 3 - lineWidth([{ t: label }])))}╮`, ...edge }],
-    ...(session.reply ? [row([{ t: fit(`↳ Replying to ${session.reply.sender === "Owner" ? "yourself" : session.reply.sender}: ${snippet(session.reply.text)}`, inner), c: theme.link }])] : []),
-    ...(files.length ? [row([{ t: fit(files.join("  "), inner), c: theme.link }])] : []),
+    ...(session.reply ? [row([{ t: fit(`↳ Replying to ${session.reply.sender === "Owner" ? "yourself" : session.reply.sender}: ${snippet(session.reply.text)}`, inner - 2), c: theme.link }, { t: " ✕", c: theme.err, k: "unreply" }])] : []),
+    ...(files.length ? [row([{ t: fit(files.join("  "), inner), c: theme.link, k: "Ctrl+B" }])] : []),
     ...text.map((line, i) => row([{ t: i ? "  " : "› ", c: theme.muted }, ...line.map((seg) => (session.sending ? { ...seg, c: theme.muted } : seg))])),
-    [{ t: `╰${"─".repeat(Math.max(0, size - 2))}╯`, ...edge }],
+    [{ t: "╰─", ...edge }, ...buttons, { t: "─".repeat(Math.max(0, size - 4 - lineWidth(buttons) - lineWidth(send))), ...edge }, ...send, { t: "─╯", ...edge }],
   ];
-  return <Lines lines={lines} width={size} />;
+  const node = useRef<DOMElement>(null);
+  const list = rows(session.box.text, Math.max(1, inner - 3)); // as boxLines cuts it
+  const caret = rowOf(list, session.box.at);
+  const top = Math.max(0, caret - most + 1);
+  const textFrom = lines.length - 1 - text.length;
+  useEffect(() => {
+    const rect = focused && session.box.text ? rectOf(node.current) : null;
+    if (rect) session.model.mouse.look(rect.x + 4 + session.box.at - (list[caret]?.from ?? 0), rect.y + textFrom + caret - top);
+  }, [session.box]);
+  const onMouse = ({ kind, x, y }: MouseEvent) => {
+    const { model } = session;
+    if (kind !== "down") return;
+    model.active = Math.max(0, model.panes.indexOf(session));
+    if (y < Math.min(6, choices.length)) return choices[from + y]?.run();
+    model.focus = "box";
+    session.selected = null;
+    model.changed();
+    const key = keyAt(lines[y], x);
+    if (key === "unreply") return session.setReply(null);
+    if (key) return model.mouse.press(key);
+    const row = list[top + y - textFrom];
+    if (y < textFrom || !row) return;
+    let at = row.from;
+    for (const letter of letters(session.box.text.slice(row.from, row.to))) {
+      if (width(session.box.text.slice(row.from, at) + letter) > x - 4) break;
+      at += letter.length;
+    }
+    session.setBox({ ...session.box, at });
+  };
+  return <Zone onMouse={onMouse} place={node}><Lines lines={lines} width={size} /></Zone>;
 }

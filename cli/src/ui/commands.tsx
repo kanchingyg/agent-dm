@@ -1,4 +1,6 @@
 import { copy } from "../mac/system";
+import { Box } from "ink";
+import { useState } from "react";
 import { attach, pasteImage, pathsIn, removeShot } from "../mac/media";
 import type { Model } from "../model";
 import { openFolder } from "../screens/folder";
@@ -10,9 +12,12 @@ import { openShot } from "../screens/image";
 import { toggleDictation } from "../screens/voice";
 import type { Session } from "../session";
 import { forgetKey } from "../keychain";
+import { fit, type Line, width } from "../lines";
+import { reportMouse } from "../mouse";
+import { glow } from "../motion";
 import { forgetPrefs } from "../store";
 import type { Chat } from "../types";
-import { confirm, List, Screen, useModel } from "./kit";
+import { confirm, Lines, List, Screen, useKeys, useModel, Zone } from "./kit";
 import { openChats } from "./chats";
 import { openHelp } from "./help";
 import { turnsOf } from "./message";
@@ -126,6 +131,12 @@ export const COMMANDS: Command[] = [
     model.say(model.prefs.alerts ? "On. You get a notice when an agent writes and this window is not in front." : "Notices off.");
   } },
   { name: "theme", about: "Light or dark", run: ({ model }) => model.set({ theme: model.mode === "dark" ? "light" : "dark" }) },
+  { name: "motion", about: "Animations, on or off", run: ({ model }) => model.set({ motion: !model.prefs.motion }) },
+  { name: "mouse", about: "Clicking, on or off", run: ({ model }) => {
+    model.set({ mouse: !model.prefs.mouse });
+    reportMouse(model.prefs.mouse);
+    model.say(model.prefs.mouse ? "Clicking is on. To select text, hold Fn while you drag (Option in iTerm)." : "Clicking is off, so dragging selects text.");
+  } },
   { name: "sidebar", about: "Show or hide the chat list", run: ({ model }) => model.set({ sidebar: !model.prefs.sidebar }) },
   { name: "copy-chat", about: "Copy this chat's id", chat: true, run: withChat((model, chat) => {
     copy(chat.id);
@@ -140,19 +151,62 @@ export const commandsFor = (session: Session): Command[] => COMMANDS.filter((com
 export function openMenu(session: Session): void {
   session.model.push(<Menu session={session} />);
 }
+const SECTIONS: [string, string[]][] = [
+  ["Chats", ["chats", "new", "search", "side", "close-side"]],
+  ["This chat", COMMANDS.filter((command) => command.chat).map((command) => command.name)],
+  ["Message", ["attach", "paste", "attached", "dictate"]],
+  ["Agents", ["participants", "rules", "sessions"]],
+];
+/** A console's menu: the parts of the app on the left, what each can do on the right. */
 function Menu({ session }: { session: Session }) {
   const model = useModel();
+  const { theme } = model;
   const commands = commandsFor(session);
+  const named = new Set(SECTIONS.flatMap(([, names]) => names));
+  const sections = [
+    ...SECTIONS.map(([title, names]) => ({ title, commands: commands.filter((command) => names.includes(command.name)) })),
+    { title: "System", commands: commands.filter((command) => !named.has(command.name)) },
+  ].filter((section) => section.commands.length);
+  const [at, setAt] = useState(0);
+  const move = (by: number) => setAt((now) => (now + by + sections.length) % sections.length);
+  useKeys((_, key) => {
+    if (key.leftArrow || (key.tab && key.shift)) move(-1);
+    else if (key.rightArrow || key.tab) move(1);
+  });
+  const { title, commands: shown } = sections[at]!;
   return (
-    <Screen title="Menu" keys="↑↓ Enter">
-      {(size) => (
-        <List {...size}
-          items={commands.map((command) => ({ id: command.name, title: command.about, note: command.key ?? `/${command.name}`, group: command.chat ? `This chat: ${session.chat?.title ?? ""}` : undefined })).sort((a, b) => Number(!a.group) - Number(!b.group)).map((item) => ({ ...item, group: item.group ?? "The app" }))}
-          onPick={(item) => {
-            model.pop();
-            commands.find((command) => command.name === item.id)!.run(session, "");
-          }} />
-      )}
+    <Screen title="Menu" keys="←→ part · ↑↓ item · Enter choose">
+      {(size) => {
+        const beside = size.width >= 64;
+        const column = beside ? 20 : size.width;
+        const wide = size.width - (beside ? column + 2 : 0);
+        const tabs = sections.map((section, i): Line => [{ t: `${i === at ? "◉" : "○"} ${section.title} `, b: i === at, c: i === at ? theme.accent : theme.muted }]);
+        const across = tabs.map((tab, i) => (size.width < 56 && i !== at ? [{ ...tab[0]!, t: `○ ${sections[i]!.title.slice(0, 3)} ` }] : tab));
+        const rows: Line[] = beside ? tabs.flatMap((tab, i): Line[] => [[], i === at ? glow([{ t: " " }, ...tab], column, theme, theme.bg) : [{ t: " " }, ...tab]]) : [across.flat(), []];
+        const head: Line[] = beside ? [[], [{ t: fit(title === "This chat" ? (session.chat?.title ?? title) : title, wide), b: true, c: theme.link }], []] : [];
+        return (
+          <Box flexDirection={beside ? "row" : "column"}>
+            <Zone width={column} marginRight={beside ? 2 : 0} onMouse={({ kind, x, y, by }) => {
+              if (kind === "wheel") return move(by);
+              if (kind !== "down") return;
+              let end = 0;
+              const hit = beside ? (y - 1) >> 1 : y ? -1 : across.findIndex((tab) => x < (end += width(tab[0]!.t)));
+              if (hit >= 0 && hit < sections.length) setAt(hit);
+            }}>
+              <Lines lines={rows} width={column} />
+            </Zone>
+            <Box flexDirection="column" width={wide}>
+              {head.length ? <Lines lines={head} width={wide} /> : null}
+              <List key={title} width={wide} height={size.height - (beside ? head.length : 2)}
+                items={shown.map((command) => ({ id: command.name, title: command.about, note: command.key ?? `/${command.name}` }))}
+                onPick={(item) => {
+                  model.pop();
+                  commands.find((command) => command.name === item.id)!.run(session, "");
+                }} />
+            </Box>
+          </Box>
+        );
+      }}
     </Screen>
   );
 }

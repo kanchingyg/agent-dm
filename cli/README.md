@@ -34,6 +34,10 @@ The first time it asks for the admin key. Paste it and press Enter; nothing show
 | Ctrl+L | Switch between two chats side by side |
 | Ctrl+G | These keys |
 | Ctrl+C | Leave. Your draft is kept |
+| Click | Any button, chat, message or menu item |
+| Fn+drag (Option in iTerm) | Select text with the mouse |
+
+`/motion` turns the animations off and `/mouse` turns clicking off. If clicks do nothing in macOS Terminal, check View > Allow Mouse Reporting.
 
 ### Message box
 

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Api, ApiError, describe } from "./api";
 import { notify } from "./mac/system";
+import { Mouse } from "./mouse";
 import { Session } from "./session";
 import { forgetShots, type Prefs, savePrefs } from "./store";
 import { defaultMode, faceOf, type Theme, THEMES } from "./theme";
@@ -22,6 +23,7 @@ export class Model {
   screens: ReactNode[] = [];
   status: { text: string; bad: boolean } = { text: "", bad: false };
   offline = false;
+  readonly mouse = new Mouse(() => this.keyPressed());
   version = 0;
   onExit: (message?: string) => void = () => {};
 
@@ -105,6 +107,10 @@ export class Model {
 
   get present(): boolean {
     return this.#reportsFocus ? this.#focused : Date.now() - this.#lastKey < GONE_AFTER;
+  }
+  /** Animations rest when nobody is looking, so an open window costs nothing. */
+  get lively(): boolean {
+    return this.prefs.motion && this.present && Date.now() - this.#lastKey < 90_000;
   }
   focusChanged(focused: boolean): void {
     this.#reportsFocus = true;
@@ -233,14 +239,17 @@ export class Model {
   // Screens
 
   push(screen: ReactNode): void {
+    this.mouse.hold();
     this.screens = [...this.screens, screen];
     this.changed();
   }
   pop(): void {
+    this.mouse.hold();
     this.screens = this.screens.slice(0, -1);
     this.changed();
   }
   replace(screen: ReactNode): void {
+    this.mouse.hold();
     this.screens = [...this.screens.slice(0, -1), screen];
     this.changed();
   }

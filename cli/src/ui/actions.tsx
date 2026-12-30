@@ -72,7 +72,7 @@ export function messageKey(session: Session, input: string, key: Press): void {
       return void session.answer(message.id, input === "y");
     }
     armed = { key: mark, at: Date.now() };
-    model.say(`${input === "y" ? "Yes" : "No"} to "${card.action}"? Press ${input} again.`);
+    model.say(`${input === "y" ? "Yes" : "No"} to "${card.action}"? Click it or press ${input} again.`);
   }
 }
 

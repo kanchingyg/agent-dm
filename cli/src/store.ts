@@ -13,6 +13,9 @@ export type Prefs = {
   enterSends: boolean;
   alerts: boolean;
   sidebar: boolean;
+  /** Animations, and clicking. */
+  motion: boolean;
+  mouse: boolean;
   place?: string;
   side?: string;
   drafts: Record<string, Draft>;
@@ -20,7 +23,7 @@ export type Prefs = {
 
 export const home = (): string => process.env.AGENTDM_HOME ?? join(homedir(), ".config", "agentdm");
 const file = () => join(home(), "state.json");
-const DEFAULTS: Prefs = { enterSends: true, alerts: false, sidebar: true, drafts: {} };
+const DEFAULTS: Prefs = { enterSends: true, alerts: false, sidebar: true, motion: true, mouse: true, drafts: {} };
 
 /** Only this user can read what lands here. */
 export function writePrivate(path: string, data: string | Uint8Array): void {
@@ -45,9 +48,9 @@ export const savePrefs = (prefs: Prefs): void => writePrivate(file(), JSON.strin
 
 /** Logging out leaves nothing of the chats behind. */
 export function forgetPrefs(): void {
-  const { url, theme, enterSends, alerts, sidebar } = loadPrefs();
+  const { url, theme, enterSends, alerts, sidebar, motion, mouse } = loadPrefs();
   if (existsSync(shotsDir())) rmSync(shotsDir(), { recursive: true, force: true });
-  if (existsSync(file())) savePrefs({ url, theme, enterSends, alerts, sidebar, drafts: {} });
+  if (existsSync(file())) savePrefs({ url, theme, enterSends, alerts, sidebar, motion, mouse, drafts: {} });
 }
 
 export const shotsDir = (): string => join(home(), "drafts");
