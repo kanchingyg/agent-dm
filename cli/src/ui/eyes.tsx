@@ -4,7 +4,7 @@ import type { Line } from "../lines";
 import { aim, EYE, eye, gauge, type Look, mix, smallEyes } from "../motion";
 import { rectOf } from "../mouse";
 import { LOGO, LOGO_SMALL } from "../theme";
-import { ActiveContext, Lines, useModel, useTick, Zone } from "./kit";
+import { ActiveContext, Lines, PLAYS, useModel, useTick, Zone } from "./kit";
 
 /** Eyes that look at the pointer, or at what is being typed or chosen. Left alone they look at you, and around now and then. */
 function useLook(node: { current: DOMElement | null }, reach: [number, number]) {
@@ -15,7 +15,7 @@ function useLook(node: { current: DOMElement | null }, reach: [number, number]) 
   useEffect(() => {
     if (!front) return;
     const timer = setInterval(() => {
-      if (!model.lively) return;
+      if (!model.lively()) return;
       const now = Date.now();
       const rect = rectOf(node.current);
       if (!rect) return;
@@ -70,7 +70,7 @@ export function SmallEyes() {
 /** The DM wordmark with a wave of light through it, and the eyes beside it when there is room. */
 export function Hero({ width: size, small }: { width: number; small: boolean }) {
   const { theme } = useModel();
-  const tick = useTick(110);
+  const tick = useTick(110, true, PLAYS);
   const eyes = !small && size >= 48;
   const total = 13 + (eyes ? EYE * 2 + 6 : 0);
   return (

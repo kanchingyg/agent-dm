@@ -3,7 +3,7 @@ import { Api, ApiError, describe } from "./api";
 import { notify } from "./mac/system";
 import { Mouse } from "./mouse";
 import { Session } from "./session";
-import { forgetShots, type Prefs, savePrefs } from "./store";
+import { forgetShots, type Prefs, mergePrefs } from "./store";
 import { defaultMode, faceOf, type Theme, THEMES } from "./theme";
 import type { Chat, Person } from "./types";
 
@@ -25,6 +25,8 @@ export class Model {
   offline = false;
   readonly mouse = new Mouse(() => this.keyPressed());
   version = 0;
+  /** Set by a screen with unsaved text: true when it asked instead of letting Ctrl+C leave. */
+  asksFirst: (() => boolean) | null = null;
   onExit: (message?: string) => void = () => {};
 
   #listeners = new Set<() => void>();
@@ -35,8 +37,11 @@ export class Model {
   #reportsFocus = false;
   #lastKey = Date.now();
   #newest: Map<string, number> | null = null;
+  /** What this window last read or saved, to save only what it changed. */
+  #saved: Prefs;
 
-  constructor(readonly api: Api, readonly prefs: Prefs) {
+  constructor(readonly api: Api, readonly prefs: Prefs, saved = prefs) {
+    this.#saved = structuredClone(saved);
     this.panes = [new Session(this, prefs.place ?? null)];
     if (prefs.side && prefs.side !== prefs.place) this.panes.push(new Session(this, prefs.side));
   }
@@ -74,7 +79,8 @@ export class Model {
   keepNow(): void {
     if (this.#saving) clearTimeout(this.#saving);
     this.#saving = null;
-    savePrefs(this.prefs);
+    mergePrefs(this.prefs, this.#saved);
+    this.#saved = structuredClone(this.prefs);
   }
   set(change: Partial<Prefs>): void {
     Object.assign(this.prefs, change);
@@ -109,8 +115,8 @@ export class Model {
     return this.#reportsFocus ? this.#focused : Date.now() - this.#lastKey < GONE_AFTER;
   }
   /** Animations rest when nobody is looking, so an open window costs nothing. */
-  get lively(): boolean {
-    return this.prefs.motion && this.present && Date.now() - this.#lastKey < 90_000;
+  lively(within = 90_000): boolean {
+    return this.prefs.motion && this.present && Date.now() - this.#lastKey < within;
   }
   focusChanged(focused: boolean): void {
     this.#reportsFocus = true;

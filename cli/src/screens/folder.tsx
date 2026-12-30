@@ -1,4 +1,5 @@
 import { useApp } from "ink";
+import { useContext, useEffect, useRef } from "react";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,7 @@ import { type Edit, edit, insert, newLine, press, rowOf, rows } from "../edit";
 import { type Line, wrap } from "../lines";
 import type { Model } from "../model";
 import type { Chat, FolderDoc, FolderFile } from "../types";
-import { boxLines, confirm, Form, Lines, List, Screen, useKeys, useLoad, useModel, usePasted, Waiting, Zone, hints } from "../ui/kit";
+import { ActiveContext, boxLines, confirm, Form, Lines, List, Screen, useKeys, useLoad, useModel, usePasted, Waiting, Zone, hints } from "../ui/kit";
 import { keyAt, reportMouse } from "../mouse";
 import { when } from "../time";
 import { openReader } from "./room";
@@ -259,6 +260,18 @@ function Editor({ sheet }: { sheet: Sheet }) {
     if (!dirty) return model.pop();
     confirm(model, `Leave ${sheet.name}? Your text that is not saved will be lost.`, "Leave without saving", () => model.pop());
   };
+  // Ctrl+C asks too, over this screen or its preview. Pressed again on the question, it leaves.
+  const asked = useRef(false);
+  if (useContext(ActiveContext)) asked.current = false;
+  useEffect(() => {
+    model.asksFirst = () => {
+      if (asked.current || sheet.box.text === sheet.saved) return false;
+      asked.current = true;
+      confirm(model, `Quit? Your text in ${sheet.name} that is not saved will be lost.`, "Quit without saving", () => model.quit());
+      return true;
+    };
+    return () => void (model.asksFirst = null);
+  }, []);
   return (
     <Screen title={sheet.id ? sheet.name : `New file · ${sheet.name}`} keys="Ctrl+S save" onEscape={leave} still>
       {({ width, height }) => {

@@ -12,6 +12,7 @@ import { memoryMarkdown } from "../src/screens/room";
 import { near, openFolder, view } from "../src/screens/folder";
 import { THEMES } from "../src/theme";
 import type { Chat } from "../src/types";
+import { App } from "../src/ui/app";
 import { ModelProvider, useModel } from "../src/ui/kit";
 
 const home = mkdtempSync(join(tmpdir(), "agentdm-test-"));
@@ -71,7 +72,7 @@ function Top() {
 }
 
 /** Opens the folder of a pretend server, then its first file. */
-async function opened() {
+async function opened(Shown: () => React.ReactNode = Top) {
   const versions = [file(1, "first"), file(2, "second")];
   const fetcher = (async (input: string, init: RequestInit) => {
     const url = new URL(input);
@@ -89,7 +90,7 @@ async function opened() {
   }) as unknown as typeof fetch;
   const model = new Model(new Api("http://x.test", "test-key", fetcher), { enterSends: true, alerts: false, sidebar: true, motion: false, mouse: true, drafts: {} });
   openFolder(model, { id: "c", title: "Chat" } as Chat);
-  const app = render(<ModelProvider value={model}><Top /></ModelProvider>);
+  const app = render(<ModelProvider value={model}><Shown /></ModelProvider>);
   const type = async (...keys: string[]) => {
     for (const key of keys) {
       app.stdin.write(key);
@@ -151,4 +152,16 @@ test("your own editor changes the text, and its file does not stay", async () =>
   } finally {
     delete process.env.EDITOR;
   }
+});
+
+test("Ctrl+C with unsaved text asks first, and leaves when pressed again", async () => {
+  const { app, type, shown, model } = await opened(App);
+  let left = 0;
+  model.onExit = () => void left++;
+  await type("mine ", "\x03");
+  expect(shown()).toContain("Quit without saving");
+  expect(left).toBe(0);
+  await type("\x03");
+  expect(left).toBe(1);
+  app.unmount();
 });

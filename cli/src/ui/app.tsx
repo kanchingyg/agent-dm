@@ -33,6 +33,10 @@ export function mask(columns: number, panes: number, sidebar: boolean): { side: 
 
 export function App() {
   const model = useModel();
+  // Out here it works over any screen. One with unsaved text asks first.
+  useKeys((input, key) => {
+    if (key.ctrl && input === "c" && !model.asksFirst?.()) model.quit();
+  });
   return (
     <>
       <ActiveContext value={!model.screens.length}>
@@ -74,7 +78,6 @@ function Main() {
 
   useKeys((input, key) => {
     if (key.ctrl) {
-      if (input === "c") return model.quit();
       if (input === "k") {
         if (!side) return openChats(model);
         model.focus = model.focus === "chats" ? "box" : "chats";
@@ -274,12 +277,16 @@ export function hearTerminal(stdin: Parameters<Model["mouse"]["listen"]>[0], mod
 
 /** The full-screen app until Owner leaves. Resolves with a last message to print, if any. */
 export async function runApp(api: Api, prefs: Prefs, start?: { chat?: string }): Promise<string | undefined> {
-  if (start?.chat) prefs.place = start.chat;
-  const model = new Model(api, prefs);
+  const model = new Model(api, start?.chat ? { ...prefs, place: start.chat } : prefs, prefs);
   const deafen = hearTerminal(process.stdin, model);
   const app = render(<ModelProvider value={model}><App /></ModelProvider>, { alternateScreen: true, exitOnCtrlC: false, incrementalRendering: true, patchConsole: true });
   // Reports when the window goes to the back, so an open terminal does not hold back the phone's notifications.
   process.stdout.write("\x1b[?1004h");
+  // However it ends, the shell must not get mouse and focus reports as text.
+  process.once("exit", () => {
+    process.stdout.write("\x1b[?1004l");
+    reportMouse(false);
+  });
   if (prefs.mouse) reportMouse(true);
   let last: string | undefined;
   const leave = (message?: string) => {
@@ -291,7 +298,7 @@ export async function runApp(api: Api, prefs: Prefs, start?: { chat?: string }):
   model.onExit = leave;
   const quit = () => model.quit();
   const crash = () => model.quit("agentdm stopped because of an error. Your draft is kept. Run agentdm again.");
-  process.on("SIGTERM", quit).on("SIGHUP", quit).on("uncaughtException", crash).on("unhandledRejection", crash);
+  process.on("SIGINT", quit).on("SIGTERM", quit).on("SIGHUP", quit).on("uncaughtException", crash).on("unhandledRejection", crash);
   void model.start();
   try {
     await app.waitUntilExit();

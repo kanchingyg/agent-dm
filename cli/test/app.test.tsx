@@ -7,9 +7,9 @@ import { type Instance, render } from "ink";
 import { Api } from "../src/api";
 import { lineWidth } from "../src/lines";
 import { Model } from "../src/model";
-import { loadPrefs } from "../src/store";
+import { forgetPrefs, loadPrefs } from "../src/store";
 import { App, hearTerminal } from "../src/ui/app";
-import { ModelProvider } from "../src/ui/kit";
+import { List, ModelProvider } from "../src/ui/kit";
 import { canResend, cardState } from "../src/ui/message";
 import type { Task } from "../src/types";
 
@@ -229,4 +229,36 @@ test("a click right after a screen opens does nothing", async () => {
   model.pop();
   await mouse("Second room");
   expect(model.session.chatId).toBe("c1");
+});
+
+test("Ctrl+C leaves from a menu too", async () => {
+  let left = 0;
+  model.onExit = () => void left++;
+  await type("\x0f");
+  await until("◉ Chats");
+  await type("\x03");
+  expect(left).toBe(1);
+});
+
+test("wheel turns that arrive together all count", async () => {
+  model.push(<List items={Array.from({ length: 60 }, (_, i) => ({ id: `${i}`, title: `row ${i}.` }))} width={40} height={10} />);
+  await until("row 0.");
+  await type("\x1b[<65;5;5M".repeat(3));
+  await until("row 18.");
+  expect(Bun.stripANSI(frame)).not.toContain("row 8.");
+});
+
+test("two windows keep each other's drafts, and none comes back after logging out", async () => {
+  const other = new Model(model.api, loadPrefs());
+  model.session.setBox({ text: "from one", at: 8 });
+  model.keepNow();
+  other.prefs.drafts.c2 = { text: "from two" };
+  other.set({ alerts: true });
+  model.keepNow();
+  expect(loadPrefs()).toMatchObject({ alerts: true, drafts: { c1: { text: "from one" }, c2: { text: "from two" } } });
+  forgetPrefs();
+  model.session.setBox({ text: "from one, later", at: 0 });
+  model.keepNow();
+  other.keepNow();
+  expect(loadPrefs().drafts).toEqual({});
 });

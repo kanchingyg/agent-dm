@@ -39,14 +39,16 @@ export function usePasted(handler: (text: string) => void, active = true): void 
   usePaste((text) => handler(clean(text)), { isActive: front && active });
 }
 
+/** How long decoration moves after a key or the mouse. Then it holds still, so an open window costs nothing. */
+export const PLAYS = 5_000;
 /** A count that goes up while someone is looking, for animations. */
-export function useTick(ms: number, on = true): number {
+export function useTick(ms: number, on = true, plays?: number): number {
   const front = useContext(ActiveContext);
   const model = useContext(ModelContext);
   const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!on || !front) return;
-    const timer = setInterval(() => model.lively && setTick((now) => now + 1), ms);
+    const timer = setInterval(() => model.lively(plays) && setTick((now) => now + 1), ms);
     return () => clearInterval(timer);
   }, [ms, on, front]);
   return tick;
@@ -109,7 +111,7 @@ export function Screen({ title, keys = "", children, onEscape, still = false }: 
   const top = `${"─".repeat(Math.max(0, outer - 5 - width(fit(title, outer - 6))))}╮`;
   const foot: Line = [{ t: "╰─ ", c: theme.line }, ...cut(hints([keys, "Esc back"].filter(Boolean).join(" · "), theme), outer - 5), { t: " " }];
   const under = `${"─".repeat(Math.max(0, outer - 1 - lineWidth(foot)))}╯`;
-  const tick = useTick(110, !still);
+  const tick = useTick(110, !still, PLAYS);
   const opening = useOpening();
   const tall = Math.max(1, Math.ceil((height + 1) * opening));
   const side = Array.from({ length: tall }, (): Line => [border]);
@@ -241,7 +243,7 @@ export function List({ items, width: size, height, onPick, onKey, empty = "Nothi
     if (kind === "leave") return setOver(null);
     view.current.follow = false;
     if (kind === "wheel") {
-      view.current.top = Math.max(0, Math.min(last, top + by * 3));
+      view.current.top = Math.max(0, Math.min(last, view.current.top + by * 3)); // several can arrive before the next drawing
       return model.changed();
     }
     const i = owner[top + y];

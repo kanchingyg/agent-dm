@@ -18,6 +18,8 @@ export type Prefs = {
   mouse: boolean;
   place?: string;
   side?: string;
+  /** Changes when the drafts are erased, so a window still open does not bring its own back. */
+  erased?: string;
   drafts: Record<string, Draft>;
 };
 
@@ -46,11 +48,27 @@ export function loadPrefs(): Prefs {
 
 export const savePrefs = (prefs: Prefs): void => writePrivate(file(), JSON.stringify(prefs));
 
+/** Saves only what changed since `before`, because another window may have saved its own drafts and settings. */
+export function mergePrefs(prefs: Prefs, before: Prefs): void {
+  const now = loadPrefs();
+  const merge = (to: Record<string, unknown>, mine: Record<string, unknown>, old: Record<string, unknown>) => {
+    for (const key of new Set([...Object.keys(mine), ...Object.keys(old)])) {
+      if (key === "drafts" && to === now) continue;
+      if (JSON.stringify(mine[key]) === JSON.stringify(old[key])) continue;
+      if (mine[key] === undefined) delete to[key];
+      else to[key] = mine[key];
+    }
+  };
+  merge(now, prefs, before);
+  if (now.erased === prefs.erased) merge(now.drafts, prefs.drafts, before.drafts);
+  savePrefs(now);
+}
+
 /** Logging out leaves nothing of the chats behind. */
 export function forgetPrefs(): void {
   const { url, theme, enterSends, alerts, sidebar, motion, mouse } = loadPrefs();
   if (existsSync(shotsDir())) rmSync(shotsDir(), { recursive: true, force: true });
-  if (existsSync(file())) savePrefs({ url, theme, enterSends, alerts, sidebar, motion, mouse, drafts: {} });
+  if (existsSync(file())) savePrefs({ url, theme, enterSends, alerts, sidebar, motion, mouse, erased: crypto.randomUUID(), drafts: {} });
 }
 
 export const shotsDir = (): string => join(home(), "drafts");
