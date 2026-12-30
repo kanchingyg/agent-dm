@@ -3444,7 +3444,7 @@ function onDrag(root, begin) {
     if (!live) {
       const [along, across] = job.axis === "x" ? [dx, dy] : [dy, dx];
       if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
-      if (Math.abs(along) < 1.3 * Math.abs(across) || Math.sign(along) !== job.sign || !e.cancelable) { job = null; return; }
+      if (Math.abs(along) < (job.ratio || 1.3) * Math.abs(across) || Math.sign(along) !== job.sign || !e.cancelable) { job = null; return; }
       live = true;
     }
     e.preventDefault();
@@ -3474,19 +3474,19 @@ function dragSide(opening) {
     } };
 }
 
-// A message dragged to the right is answered.
+// A message dragged to the right is answered. It asks for a straighter, longer drag than the list does: a sloppy scroll must not reply.
 function dragReply(msg) {
   const row = msg.querySelector(".line-row");
   const arrow = el("span", { className: "swipe-icon" }, icon("M9 7 4 12l5 5M4 12h9a7 7 0 0 1 7 7"));
   let ready = false;
-  return { axis: "x", sign: 1, d: 0,
+  return { axis: "x", sign: 1, ratio: 2, d: 0,
     move(d) {
       if (!arrow.isConnected) msg.append(arrow);
-      const by = Math.min(72, Math.max(0, d * 0.7));
+      const by = Math.min(80, Math.max(0, d * 0.7));
       row.style.cssText = "transition:none;transform:translateX(" + by + "px)";
-      arrow.style.opacity = Math.min(1, by / 48);
-      if (by >= 48 && !ready) buzz();
-      ready = by >= 48;
+      arrow.style.opacity = Math.min(1, by / 64);
+      if (by >= 64 && !ready) buzz();
+      ready = by >= 64;
     },
     end(d, speed, cancelled) {
       row.style.cssText = "transition:transform var(--slow) var(--ease)";
@@ -3503,7 +3503,8 @@ onDrag($("app"), (target, x) => {
   const msg = target.closest(".msg");
   // The left third is the list's; further in, a message is answered.
   if (x < innerWidth / 3) return dragSide(true);
-  return msg && dragReply(msg);
+  // The row under it (who saw it, reactions) sits right above the message box, where a thumb rests.
+  return msg && !target.closest(".foot") ? dragReply(msg) : null;
 });
 
 // A dialog closes by dragging it down or pressing outside, unless something typed in it would be lost.
