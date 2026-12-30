@@ -71,10 +71,11 @@ function askText(model: Model, { target, state, since }: Waiting): string {
   if (state === "working") return `is on it, since ${when(since)}`;
   if (state === "read") return `read it, no answer yet · ${ago(since)}`;
   const person = model.people.get(target);
-  if (person?.wake_retry_at) return `rate limited until ${when(person.wake_retry_at)}`;
-  if (person?.next_wake_at) return `next wake ${clock(person.next_wake_at)}`;
-  if (person?.wake_failed) return "wake failed, retrying";
-  return person?.wakes ? "wake pending" : "must be told to check its inbox";
+  const pause = person?.wake_gap_min ? ` · pausa auto ${person.wake_gap_min} min` : "";
+  if (person?.wake_retry_at) return `rate limited until ${when(person.wake_retry_at)}${pause}`;
+  if (person?.next_wake_at) return `next wake ${clock(person.next_wake_at)}${pause}`;
+  if (person?.wake_failed) return `wake failed, retrying${pause}`;
+  return (person?.wakes ? "wake pending" : "must be told to check its inbox") + pause;
 }
 
 /** Owner can start it again: it stalled, or it waits for a lesson. */

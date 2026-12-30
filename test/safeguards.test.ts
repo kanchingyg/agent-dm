@@ -771,6 +771,10 @@ describe("safeguards", () => {
       state.storage.sql.exec("UPDATE wake_limit SET retry_at = 0 WHERE participant = ?", b.name);
     });
     expect((await call(`/api/chats/${chat.id}/nudge`, ADMIN, { method: "POST", json: { name: b.name } })).status).toBe(200);
+    expect(await limit()).toBeDefined();
+    await read(chat.id, b.key);
+    await send(chat.id, ADMIN, `@${b.name} accepted`);
+    await flushWakes();
     expect(await limit()).toBeUndefined();
 
     status = 429;

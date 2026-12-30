@@ -19,7 +19,8 @@ const showKey = (model: Model, { participant: { name }, key }: Made, app: App) =
 function stateOf(p: Person): string {
   if (p.seat) return p.seat === "session" ? "Your session" : p.seat === "guest" ? "Guest" : "";
   if (p.kind === "human") return "Person";
-  return p.wake_retry_at ? `Rate limited until ${when(p.wake_retry_at)}` : p.next_wake_at ? `next wake ${clock(p.next_wake_at)}` : p.wake_failed ? "Wake failed, retrying" : p.silent ? "Pinged, no answer" : p.wakes ? "Wakes on new messages" : "Must be told to check";
+  const state = p.wake_retry_at ? `Rate limited until ${when(p.wake_retry_at)}` : p.next_wake_at ? `next wake ${clock(p.next_wake_at)}` : p.wake_failed ? "Wake failed, retrying" : p.silent ? "Pinged, no answer" : p.wakes ? "Wakes on new messages" : "Must be told to check";
+  return p.wake_gap_min ? `${state} · pausa auto ${p.wake_gap_min} min` : state;
 }
 
 /** What an agent says it is, unless its name or its group already says so. */
@@ -127,17 +128,6 @@ function Pings({ name }: { name: string }) {
         void model.refresh();
         if (!delivered) throw new Notice("Saved, but the test ping was refused. Check the URL and key.");
         model.say("Saved. The test ping was accepted.");
-      },
-    }) },
-    { id: "gap", title: "Wake gap", note: `${p?.wake_gap_min ?? 0} min`, run: () => openForm(model, {
-      title: `Wake gap for ${name}`,
-      fields: [{ id: "gap", label: "Minutes between wakes (0 = off)", value: String(p?.wake_gap_min ?? 0), max: 4 }],
-      submit: "Save",
-      run: async ({ gap }) => {
-        const minutes = Number(gap);
-        if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) throw new Notice("Use a whole number of minutes, from 0 to 1440.");
-        await model.api.setWakeGap(name, minutes);
-        void model.refresh();
       },
     }) },
     ...(p?.wakes ? [{ id: "remove", title: "Remove", color: model.theme.err, run: () => confirm(model, `Remove the pings of ${name}? It must then be told to check.`, "Remove", () => model.change([name], model.api.removeWebhook)) }] : []),
