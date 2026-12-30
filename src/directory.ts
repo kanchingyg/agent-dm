@@ -50,7 +50,7 @@ type ChatRow = {
 
 export type Webhook = { url: string; token: string };
 export type Doorbell = Webhook & { participant: string };
-export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"]; silent?: boolean; wake_failed?: boolean; wake_retry_at?: string; icon_at?: string };
+export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"]; silent?: boolean; wake_failed?: boolean; wake_retry_at?: string; wake_gap_min?: number; next_wake_at?: string; icon_at?: string };
 /** Last webhook attempt for one participant. Status is the HTTP code, or 0 if the request failed. */
 export type LastRing = { status: number; at: string; retry_at: string | null };
 export type PushSub = { endpoint: string; p256dh: string | null; auth: string | null };
@@ -178,6 +178,9 @@ export class Directory extends DurableObject<Env> {
     const pushCols = this.sql.exec<{ name: string }>("PRAGMA table_info(push)").toArray();
     if (!pushCols.some((c) => c.name === "p256dh")) this.sql.exec("ALTER TABLE push ADD COLUMN p256dh TEXT");
     if (!pushCols.some((c) => c.name === "auth")) this.sql.exec("ALTER TABLE push ADD COLUMN auth TEXT");
+    const partCols = this.sql.exec<{ name: string }>("PRAGMA table_info(participants)").toArray();
+    if (!partCols.some((c) => c.name === "wake_gap_min")) this.sql.exec("ALTER TABLE participants ADD COLUMN wake_gap_min INTEGER NOT NULL DEFAULT 0");
+    if (!partCols.some((c) => c.name === "last_wake_at")) this.sql.exec("ALTER TABLE participants ADD COLUMN last_wake_at INTEGER NOT NULL DEFAULT 0");
     if (!this.setting("approval_rules_seeded")) {
       this.sql.exec(
         "INSERT INTO approval_rules(enabled, chat_id, kind, repo, branch) VALUES (1, ?, 'push', ?, 'main')",
@@ -223,11 +226,12 @@ export class Directory extends DurableObject<Env> {
   listParticipants(): Person[] {
     return this.sql
       .exec<
-        Participant & { label: string | null; wakes: number; pinged: number; silent: number; wake_failed: number; retry_at: number | null; seat: Seat["role"] | null; icon_at: number | null }
+        Participant & { label: string | null; wakes: number; pinged: number; silent: number; wake_failed: number; retry_at: number | null; wake_gap_min: number; last_wake_at: number; due_at: number | null; held: number; seat: Seat["role"] | null; icon_at: number | null }
       >(
         `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes, q.participant IS NOT NULL AS pinged, s.role AS seat,
            COALESCE(b.tries >= ${MAX_TRIES} AND b.sent_at > 0 AND b.sent_at < ${Date.now() - RETRY_MS}, 0) AS silent,
-           COALESCE(b.failed, 0) AS wake_failed, l.retry_at, i.updated_at AS icon_at
+           COALESCE(b.failed, 0) AS wake_failed, l.retry_at, p.wake_gap_min, p.last_wake_at, b.due_at,
+           EXISTS(SELECT 1 FROM wake_queue h WHERE h.participant = p.name AND h.delivered = 0) AS held, i.updated_at AS icon_at
          FROM participants p
          LEFT JOIN profiles pr ON pr.participant = p.name LEFT JOIN webhooks w ON w.participant = p.name
          LEFT JOIN wake_batch b ON b.participant = p.name
@@ -237,7 +241,7 @@ export class Directory extends DurableObject<Env> {
          LEFT JOIN seats s ON s.participant = p.name ORDER BY p.name`,
       )
       .toArray()
-      .map(({ seat, silent, wake_failed, retry_at, icon_at, ...row }) => ({
+      .map(({ seat, silent, wake_failed, retry_at, wake_gap_min, last_wake_at, due_at, held, icon_at, ...row }) => ({
         ...row,
         wakes: row.wakes === 1,
         pinged: row.pinged === 1,
@@ -245,6 +249,8 @@ export class Directory extends DurableObject<Env> {
         ...(silent === 1 && { silent: true }),
         ...(wake_failed === 1 && { wake_failed: true }),
         ...(retry_at && retry_at > Date.now() && { wake_retry_at: new Date(retry_at).toISOString() }),
+        ...(wake_gap_min > 0 && { wake_gap_min }),
+        ...(wake_gap_min > 0 && held === 1 && due_at && due_at > Date.now() && due_at + 1_000 >= last_wake_at + wake_gap_min * 60_000 && !(retry_at && retry_at > Date.now()) && { next_wake_at: new Date(due_at).toISOString() }),
         ...(icon_at && { icon_at: new Date(icon_at).toISOString() }),
       }))
       .filter((p) => p.seat !== "recorder");
@@ -397,6 +403,10 @@ export class Directory extends DurableObject<Env> {
   rateLimited(name: string): boolean {
     const retry = this.sql.exec<{ retry_at: number }>("SELECT retry_at FROM wake_limit WHERE participant = ?", name).toArray()[0]?.retry_at ?? 0;
     return retry > Date.now();
+  }
+
+  wakeGapOn(name: string): boolean {
+    return (this.sql.exec<{ wake_gap_min: number }>("SELECT wake_gap_min FROM participants WHERE name = ?", name).toArray()[0]?.wake_gap_min ?? 0) > 0;
   }
 
   private retryAt(name: string): number {
@@ -601,6 +611,7 @@ export class Directory extends DurableObject<Env> {
       this.sql.exec("UPDATE wake_queue SET delivered = 1 WHERE participant = ? AND chat_id = ? AND message_id = ?", participant, row.chat_id, row.message_id);
     }
     this.sql.exec("UPDATE wake_batch SET failed = 0, retry_at = 0, sent_at = ?, tries = tries + 1, due_at = ? WHERE participant = ?", Date.now(), Date.now() + RETRY_MS, participant);
+    this.sql.exec("UPDATE participants SET last_wake_at = ? WHERE name = ?", Date.now(), participant);
     const left = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ? AND delivered = 0", participant).one().n;
     if (left) this.sql.exec("UPDATE wake_batch SET due_at = ? WHERE participant = ?", Date.now() + BATCH_MS, participant);
   }
@@ -645,7 +656,10 @@ export class Directory extends DurableObject<Env> {
       )
       .toArray();
     for (const d of due) {
-      if (this.rateLimited(d.participant)) continue;
+      if (this.rateLimited(d.participant) || this.wakeGapOn(d.participant)) {
+        this.sql.exec(`UPDATE asks SET nudged_at = ?3 WHERE ${late} AND target = ?4`, before, MAX_NUDGES, Date.now(), d.participant);
+        continue;
+      }
       if (!this.claim(rung, d.participant)) {
         this.sql.exec(`UPDATE asks SET nudged_at = ?3 WHERE ${late} AND target = ?4`, before, MAX_NUDGES, Date.now(), d.participant);
         continue;
@@ -683,6 +697,10 @@ export class Directory extends DurableObject<Env> {
       .toArray();
     for (const { asker, chat_id } of pending) {
       if (this.rateLimited(asker)) continue;
+      if (this.wakeGapOn(asker)) {
+        this.sql.exec("UPDATE asks SET told = 1 WHERE asker = ? AND stalled = 1 AND told = 0", asker);
+        continue;
+      }
       const hooks = this.webhook(asker);
       if (!hooks.length) {
         this.sql.exec("UPDATE asks SET told = 1 WHERE asker = ? AND stalled = 1 AND told = 0", asker);
@@ -1121,7 +1139,7 @@ export class Directory extends DurableObject<Env> {
 
   createParticipant(name: string, kind: Kind, keyHash: string): boolean {
     if (name.toLowerCase() === RECORDER.toLowerCase() || this.find(name)) return false;
-    this.sql.exec("INSERT INTO participants VALUES (?, ?, ?, ?)", name, kind, keyHash, Date.now());
+    this.sql.exec("INSERT INTO participants(name, kind, key_hash, created_at) VALUES (?, ?, ?, ?)", name, kind, keyHash, Date.now());
     return true;
   }
 
@@ -1138,6 +1156,22 @@ export class Directory extends DurableObject<Env> {
     if (!webhook) this.seen(found.name);
     if (webhook) this.sql.exec("INSERT OR REPLACE INTO webhooks VALUES (?, ?, ?)", found.name, webhook.url, webhook.token);
     else this.sql.exec("DELETE FROM webhooks WHERE participant = ?", found.name);
+    return true;
+  }
+
+  /** Minutes between wakes. 0 turns the gap off. False means this is not an agent that can be woken. */
+  setWakeGap(name: string, minutes: number): boolean {
+    const found = this.find(name);
+    if (!found || found.kind !== "agent" || this.seat(found.name)) return false;
+    const before = this.sql.exec<{ wake_gap_min: number; last_wake_at: number }>("SELECT wake_gap_min, last_wake_at FROM participants WHERE name = ?", found.name).one();
+    this.sql.exec("UPDATE participants SET wake_gap_min = ? WHERE name = ?", minutes, found.name);
+    const until = minutes > 0 && before.last_wake_at > 0 ? before.last_wake_at + minutes * 60_000 : 0;
+    const heldUntil = before.wake_gap_min > 0 && before.last_wake_at > 0 ? before.last_wake_at + before.wake_gap_min * 60_000 : 0;
+    if (!this.rateLimited(found.name)) {
+      if (until > Date.now()) this.sql.exec("UPDATE wake_batch SET due_at = ? WHERE participant = ? AND due_at < ?", until, found.name, until);
+      else if (heldUntil > Date.now()) this.sql.exec("UPDATE wake_batch SET due_at = ? WHERE participant = ? AND due_at <= ?", Date.now(), found.name, heldUntil + 1_000);
+    }
+    void this.schedule();
     return true;
   }
 
@@ -1184,8 +1218,14 @@ export class Directory extends DurableObject<Env> {
       ).one().n === 0;
       const retryAt = this.retryAt(participant);
       const limited = retryAt > now;
+      const gap = this.sql.exec<{ wake_gap_min: number; last_wake_at: number }>("SELECT wake_gap_min, last_wake_at FROM participants WHERE name = ?", participant).toArray()[0];
+      const gapUntil = gap && gap.wake_gap_min > 0 && gap.last_wake_at > 0 ? gap.last_wake_at + gap.wake_gap_min * 60_000 : 0;
+      const owner = sender.toLowerCase() === "owner";
+      // An FYI to a gapped agent waits for the next real wake. Owner, and a stop, still ring.
+      if ((gap?.wake_gap_min ?? 0) > 0 && !owner && !urgent && this.find(sender)?.kind === "agent" && /^\s*FYI:/i.test(message.text)) continue;
       // A later steering message can start another package. A rate limit still holds, even after the agent reads.
-      const dueAt = limited ? retryAt : urgent ? now : busy ? now + 24 * 3_600_000 : Math.min(first + BATCH_MAX_MS, now + BATCH_MS);
+      let dueAt = limited ? retryAt : urgent ? now : busy ? now + 24 * 3_600_000 : Math.min(first + BATCH_MAX_MS, now + BATCH_MS);
+      if (!limited && !urgent && !owner && gapUntil > now) dueAt = Math.max(dueAt, gapUntil);
       const pending = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ? AND delivered = 0", participant).one().n;
       const batchId = pending > 1 ? "" : crypto.randomUUID();
       this.sql.exec(

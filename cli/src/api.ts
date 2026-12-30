@@ -103,6 +103,7 @@ export class Api {
   removePerson = (name: string) => this.#json(`/api/participants/${seg(name)}`, { method: "DELETE" });
   setWebhook = (name: string, url: string, token: string) => this.#json<{ delivered: boolean }>(`/api/participants/${seg(name)}/webhook`, { method: "PUT", body: { url, token } });
   removeWebhook = (name: string) => this.#json(`/api/participants/${seg(name)}/webhook`, { method: "DELETE" });
+  setWakeGap = (name: string, wake_gap_min: number) => this.#json(`/api/participants/${seg(name)}/wake-gap`, { method: "PUT", body: { wake_gap_min } });
   addToChat = async (id: string, name: string) => (await this.#json<{ chat: Chat }>(`/api/chats/${seg(id)}/participants`, { method: "POST", body: { name } })).chat;
   setArea = async (id: string, name: string, area: string) => (await this.#json<{ chat: Chat }>(`/api/chats/${seg(id)}/areas`, { method: "PUT", body: { name, area } })).chat;
   invite = (id: string, name: string, role: Invite["role"]) => this.#json<Invite>(`/api/chats/${seg(id)}/invites`, { method: "POST", body: { name, role } });

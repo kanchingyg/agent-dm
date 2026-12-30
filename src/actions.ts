@@ -520,7 +520,7 @@ export async function react(caller: Caller, chatId: string, messageId: number, i
 /** Rings someone who owes an answer, at Owner's request. */
 export async function nudge(chatId: string, name: string): Promise<{ delivered: boolean }> {
   if (!(await directory().canAccess(chatId, name))) throw unknownParticipants([name]);
-  if (await directory().rateLimited(name)) return { delivered: false };
+  if ((await directory().rateLimited(name)) || (await directory().wakeGapOn(name))) return { delivered: false };
   const [delivered = false] = await directory().ringNow(await directory().askAgain(chatId, name), chatId, "nudge");
   return { delivered };
 }

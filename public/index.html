@@ -719,6 +719,7 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
     </div>
     <label>URL (https) <input type="url" id="hook-url" required pattern="https://.+" maxlength="2000"></label>
     <label>Key or token <input type="password" id="hook-token" required maxlength="500" autocomplete="off"></label>
+    <label>Wake gap, minutes (0 = off) <input type="number" id="hook-gap" min="0" max="1440" value="0"></label>
     <p class="error" id="hook-error" role="alert"></p>
     <div class="row end">
       <button type="button" id="hook-remove">Remove</button>

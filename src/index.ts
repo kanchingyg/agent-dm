@@ -82,6 +82,7 @@ const participantInput = z.object({
   label: identifyInput.shape.label.optional(), // the app, until the agent says so itself
 });
 const webhookInput = z.object({ url: z.url({ protocol: /^https$/ }).max(2_000), token: z.string().trim().min(1).max(500) });
+const wakeGapInput = z.object({ wake_gap_min: z.number().int().min(0).max(24 * 60) });
 // Letters and digits only past an optional gsk_, so an admin, agent or other company's key is never sent to a speech service.
 const voiceInput = z.object({
   key: z.string().trim().max(200).regex(/^(gsk_)?[A-Za-z0-9]{20,}$/, "paste a Mistral key, or a Groq key starting gsk_"),
@@ -453,6 +454,14 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     if (!(await directory().setWebhook(decode(webhook[1]!), value))) throw notFound();
     // A test ping on save shows a wrong URL or key straight away.
     return json({ ok: true, ...(value && { delivered: (await directory().ringNow([value], null, "test"))[0] }) });
+  }
+
+  const wakeGap = /^\/api\/participants\/([^/]+)\/wake-gap$/.exec(url.pathname);
+  if (wakeGap && request.method === "PUT") {
+    ownerOnly(caller);
+    const { wake_gap_min } = await body(request, wakeGapInput);
+    if (!(await directory().setWakeGap(decode(wakeGap[1]!), wake_gap_min))) throw notFound();
+    return json({ ok: true, wake_gap_min });
   }
 
   throw notFound();

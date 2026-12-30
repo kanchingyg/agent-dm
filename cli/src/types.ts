@@ -52,6 +52,8 @@ export type Person = {
   silent?: boolean;
   wake_failed?: boolean;
   wake_retry_at?: string;
+  wake_gap_min?: number;
+  next_wake_at?: string;
 };
 export type Ask = { message_id: number; asker: string; target: string; state: "waiting" | "read" | "working" | "stalled"; since: string; session_url?: string };
 export type Step = { n: number; title: string; done_when: string; who: string; status: "todo" | "doing" | "held" | "done" | "stalled"; result?: string; session_url?: string; attempt?: number; failed?: number; recurred?: number; failures?: { by: string; reason: string; at: string; after_lesson?: number }[] };

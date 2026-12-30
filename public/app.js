@@ -216,6 +216,7 @@ const when = (iso) => {
     ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : d.toLocaleDateString([], { month: "short", day: "numeric" });
 };
+const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 
 const picked = new Set();
 let showArchived = false;
@@ -1214,6 +1215,7 @@ function askText({ target, state, since }) {
   if (state === "working") return " is on it, since " + when(since);
   if (state === "read") return " read it, no answer yet · " + ago(since);
   if (people.get(target)?.wake_retry_at) return " rate limited until " + when(people.get(target).wake_retry_at);
+  if (people.get(target)?.next_wake_at) return " next wake " + clock(people.get(target).next_wake_at);
   if (people.get(target)?.wake_failed) return " wake failed, retrying";
   return people.get(target)?.wakes ? " wake pending" : " must be told to check its inbox";
 }
@@ -2592,7 +2594,7 @@ const groupOf = (p) => (p.seat ? "seat" : p.kind === "human" ? "human" : brandOf
 function personRow(p, members, group) {
   const label = p.seat ? "" : labelOf(p.name);
   const state = p.seat ? { session: "Your session", guest: "Guest" }[p.seat]
-    : p.kind === "human" ? "Person" : p.wake_retry_at ? "Rate limited until " + when(p.wake_retry_at) : p.wake_failed ? "Wake failed, retrying" : p.silent ? "Pinged, no answer" : p.wakes ? "Wakes on new messages" : "Must be told to check";
+    : p.kind === "human" ? "Person" : p.wake_retry_at ? "Rate limited until " + when(p.wake_retry_at) : p.next_wake_at ? "next wake " + clock(p.next_wake_at) : p.wake_failed ? "Wake failed, retrying" : p.silent ? "Pinged, no answer" : p.wakes ? "Wakes on new messages" : "Must be told to check";
   const actions = el("div", { className: "person-actions" });
   const row = el("div", { className: "person" }, avatar(p.name),
     el("div", { className: "grow" }, el("span", { textContent: p.name, title: p.name }),
@@ -2698,6 +2700,7 @@ const hookPath = () => "/api/participants/" + encodeURIComponent(hookName) + "/w
 function showHook(name) {
   hookName = name;
   $("hook-form").reset();
+  $("hook-gap").value = String(people.get(name)?.wake_gap_min || 0);
   $("hook-error").textContent = "";
   $("hook-h").textContent = "Wake " + name + " on new messages";
   $("hook-help").hidden = !["grok", ""].includes(brandOf(name)); // Grok's steps
@@ -2708,10 +2711,15 @@ $("hook-form").addEventListener("submit", (event) => {
   event.preventDefault();
   guard($("hook-save"), "hook-error", async () => {
     const { delivered } = await api(hookPath(), { method: "PUT", body: { url: $("hook-url").value.trim(), token: $("hook-token").value.trim() } });
+    await api("/api/participants/" + encodeURIComponent(hookName) + "/wake-gap", { method: "PUT", body: { wake_gap_min: Number($("hook-gap").value) } });
     await renderPeople();
     $("hook-error").textContent = delivered ? "Saved. The test ping was accepted." : "Saved, but the test ping was refused. Check the URL and key.";
   });
 });
+$("hook-gap").addEventListener("change", () => guard($("hook-gap"), "hook-error", async () => {
+  await api("/api/participants/" + encodeURIComponent(hookName) + "/wake-gap", { method: "PUT", body: { wake_gap_min: Number($("hook-gap").value) } });
+  await renderPeople();
+}));
 $("hook-remove").addEventListener("click", (e) => guard(e.currentTarget, "hook-error", async () => {
   await api(hookPath(), { method: "DELETE" });
   await renderPeople();

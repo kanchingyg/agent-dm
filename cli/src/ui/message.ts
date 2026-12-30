@@ -2,7 +2,7 @@ import { fit, type Line, lineWidth, width, wrap } from "../lines";
 import { type Rich, markdown } from "../markdown";
 import type { Model } from "../model";
 import type { Layout, Session } from "../session";
-import { ago, when } from "../time";
+import { ago, clock, when } from "../time";
 import { snippet } from "../clean";
 import type { Approval, Ask, Compaction, Message, Task } from "../types";
 
@@ -72,6 +72,7 @@ function askText(model: Model, { target, state, since }: Waiting): string {
   if (state === "read") return `read it, no answer yet · ${ago(since)}`;
   const person = model.people.get(target);
   if (person?.wake_retry_at) return `rate limited until ${when(person.wake_retry_at)}`;
+  if (person?.next_wake_at) return `next wake ${clock(person.next_wake_at)}`;
   if (person?.wake_failed) return "wake failed, retrying";
   return person?.wakes ? "wake pending" : "must be told to check its inbox";
 }
