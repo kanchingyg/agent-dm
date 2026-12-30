@@ -70,10 +70,16 @@ legend,.sub,.meta{font-family:var(--mono)}
 #login input{width:100%;margin-top:var(--s1)}
 #app{display:flex;height:100vh;height:100dvh;max-width:100%;overflow-x:clip;padding-top:env(safe-area-inset-top)}
 aside{width:280px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:var(--s2);padding:var(--s3);min-height:0}
-/* The same buttons sit at the same spot in the header when the list is hidden, so nothing moves on collapse. */
-.brand{display:flex;align-items:center;gap:var(--s1);flex:none;height:var(--bar);margin:calc(-1*var(--s3)) calc(var(--s2) - var(--s3)) 0}
-.brand #theme{margin-left:auto}
-.brand .ascii{transform:scale(.75);transform-origin:0 50%;margin-right:-26px}
+/* One row: the logo, the buttons, and a search that opens over them from its own button. */
+.brand{position:relative;display:flex;align-items:center;gap:var(--s1);flex:none;height:var(--bar);margin:calc(-1*var(--s3)) calc(var(--s2) - var(--s3)) 0}
+.brand .ascii{transform:scale(.75);transform-origin:0 50%;width:78px;margin:0 auto 0 var(--s4)}
+.brand>:not(#search,#find){transition:opacity var(--slow) var(--ease),visibility var(--slow),background-color var(--fast)}
+.brand.finding>:not(#search,#find){opacity:0;visibility:hidden}
+#find{position:relative;z-index:1}
+#find path{transition:transform var(--slow) var(--ease),opacity var(--fast);transform-origin:center}
+#find .x,.finding #find .lens{opacity:0;transform:rotate(-90deg) scale(.5)}
+.finding #find .x{opacity:1;transform:none}
+.finding #find{background:none}
 /* The wordmark from fxapy: a grid of density characters with a wave and a scan running through it. */
 .ascii{display:grid;grid-template-columns:repeat(13,8px);grid-auto-rows:8px;flex:none;width:104px;margin:0 var(--s2);color:var(--fg);font:400 8px/8px "Geist Mono",ui-monospace,monospace;letter-spacing:0;user-select:none;-webkit-user-select:none}
 .ascii i{display:block;overflow:hidden;font-style:normal;text-align:center;white-space:pre}
@@ -82,8 +88,10 @@ header .ascii{display:none}
 #login .ascii{justify-self:center;margin:var(--s2) 0}
 #theme .sun,:root[data-theme="dark"] #theme .moon{display:none}
 :root[data-theme="dark"] #theme .sun{display:block}
-#search{flex:none;width:100%;height:36px;border-radius:var(--r-s);background:color-mix(in srgb,var(--panel) 60%,transparent)}
-#search::-webkit-search-cancel-button{-webkit-appearance:none;width:24px;height:24px;margin-right:-4px;cursor:pointer;background:linear-gradient(45deg,transparent calc(50% - 1px),var(--muted) calc(50% - 1px) calc(50% + 1px),transparent calc(50% + 1px)) center/11px 11px no-repeat,linear-gradient(-45deg,transparent calc(50% - 1px),var(--muted) calc(50% - 1px) calc(50% + 1px),transparent calc(50% + 1px)) center/11px 11px no-repeat}
+#search{position:absolute;inset:6px 0;width:100%;padding-right:44px;border-radius:var(--r-m);clip-path:inset(0 0 0 calc(100% - var(--h)) round var(--r-m));opacity:0;visibility:hidden;transition:clip-path var(--slow) var(--ease),opacity var(--fast),visibility 0s var(--slow)}
+/* Visible at once when it opens, or the tap could not focus it and bring up the keyboard. */
+.finding #search{clip-path:inset(0 round var(--r-m));opacity:1;visibility:visible;transition:clip-path var(--slow) var(--ease),opacity var(--fast),visibility 0s}
+#search::-webkit-search-cancel-button{display:none}
 #chats,#found{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:var(--s1);user-select:none;-webkit-user-select:none}
 #chats button,#found button,#log-list button,#share-list button{flex-direction:column;align-items:stretch;justify-content:center;gap:0;width:100%;height:auto;min-height:52px;padding:var(--s2) var(--s3);text-align:left;border-color:transparent;border-radius:var(--r-m);background:transparent}
 @media (hover:hover){#chats button:hover,#found button:hover{background:var(--hover)}}
@@ -463,6 +471,8 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
   #app.collapsed aside{display:none}
   #app.collapsed #menu{display:inline-flex}
 }
+/* Where a swipe closes the list, the button for it is not needed. */
+@media (max-width:700px) and (pointer:coarse){#collapse{display:none}}
 @media (max-width:899px){#pane{display:none!important}#drop:not(.files){display:none!important}}
 /* The page shown inside the second pane: one chat, no list. */
 :root[data-solo] aside,:root[data-solo] #menu{display:none!important}
@@ -707,8 +717,14 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 
 <div id="app" hidden>
   <aside id="side">
-    <div class="brand"><button type="button" id="collapse" class="icon" aria-label="Hide chat list" title="Hide chat list"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button><button type="button" id="new-chat" class="icon" aria-label="New chat" title="New chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><span class="ascii" role="img" aria-label="agent DM"></span><button type="button" id="theme" aria-label="Switch light or dark theme" title="Light or dark" class="icon"><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></svg></button></div>
-    <input type="search" id="search" placeholder="Search" aria-label="Search chats and messages" maxlength="100" autocomplete="off" enterkeyhint="search">
+    <div class="brand">
+      <span class="ascii" role="img" aria-label="agent DM"></span>
+      <button type="button" id="collapse" class="icon" aria-label="Hide chat list" title="Hide chat list"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
+      <button type="button" id="theme" aria-label="Switch light or dark theme" title="Light or dark" class="icon"><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></svg></button>
+      <button type="button" id="new-chat" class="icon" aria-label="New chat" title="New chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+      <input type="search" id="search" placeholder="Search chats and messages" aria-label="Search chats and messages" maxlength="100" autocomplete="off" enterkeyhint="search">
+      <button type="button" id="find" class="icon" aria-label="Search" title="Search" aria-controls="search" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="lens" d="M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm-1.8 4.2L20 20"/><path class="x" d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
     <ul id="chats" aria-label="Chats"></ul>
     <ul id="found" aria-label="Search results" hidden></ul>
     <div class="row" id="selection" hidden>

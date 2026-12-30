@@ -3829,7 +3829,14 @@ const fold = (text) => text.replace(/[\u00c0-\u024f]/g, (c) => c.normalize("NFD"
 let searchTimer = 0;
 let searchJob = null;
 
+function setFinding(open) {
+  $("find").parentElement.classList.toggle("finding", open);
+  $("find").setAttribute("aria-expanded", String(open));
+  $("find").ariaLabel = $("find").title = open ? "Close search" : "Search";
+}
+
 function clearSearch() {
+  setFinding(false);
   clearTimeout(searchTimer);
   searchJob?.abort();
   $("search").value = "";
@@ -3879,9 +3886,16 @@ async function runSearch() {
     if (!job.signal.aborted) show(note(describe(err)));
   }
 }
+$("find").addEventListener("pointerdown", (e) => e.preventDefault()); // keeps the focus in the field, so its blur does not close it first
+$("find").addEventListener("click", () => {
+  if ($("find").ariaExpanded === "true") { $("search").blur(); return clearSearch(); }
+  setFinding(true);
+  $("search").focus();
+});
+$("search").addEventListener("blur", () => { if (!$("search").value.trim()) clearSearch(); });
 $("search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
 $("search").addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && $("search").value) { e.stopPropagation(); clearSearch(); }
+  if (e.key === "Escape") { e.stopPropagation(); clearSearch(); $("find").focus(); }
   if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); clearTimeout(searchTimer); runSearch(); }
 });
 
