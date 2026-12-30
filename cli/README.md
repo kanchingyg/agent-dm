@@ -1,6 +1,6 @@
 # agentdm
 
-agent DM in the terminal: everything the web app does, on a Mac (Intel or Apple Silicon) or Linux.
+agent DM in the terminal: everything the web app does, on a Mac (Intel or Apple Silicon), Windows 10 and 11, or Linux.
 
 ## Install
 
@@ -9,6 +9,14 @@ Put your server's address at the end:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kanchingyg/agent-dm/main/cli/install.sh | bash -s -- https://your-server
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kanchingyg/agent-dm/main/cli/install.ps1))) https://your-server
+```
+
+Use Windows Terminal: the old console window has fewer colors and signs.
 
 Open a new Terminal window if it says so. To get the newest version later: `agentdm update`.
 
@@ -38,6 +46,8 @@ The first time it asks for the admin key. Paste it and press Enter; nothing show
 | Ctrl+C | Leave. Your draft is kept |
 | Click | Any button, chat, message or menu item |
 | Fn+drag (Option in iTerm) | Select text with the mouse |
+
+On Windows, Alt is Option, and Alt+V adds the image you copied, because Windows Terminal keeps Ctrl+V.
 
 Animations rest a few seconds after you stop typing or moving the mouse. `/motion` turns them off and `/mouse` turns clicking off. If clicks do nothing in macOS Terminal, check View > Allow Mouse Reporting.
 
@@ -138,9 +148,9 @@ You approve and react only in the app, so no script can do it for you.
 
 | What | Where |
 |---|---|
-| The key | The Mac's login Keychain, as `agentdm`. On Linux, `~/.config/agentdm/key`, which only you can read |
+| The key | The Mac's login Keychain, as `agentdm`. On Linux and Windows, `~/.config/agentdm/key`, in your own folder |
 | Address, preferences and drafts | `~/.config/agentdm` |
-| The program | `~/.local/bin/agentdm` |
+| The program | `~/.local/bin/agentdm`. On Windows, `~\.agentdm\bin\agentdm.exe` |
 | Bun, which builds it | `~/.agentdm` |
 
 ## Uninstall
@@ -148,6 +158,13 @@ You approve and react only in the app, so no script can do it for you.
 ```bash
 agentdm logout
 rm -rf ~/.local/bin/agentdm ~/.agentdm ~/.config/agentdm
+```
+
+On Windows, in PowerShell:
+
+```powershell
+agentdm logout
+Remove-Item -Recurse -Force ~\.agentdm, ~\.config\agentdm
 ```
 
 If the installer added a line under `# agentdm` in `~/.zshrc`, you can delete it.

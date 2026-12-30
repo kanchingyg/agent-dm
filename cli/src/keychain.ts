@@ -2,7 +2,8 @@ import { readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { home, writePrivate } from "./store";
 
-// On a Mac the key lives in the login Keychain. Elsewhere, and in tests, in a file only this user can read.
+// On a Mac the key lives in the login Keychain. Elsewhere, and in tests, in a file only this user can read:
+// on Windows because the user's folder is closed to others, as Windows has no such file modes.
 const useKeychain = () => process.platform === "darwin" && !process.env.AGENTDM_HOME;
 const file = () => join(home(), "key");
 const ITEM = ["-s", "agentdm", "-a", "owner"];
@@ -15,7 +16,7 @@ export function loadKey(): string | null {
     return (success && stdout.toString().trim()) || null;
   }
   try {
-    if (statSync(file()).mode & 0o077) return null; // someone else could have read it, so ask again
+    if (process.platform !== "win32" && statSync(file()).mode & 0o077) return null; // someone else could have read it, so ask again
     return readFileSync(file(), "utf8").trim() || null;
   } catch {
     return null;

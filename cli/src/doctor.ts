@@ -55,5 +55,9 @@ export async function doctor(): Promise<{ text: string; ok: boolean }> {
       line(there, path.slice(9), there ? "found" : `missing, so ${use} will not work. It is part of macOS: update macOS to get it back.`);
     }
   }
+  if (process.platform === "win32") {
+    const there = !!Bun.which("powershell.exe");
+    line(there, "Helper", there ? "powershell found" : "powershell.exe is missing, so copying, images and dictation will not work.");
+  }
   return { text: lines.join("\n"), ok };
 }

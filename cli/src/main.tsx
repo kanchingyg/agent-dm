@@ -4,9 +4,10 @@ import pkg from "../package.json";
 import { Api, describe, Notice } from "./api";
 import { loadKey } from "./keychain";
 import { connect, currentUrl, login, logout, saveUrl, Usage } from "./login";
+import { powershell } from "./mac/windows";
 import { loadPrefs, MOST_PANES } from "./store";
 
-const INSTALL = "https://raw.githubusercontent.com/kanchingyg/agent-dm/main/cli/install.sh";
+const INSTALL = "https://raw.githubusercontent.com/kanchingyg/agent-dm/main/cli/install";
 const HELP = `agentdm ${pkg.version}: agent DM in the terminal
 
   agentdm                     open the app
@@ -151,7 +152,10 @@ async function run([command, ...args]: string[]): Promise<number> {
     }
     case "update": {
       parse(args, {}, 0, "update");
-      const done = await Bun.spawn(["/bin/bash", "-c", `set -o pipefail; curl -fsSL ${INSTALL} | bash`], { stdio: ["ignore", "inherit", "inherit"] }).exited;
+      const command = process.platform === "win32"
+        ? powershell(`[Net.ServicePointManager]::SecurityProtocol = "Tls12"; Invoke-RestMethod -UseBasicParsing ${INSTALL}.ps1 | Invoke-Expression`)
+        : { cmd: ["/bin/bash", "-c", `set -o pipefail; curl -fsSL ${INSTALL}.sh | bash`] };
+      const done = await Bun.spawn({ ...command, stdio: ["ignore", "inherit", "inherit"] }).exited;
       if (done) throw new Notice("The update did not finish. The version you had still works.");
       return 0;
     }

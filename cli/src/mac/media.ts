@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, Notice } from "../api";
 import { clean } from "../clean";
@@ -9,6 +9,7 @@ import { decodeJpeg, decodePng, encodeSmall, type Raster } from "../draw";
 import type { Model } from "../model";
 import type { Session } from "../session";
 import { forgetShots, type Shot, shotsDir, writePrivate } from "../store";
+import { CLIPBOARD as WINDOWS_CLIPBOARD, powershell, SHRINK, windows } from "./windows";
 
 const SHOTS_MAX = 5;
 const NOTES_MAX = 3;
@@ -29,15 +30,24 @@ export function tempDir(): string {
   return folder;
 }
 
-const isFile = (path: string) => path.startsWith("/") && !!statSync(path, { throwIfNoEntry: false })?.isFile();
+const isFile = (path: string) => isAbsolute(path) && !!statSync(path, { throwIfNoEntry: false })?.isFile();
 function toPath(text: string): string {
   if (text.startsWith("file://")) return fileURLToPath(text);
   return text.replace(/^~(?=\/)/, homedir());
 }
 
+/** On Windows a backslash is part of the name, and a name with spaces comes in double quotes. */
+export function windowsPaths(pasted: string, exists = isFile): string[] | null {
+  if (!/^"?[A-Za-z]:\\/.test(pasted) || pasted.length > 20_000) return null;
+  if (exists(pasted)) return [pasted];
+  const paths = Array.from(pasted.matchAll(/"([^"]*)"|[^\s"]+/g), ([all, quoted]) => quoted ?? all);
+  return paths.every((path) => exists(path)) ? paths : null;
+}
+
 /** The files a paste names, when it is nothing else. A file dragged onto Terminal arrives as such a paste. */
 export function pathsIn(text: string): string[] | null {
   const pasted = text.trim();
+  if (windows) return windowsPaths(pasted);
   if (!/^(['"]?[/~]|['"]?file:\/\/|\\~)/.test(pasted) || pasted.length > 20_000) return null;
   try {
     // Finder's "Copy as Pathname" escapes nothing and gives one path per line.
@@ -54,8 +64,8 @@ export function pathsIn(text: string): string[] | null {
   }
 }
 
-async function run(command: string[]): Promise<string> {
-  const child = Bun.spawn(command, { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 60_000 });
+async function run(command: string[] | ReturnType<typeof powershell>): Promise<string> {
+  const child = Bun.spawn({ ...(Array.isArray(command) ? { cmd: command } : command), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 60_000 });
   const out = await new Response(child.stdout).text();
   await child.exited;
   return out;
@@ -66,7 +76,7 @@ const SRGB = "/System/Library/ColorSync/Profiles/sRGB Profile.icc";
 /** Any image as pixels, at most 1568 on its longest edge. */
 async function read(path: string): Promise<Raster> {
   // Photos go through JPEG, which keeps the camera's "turned" tag. The rest go through PNG, which keeps transparency.
-  const photo = /\.(jpe?g|hei[cf])$/i.test(path);
+  const photo = !windows && /\.(jpe?g|hei[cf])$/i.test(path);
   const out = join(tempDir(), `${randomUUID()}.${photo ? "jpg" : "png"}`);
   try {
     if (mac) {
@@ -75,7 +85,8 @@ async function read(path: string): Promise<Raster> {
       const base = [...(large ? ["-Z", "1568"] : []), "-s", "format", ...(photo ? ["jpeg", "-s", "formatOptions", "best"] : ["png"]), path, "--out", out];
       await run(["/usr/bin/sips", "-m", SRGB, ...base]);
       if (!existsSync(out)) await run(["/usr/bin/sips", ...base]);
-    } else await run(["convert", `${path}[0]`, "-resize", "1568x1568>", ...(photo ? ["-quality", "95", out] : [`PNG32:${out}`])]);
+    } else if (windows) await run(powershell(SHRINK, { AGENTDM_IN: path, AGENTDM_OUT: out }));
+    else await run(["convert", `${path}[0]`, "-resize", "1568x1568>", ...(photo ? ["-quality", "95", out] : [`PNG32:${out}`])]);
     const bytes = await Bun.file(out).bytes();
     return photo ? decodeJpeg(bytes) : decodePng(bytes);
   } finally {
@@ -159,11 +170,11 @@ function run(argv) {
   return "";
 }`;
 
-/** An image copied on the Mac becomes an attachment. */
+/** An image copied on a Mac or on Windows becomes an attachment. */
 export async function pasteImage(session: Session): Promise<void> {
   const files = ["png", "tiff"].map((type) => join(tempDir(), `${randomUUID().slice(0, 8)}.${type}`));
   try {
-    const path = mac ? (await run(["/usr/bin/osascript", "-l", "JavaScript", "-e", CLIPBOARD, ...files])).replace(/\n$/, "") : "";
+    const path = mac ? (await run(["/usr/bin/osascript", "-l", "JavaScript", "-e", CLIPBOARD, ...files])).replace(/\n$/, "") : windows ? await run(powershell(WINDOWS_CLIPBOARD, { AGENTDM_OUT: files[0]! })) : "";
     if (isFile(path)) await attach(session, [path]);
     else session.model.say("There is no image on the clipboard.", true);
   } catch (error) {

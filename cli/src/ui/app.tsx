@@ -101,6 +101,7 @@ function Main() {
       const command = commandsFor(session).find((one) => one.key === `Ctrl+${letter}`);
       if (command) return void command.run(session, "");
     }
+    if (key.meta && input === "v" && process.platform === "win32") return void pasteImage(session); // Windows Terminal keeps Ctrl+V
     if (/^[1-9]$/.test(input) && !key.ctrl) {
       const typing = model.focus === "box" || model.focus === "chats" || !session.chatId;
       if (key.meta ? !typing || !Object.hasOwn(OPTION, input) : !typing && model.focus === "thread") {

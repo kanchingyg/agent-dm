@@ -7,7 +7,7 @@ import { Notice } from "./api";
 export function saveFile(name: string, text: string): string {
   const downloads = join(homedir(), "Downloads");
   const folder = existsSync(downloads) ? downloads : process.cwd();
-  const safe = name.replace(/[/\\:\p{C}]+/gu, " ").trim().replace(/^[. ]+/, "");
+  const safe = name.replace(/[/\\:*?"<>|\p{C}]+/gu, " ").trim().replace(/^[. ]+/, "");
   const end = extname(safe).slice(0, 10);
   const stem = [...safe.slice(0, safe.length - extname(safe).length)].slice(0, 60).join("").trim() || "file";
   for (let n = 1; ; n++) {

@@ -1,22 +1,24 @@
 import { clean } from "../clean";
+import { COPY, powershell, windows } from "./windows";
 
 const quiet = { stdin: "ignore", stdout: "ignore", stderr: "ignore" } as const;
 const mac = () => process.platform === "darwin";
 
 /** Opens a web link, or a file this app wrote, with the system's own app. Anything else is refused. */
 export function openLink(target: string): boolean {
-  if (!/^https?:\/\/[^\s]+$/.test(target) && !target.startsWith("/")) return false;
+  if (!/^https?:\/\/[^\s]+$/.test(target) && !(windows ? /^[A-Za-z]:\\/ : /^\//).test(target)) return false;
   try {
-    Bun.spawn([mac() ? "/usr/bin/open" : "xdg-open", target], quiet);
+    Bun.spawn(windows ? ["rundll32.exe", "url.dll,FileProtocolHandler", target] : [mac() ? "/usr/bin/open" : "xdg-open", target], quiet);
     return true;
   } catch {
     return false;
   }
 }
 
-/** Puts text on the clipboard: with pbcopy on a Mac, else through the terminal. */
+/** Puts text on the clipboard: with pbcopy on a Mac, PowerShell on Windows, else through the terminal. */
 export function copy(text: string): void {
   if (mac()) Bun.spawnSync(["/usr/bin/pbcopy"], { stdin: Buffer.from(text), env: { ...process.env, LANG: "en_US.UTF-8" } });
+  else if (windows) Bun.spawn({ ...powershell(COPY), stdin: Buffer.from(Buffer.from(text).toString("base64")), stdout: "ignore", stderr: "ignore" });
   else process.stdout.write(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
 }
 

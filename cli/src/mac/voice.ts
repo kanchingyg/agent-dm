@@ -6,11 +6,14 @@ import { type Edit, insert } from "../edit";
 import { askVoiceKey } from "../screens/voice";
 import type { Session } from "../session";
 import { mac, tempDir } from "./media";
+import { powershell, RECORD as WINDOWS_RECORD, windows } from "./windows";
 
 const SECONDS = 120;
 const NO_SOUND = mac
   ? "Nothing was recorded. Allow the microphone: System Settings, Privacy & Security, Microphone, turn on Terminal. Then open Terminal again."
-  : "Nothing was recorded. Check the microphone.";
+  : windows
+    ? "Nothing was recorded. Check the microphone, and allow it: Settings, Privacy & security, Microphone, let desktop apps use it."
+    : "Nothing was recorded. Check the microphone.";
 
 // Records while the second file exists. A refused microphone gives silence, not an error, so the loudest sound is kept.
 // 1633772320 is AAC ("aac " as a number); access 1 and 2 mean restricted and denied.
@@ -34,12 +37,13 @@ function run(argv) {
   return loudest < -100 ? "silent" : "";
 }`;
 
-function command(file: string, go: string): string[] | null {
-  if (mac) return ["/usr/bin/osascript", "-l", "JavaScript", "-e", RECORD, file, go];
+function command(file: string, go: string): { cmd: string[] } | null {
+  if (mac) return { cmd: ["/usr/bin/osascript", "-l", "JavaScript", "-e", RECORD, file, go] };
+  if (windows) return powershell(WINDOWS_RECORD, { AGENTDM_OUT: file, AGENTDM_GO: go, AGENTDM_SECONDS: String(SECONDS) });
   const find = (name: string) => Bun.which(name, { PATH: process.env.PATH });
   const [rec, ffmpeg] = [find("rec"), find("ffmpeg")];
-  if (rec) return [rec, "-q", "-c", "1", "-r", "16000", file, "trim", "0", String(SECONDS)];
-  if (ffmpeg) return [ffmpeg, "-loglevel", "quiet", "-f", "alsa", "-i", "default", "-t", String(SECONDS), "-ac", "1", "-ar", "16000", file];
+  if (rec) return { cmd: [rec, "-q", "-c", "1", "-r", "16000", file, "trim", "0", String(SECONDS)] };
+  if (ffmpeg) return { cmd: [ffmpeg, "-loglevel", "quiet", "-f", "alsa", "-i", "default", "-t", String(SECONDS), "-ac", "1", "-ar", "16000", file] };
   return null;
 }
 
@@ -75,7 +79,7 @@ export async function toggleDictation(session: Session): Promise<void> {
     if (!guarded) process.once("exit", () => live?.child.kill("SIGKILL"));
     guarded = true;
     writeFileSync(go, "", { mode: 0o600 });
-    const child = Bun.spawn(recorder, { stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: (SECONDS + 10) * 1000, killSignal: "SIGKILL" });
+    const child = Bun.spawn({ ...recorder, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: (SECONDS + 10) * 1000, killSignal: "SIGKILL" });
     const mine: Live = (live = { session, child, file, go });
     void child.exited.then(() => finish(mine)); // the time is up, or it could not record
     model.say("Listening. Do the same again to stop.");
@@ -95,14 +99,14 @@ async function finish(mine: Live): Promise<void> {
   try {
     model.say("Turning your speech into text…");
     rmSync(go, { force: true });
-    if (!mac) child.kill("SIGINT"); // both tools then finish the file
+    if (!mac && !windows) child.kill("SIGINT"); // both tools then finish the file
     await Promise.race([child.exited, Bun.sleep(5000)]);
     child.kill("SIGKILL");
     const refused = (await new Response(child.stdout).text()).trim();
     const audio = existsSync(file) ? await Bun.file(file).bytes() : new Uint8Array();
     rmSync(file, { force: true });
     if (gone()) return model.say("");
-    if ((mac && refused) || audio.length < 1000) throw new Notice(NO_SOUND);
+    if (((mac || windows) && refused) || audio.length < 1000) throw new Notice(NO_SOUND);
     await write(session, audio);
   } catch (error) {
     model.say(describe(error), true);

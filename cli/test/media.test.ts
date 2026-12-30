@@ -8,7 +8,7 @@ import { Api } from "../src/api";
 import { decodeJpeg, decodePng, drawMarks, encodeJpeg, encodeSmall, preview, type Raster, scale, within } from "../src/draw";
 import { edit } from "../src/edit";
 import { lineWidth, plainText } from "../src/lines";
-import { attach, imageFile, keepShot, pathsIn, removeShot } from "../src/mac/media";
+import { attach, imageFile, keepShot, pathsIn, removeShot, windowsPaths } from "../src/mac/media";
 import { dictating, speak, toggleDictation } from "../src/mac/voice";
 import { Model } from "../src/model";
 import { openImage, openShot } from "../src/screens/image";
@@ -283,4 +283,12 @@ test("the key box checks a paste, keeps it hidden, and goes on by itself", async
   expect(model.screens.length).toBe(0);
   view.unmount();
   model.stop();
+});
+
+test("on Windows, dragged files keep their backslashes", () => {
+  const there = (path: string) => ["C:\\a\\one.png", "C:\\My Files\\two.md"].includes(path);
+  expect(windowsPaths('"C:\\My Files\\two.md"', there)).toEqual(["C:\\My Files\\two.md"]);
+  expect(windowsPaths("C:\\My Files\\two.md", there)).toEqual(["C:\\My Files\\two.md"]);
+  expect(windowsPaths('C:\\a\\one.png "C:\\My Files\\two.md"', there)).toEqual(["C:\\a\\one.png", "C:\\My Files\\two.md"]);
+  for (const text of ["hello", "", "C:\\a\\one.png please", "/a/one.png"]) expect(windowsPaths(text, there)).toBeNull();
 });

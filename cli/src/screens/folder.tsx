@@ -206,7 +206,9 @@ async function editOutside(editor: string, text: string): Promise<string | null>
     const reports = (on: boolean) => process.stdout.isTTY && process.stdout.write(`\x1b[?1004${on ? "h" : "l"}`);
     reports(false); // or the editor would get this app's focus reports as typing
     // Through a shell, because the variable may hold options, like "code --wait".
-    const code = await Bun.spawn(["/bin/sh", "-c", `${editor} "$1"`, "sh", path], { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: { ...process.env, AGENTDM_KEY: undefined } }).exited;
+    const windows = process.platform === "win32";
+    const command = windows ? ["cmd.exe", "/d", "/s", "/c", `"${editor} "${path}""`] : ["/bin/sh", "-c", `${editor} "$1"`, "sh", path];
+    const code = await Bun.spawn(command, { windowsVerbatimArguments: windows, stdin: "inherit", stdout: "inherit", stderr: "inherit", env: { ...process.env, AGENTDM_KEY: undefined } }).exited;
     reports(true);
     if (code) return null;
     const next = clean(readFileSync(path, "utf8"));

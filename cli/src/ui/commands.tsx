@@ -96,7 +96,7 @@ export const COMMANDS: Command[] = [
     if (path) return session.model.say("No file is there. Drag it into this window instead.", true);
     openDrafts(session);
   } },
-  { name: "paste", about: "Add the image you copied", key: "Ctrl+V", run: (session) => pasteImage(session) },
+  { name: "paste", about: "Add the image you copied", key: process.platform === "win32" ? "Alt+V" : "Ctrl+V", run: (session) => pasteImage(session) },
   { name: "attached", about: "Mark up or remove what is attached", key: "Ctrl+Y", run: openDrafts },
   { name: "dictate", about: "Speak instead of typing", key: "Ctrl+R", run: (session) => toggleDictation(session) },
   { name: "voice-key", about: "Add or change the dictation key", run: ({ model }) => openVoiceKey(model) },
