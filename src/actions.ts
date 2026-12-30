@@ -8,7 +8,7 @@ import { linkedTitles, mentioned } from "./mentions";
 import { currentStep, type failInput, type finishInput, type leaderInput, lessonHow, lessonIn, type retryInput, type Task, type taskAction, type taskInput } from "./tasks";
 import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
 import { dropChatSession, readSession, sentNotes, sessionProblem, writeSession } from "./session";
-import { type Notice, push } from "./push";
+import { type Notice, push, type Shown, shownOf } from "./push";
 import { FILES_MAX, folderProblem, noteProblem, type Note } from "./files";
 import { decodeIconBase64, validateIcon } from "./icons";
 import { decodeImages, type ImageAttach, imagePath, IMAGES_MAX } from "./images";
@@ -220,15 +220,18 @@ export async function deleteChat(chatId: string): Promise<{ ok: true }> {
   return { ok: true };
 }
 
-/** Owner also gets the newest card waiting in each chat, to answer it from the list. */
-export async function listChats(caller: Caller): Promise<{ chats: (Chat & { waiting?: { message_id: number; action: string } })[] }> {
+/** Owner also gets, for each chat, how many messages are unread and the newest card waiting, to answer it from the list. */
+export async function listChats(caller: Caller): Promise<{ chats: (Chat & { unread?: number; waiting?: { message_id: number; action: string } })[] }> {
   const chats = await directory().listChats(memberName(caller));
   if (caller.owner) {
     // A chat quiet for longer than a card lasts cannot have an open one, so it is not asked.
     const recent = (chat: Chat) => !chat.archived && chat.last_message_at && Date.parse(chat.last_message_at) > Date.now() - APPROVAL_MS;
+    // shortcut: one call per chat with messages, track unread counts in Directory past a few hundred chats
     return {
-      chats: await Promise.all(chats.map(async (chat) => {
-        const waiting = recent(chat) ? await chatObject(chat.id).openCard().catch((error) => (console.error(error), null)) : null;
+      chats: await Promise.all(chats.map(async (row) => {
+        if (row.archived || !row.last_message_id) return row;
+        const { unread, waiting } = await chatObject(row.id).glance(OWNER, Boolean(recent(row))).catch((error) => (console.error(error), { unread: 0, waiting: null }));
+        const chat = unread ? { ...row, unread } : row;
         if (!waiting) return chat;
         // A stopped plan leaves its card unanswered, and a Yes on it is refused.
         const task = await directory().taskOf(chat.id, waiting.message_id);
@@ -263,10 +266,10 @@ export function noticeKind(text: string): Notice | null {
 }
 
 /** Notifies Owner's devices. */
-export async function notifyOwner(kind: Notice = "reply", chatId?: string, messageId?: number): Promise<void> {
+export async function notifyOwner(kind: Notice = "reply", chatId?: string, messageId?: number, shown?: Shown): Promise<void> {
   const targets = await directory().subscriptions();
   if (!targets.length) return;
-  for (const gone of await push(targets, await directory().vapid(), kind, chatId, messageId)) await directory().unsubscribe(gone);
+  for (const gone of await push(targets, await directory().vapid(), kind, chatId, messageId, shown)) await directory().unsubscribe(gone);
 }
 
 type Sent = { message: Message; waiting_for?: Waiting[]; next?: string; compact_due?: CompactDue & { how: string } };
@@ -400,7 +403,8 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
           chat.ownerSaw(message.id).then(async (saw) => {
             if (saw) return;
             if (message.approval && (message.approval.answer || (await directory().approvalRule(chatId, message.approval)))) return;
-            await notifyOwner(kind, chatId, message.id);
+            const title = (await directory().chat(chatId))?.title ?? "agent DM";
+            await notifyOwner(kind, chatId, message.id, shownOf(title, message.sender, message.text, message.images?.length));
           }),
         );
       }

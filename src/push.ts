@@ -1,4 +1,4 @@
-/** Web Push. A payload carries a notice kind and where to open it, never message text. */
+/** Web Push. A payload says who wrote, in which chat, how the message starts and where to open it. It is encrypted for the device, so the push service cannot read it. */
 const b64 = (bytes: ArrayBuffer | Uint8Array) =>
   btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64 = (value: string) => {
@@ -18,6 +18,23 @@ const concat = (...parts: Uint8Array[]) => {
 };
 
 export type Notice = "done" | "question" | "reply";
+/** What the notification shows. Android already shows the app's name above it. */
+export type Shown = { title: string; body: string; sender?: string };
+
+/** `DONE:` and Markdown marks are noise on a lock screen. Cut by characters, so the payload stays far below the 4 KB limit. */
+export function shownOf(chat: string, sender: string, text: string, images = 0): Shown {
+  const plain = text
+    .replace(/^\s*(DONE|QUESTION|ANSWER|FYI)\s*:\s*/i, "")
+    .replace(/```\w*/g, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*|`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chars = [...plain];
+  const body = chars.length > 200 ? `${chars.slice(0, 199).join("").trimEnd()}…` : plain;
+  return { title: `${sender} · ${chat}`, body: body || (images ? (images > 1 ? `${images} photos` : "Photo") : "File"), sender };
+}
+
 export type PushTarget = { endpoint: string; p256dh: string | null; auth: string | null };
 
 export async function newVapid(): Promise<{ publicKey: string; privateKey: JsonWebKey }> {
@@ -38,7 +55,7 @@ async function hkdf(salt: BufferSource, ikm: BufferSource, info: Uint8Array, len
   return (await hmac(await hmac(salt, ikm), concat(info, Uint8Array.of(1)))).slice(0, length);
 }
 
-/** RFC 8291 aes128gcm. The service worker is the only reader of the notice kind. */
+/** RFC 8291 aes128gcm. The service worker is the only reader. */
 export async function encryptPush(payload: string, p256dh: string, auth: string): Promise<Uint8Array> {
   const uaPublic = unb64(p256dh);
   const authSecret = unb64(auth);
@@ -64,7 +81,7 @@ export async function encryptPush(payload: string, p256dh: string, auth: string)
 }
 
 /** Returns the endpoints that are gone for good. */
-export async function push(targets: PushTarget[], keys: { publicKey: string; privateKey: JsonWebKey }, kind: Notice = "reply", chatId?: string, messageId?: number): Promise<string[]> {
+export async function push(targets: PushTarget[], keys: { publicKey: string; privateKey: JsonWebKey }, kind: Notice = "reply", chatId?: string, messageId?: number, shown?: Shown): Promise<string[]> {
   if (!targets.length) return [];
   const key = await crypto.subtle.importKey("jwk", keys.privateKey, EC, false, ["sign"]);
   const part = (value: object) => b64(new TextEncoder().encode(JSON.stringify(value)));
@@ -82,7 +99,7 @@ export async function push(targets: PushTarget[], keys: { publicKey: string; pri
         let body: Uint8Array | undefined;
         if (p256dh && auth) {
           try {
-            body = await encryptPush(JSON.stringify({ kind, chat_id: chatId, message_id: messageId }), p256dh, auth);
+            body = await encryptPush(JSON.stringify({ kind, chat_id: chatId, message_id: messageId, ...shown }), p256dh, auth);
             headers["Content-Encoding"] = "aes128gcm";
             headers["Content-Type"] = "application/octet-stream";
           } catch {

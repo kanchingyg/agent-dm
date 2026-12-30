@@ -305,6 +305,14 @@ export class Chat extends DurableObject<Env> {
     return "error" in sent ? sent : { ...sent, card };
   }
 
+  /** For the chat list: what the reader has not read, without marking it read, and the open card. */
+  glance(reader: string, card: boolean): { unread: number; waiting: { message_id: number; action: string } | null } {
+    const { unread } = this.sql
+      .exec<{ unread: number }>("SELECT count(*) AS unread FROM messages WHERE id > COALESCE((SELECT last_read FROM cursors WHERE participant = ?1), 0) AND sender != ?1", reader)
+      .one();
+    return { unread, waiting: card ? this.openCard() : null };
+  }
+
   /** The newest card, if it still waits for Owner's Yes or No. An older one left open is stale, so it is answered only in the chat. */
   openCard(): { message_id: number; action: string } | null {
     return this.sql

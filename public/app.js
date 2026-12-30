@@ -192,7 +192,7 @@ function logout(message = "") {
 function startRefresh() {
   clearInterval(refreshTimer);
   refreshChats();
-  refreshTimer = setInterval(() => { if (!document.hidden) refreshChats(); }, 60000);
+  refreshTimer = setInterval(() => { if (!document.hidden) refreshChats(); }, 20000);
 }
 
 let chatsKey = "";
@@ -228,6 +228,7 @@ let showArchived = false;
 
 function chatItem(c) {
   const selecting = picked.size > 0;
+  const unread = c.id === currentId ? 0 : c.unread || 0; // the open chat is being read
   let hold = 0;
   const button = el("button", { type: "button", draggable: true,
     onclick: (e) => (selecting || e.metaKey || e.ctrlKey ? togglePick(c.id) : openChat(c.id)),
@@ -240,10 +241,11 @@ function chatItem(c) {
       button.dataset.held = "1";
       showMenu(c, e.clientX || button.getBoundingClientRect().left, e.clientY || button.getBoundingClientRect().bottom);
     } },
-    el("span", { textContent: (selecting ? (picked.has(c.id) ? "☑ " : "☐ ") : "") + c.title }),
+    el("span", { className: "name", textContent: (selecting ? (picked.has(c.id) ? "☑ " : "☐ ") : "") + c.title }),
     ...(c.pinned ? [el("span", { className: "pin", title: "Pinned" }, icon(PIN))] : []),
-    el("span", { className: "sub", textContent:
-      [c.participants.join(", ") || "Only you", c.last_message_at ? when(c.last_message_at) : ""].filter(Boolean).join(" · ") }));
+    el("span", { className: "at" },
+      ...(unread ? [el("span", { className: "unread", textContent: unread > 99 ? "99+" : String(unread), ariaLabel: unread + " unread" })] : []),
+      el("span", { className: "sub", textContent: c.last_message_at ? when(c.last_message_at) : "" })));
   button.dataset.chat = c.id;
   if (selecting) button.setAttribute("aria-pressed", String(picked.has(c.id)));
   if (c.id === currentId) button.setAttribute("aria-current", "true");
@@ -913,6 +915,8 @@ function openChat(id) {
   abortVoiceSession();
   closeChat();
   currentId = id;
+  chats = chats.map((c) => (c.id === id ? { ...c, unread: 0 } : c)); // read from here on
+  chatsKey = "";
   rememberPlace();
   $("thread").replaceChildren(el("div", { className: "empty loading", role: "status", ariaLabel: "Loading" }, el("i"), el("i"), el("i"), el("i")));
   setSide(false);
@@ -3934,6 +3938,7 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").then((registration) => registration.update());
 }
 navigator.serviceWorker?.addEventListener("message", ({ data }) => {
+  if (data?.refresh) return void refreshChats();
   if (!data?.chat || solo) return;
   if (adminKey) goTo(data.chat, data.message);
   else arrival = data;

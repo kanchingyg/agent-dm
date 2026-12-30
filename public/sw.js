@@ -1,7 +1,8 @@
 // Cache the shell and logos so an installed phone picks up a deploy, then always revalidate.
-const CACHE = "agent-dm-avatars-8";
+const CACHE = "agent-dm-avatars-9";
 const SHELL = ["/", "/app.js", "/theme.js", "/logos/grok.svg", "/logos/engineer.png", "/logos/duet.svg", "/logos/duet-line.svg", "/logos/claude.svg", "/logos/cursor.svg", "/icon-192.png"];
-const NOTICE = { done: "An agent finished.", question: "An agent asked a question.", reply: "An agent replied." };
+// Who wrote, as a picture. Notifications take no SVG, and an agent without one here gets none.
+const face = (sender = "") => ["engineer", "cursor", "grok", "duet"].find((name) => sender.toLowerCase().includes(name));
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -49,15 +50,21 @@ self.addEventListener("fetch", (event) => {
 });
 
 self.addEventListener("push", (event) => {
-  let kind = "reply";
+  let shown = { title: "agent DM", body: "Notifications are on." };
   let place = {};
   try {
     const data = event.data?.json();
-    if (data?.kind === "done" || data?.kind === "question") kind = data.kind;
     if (data?.chat_id) place = { chat: data.chat_id, message: data.message_id };
-  } catch { /* a payload-less push keeps the default notice */ }
+    if (data?.title) shown = data;
+  } catch { /* shown below without its text */ }
+  if (!event.data) shown.body = "New message."; // a device that subscribed without keys gets no payload
   // Always shown, at once: Safari ends the subscription when a push shows nothing. The server skips the push while Owner is watching.
-  event.waitUntil(self.registration.showNotification("agent DM", { body: NOTICE[kind], icon: "/icon-192.png", tag: place.chat ? place.chat + ":" + place.message : kind, renotify: true, data: place }));
+  const icon = face(shown.sender);
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(shown.title, { body: shown.body, badge: "/badge.png", ...(icon && { icon: "/logos/" + icon + "-notice.png" }), tag: place.chat ? place.chat + ":" + place.message : "agent-dm", renotify: true, data: place }),
+    // An open list moves that chat up at once.
+    clients.matchAll({ type: "window" }).then((open) => { for (const client of open) client.postMessage({ refresh: true }); }),
+  ]));
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();

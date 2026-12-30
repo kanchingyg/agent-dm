@@ -1043,7 +1043,7 @@ export class Directory extends DurableObject<Env> {
     const targets = this.subscriptions();
     if (!targets.length) return;
     try {
-      for (const gone of await push(targets, await this.vapid(), "question", chatId, messageId)) this.unsubscribe(gone);
+      for (const gone of await push(targets, await this.vapid(), "question", chatId, messageId, { title: this.chat(chatId)?.title ?? "agent DM", body: "A step stopped and needs you." })) this.unsubscribe(gone);
     } catch (error) {
       console.error(JSON.stringify({ event: "push_failed", error: String(error).slice(0, 200) }));
     }
