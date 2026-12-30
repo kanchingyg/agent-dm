@@ -184,6 +184,15 @@ describe("autocompact", () => {
       expect((await save(chat.id, a.key, part(21, 60))).status).toBe(201);
     });
 
+    it("is not redone by the next answer after an undo, until enough new messages gather", async () => {
+      await fill(100);
+      await save(chat.id, a.key, part(1, 85));
+      expect((await undo(1)).status).toBe(200);
+      expect((await say(b, "ANSWER: hi")).compact_due).toBeUndefined();
+      await fill(75);
+      expect((await say(b, "ANSWER: hi")).compact_due).toMatchObject({ from_id: 1 });
+    });
+
     it("measures what a new session receives, without reading for anyone", async () => {
       await fill();
       await save(chat.id, a.key, part(1, 40));

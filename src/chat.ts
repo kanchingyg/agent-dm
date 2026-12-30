@@ -578,6 +578,13 @@ export class Chat extends DurableObject<Env> {
       .toArray();
   }
 
+  /** Counts toward the next automatic summary. What Owner took out of one does not, or the next answer would write it again. */
+  private gathered(): { messages: number; chars: number } {
+    const undone = this.ctx.storage.kv.get<number>("undone_upto") ?? 0;
+    const rows = this.uncompacted().filter((r) => r.id > undone);
+    return { messages: rows.length, chars: rows.reduce((sum, r) => sum + r.chars, 0) };
+  }
+
   private lease(): { who: string; at: number } | undefined {
     return this.sql.exec<{ who: string; at: number }>("SELECT who, at FROM compacting").toArray()[0];
   }
@@ -622,6 +629,7 @@ export class Chat extends DurableObject<Env> {
   /** Forgets the summary from this compaction on. Messages are never touched, so it can be written again. */
   undoSummary(from: number): boolean {
     if (!this.compactions().some((c) => c.from_id === from)) return false;
+    this.ctx.storage.kv.put("undone_upto", Math.max(this.compacted(), this.ctx.storage.kv.get<number>("undone_upto") ?? 0));
     this.sql.exec("DELETE FROM sections WHERE from_id >= ?", from);
     this.sql.exec("DELETE FROM compacting");
     this.sql.exec("DELETE FROM compact_request");
@@ -632,8 +640,7 @@ export class Chat extends DurableObject<Env> {
   /** What a new session would read here, without marking anything read. `gathered` counts toward the next automatic summary. */
   fresh(limit: number, max: number): { summary: Summary | null; messages: Message[]; gathered: { messages: number; chars: number } } {
     const summary = this.summary();
-    const rows = this.uncompacted();
-    return { summary, messages: this.page(summary?.after, summary ? max : limit, null), gathered: { messages: rows.length, chars: rows.reduce((sum, r) => sum + r.chars, 0) } };
+    return { summary, messages: this.page(summary?.after, summary ? max : limit, null), gathered: this.gathered() };
   }
 
   /** What to summarise, given to one agent at a time. After the lease another agent is asked first. `asked`: only what Owner asked for. */
@@ -642,7 +649,8 @@ export class Chat extends DurableObject<Env> {
     const request = this.request();
     const rows = this.uncompacted(request?.upto);
     if (!rows.length || (asked && !request)) return null;
-    if (!request && rows.length < COMPACT_MESSAGES && rows.reduce((sum, r) => sum + r.chars, 0) < COMPACT_CHARS) return null;
+    const { messages, chars: size } = this.gathered();
+    if (!request && messages < COMPACT_MESSAGES && size < COMPACT_CHARS) return null;
     const claim = this.lease();
     if (claim && Date.now() - claim.at < COMPACT_LEASE_MS * (claim.who.toLowerCase() === who.toLowerCase() ? 2 : 1)) return null;
     this.sql.exec("INSERT OR REPLACE INTO compacting VALUES (1, ?, ?)", who, Date.now());
