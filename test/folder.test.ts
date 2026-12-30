@@ -45,4 +45,25 @@ describe("folder", () => {
     expect((await call(`/api/chats/${chat.id}/folder/1`, guest.key)).status).toBe(403);
     expect((await call(`/api/chats/${chat.id}/folder`, guest.key, { method: "POST", json: { name: "guest.md", text: "no" } })).status).toBe(403);
   });
+
+  it("keeps a chat photo once, shows it to agents, and lets go of it without touching the message", async () => {
+    const a = await participant();
+    const chat = await open(a.key);
+    const guest = await (await call(`/api/chats/${chat.id}/invites`, ADMIN, { method: "POST", json: { name: `g-${crypto.randomUUID().slice(0, 8)}`, role: "guest" } })).json<{ key: string }>();
+    const form = new FormData();
+    form.append("images", new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])], { type: "image/jpeg" }), "van.jpg");
+    const { message } = await (await call(`/api/chats/${chat.id}/messages`, ADMIN, { method: "POST", body: form })).json<{ message: { id: number; images: { id: number }[] } }>();
+    const image = message.images[0]!.id;
+    const path = `/api/chats/${chat.id}/folder/images/${image}`;
+    const list = async () => (await (await call(`/api/chats/${chat.id}/folder`, a.key)).json<{ images: { id: number }[] }>()).images;
+    expect(await list()).toEqual([]);
+    expect((await call(path, ADMIN, { method: "PUT" })).status).toBe(200);
+    expect((await call(path, a.key, { method: "PUT" })).status).toBe(200);
+    expect(await list()).toMatchObject([{ id: image, name: "van.jpg", message_id: message.id, added_by: "Owner" }]);
+    expect((await call(`/api/chats/${chat.id}/folder/images/999`, ADMIN, { method: "PUT" })).status).toBe(404);
+    expect((await call(path, guest.key, { method: "PUT" })).status).toBe(403);
+    expect((await call(path, ADMIN, { method: "DELETE" })).status).toBe(200);
+    expect(await list()).toEqual([]);
+    expect((await call(`/api/chats/${chat.id}/images/${image}`, a.key)).status).toBe(200);
+  });
 });

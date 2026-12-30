@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import { useMemo, useReducer, useRef, useState } from "react";
-import { Notice } from "../api";
+import { describe, Notice } from "../api";
 import { decodeJpeg, decodePng, drawMarks, encodeSmall, preview, type Raster, within } from "../draw";
 import { edit, type Edit, insert, type Press, press } from "../edit";
 import { fit, type Line } from "../lines";
@@ -25,23 +25,27 @@ async function readImage(path: string, mime: string): Promise<Raster> {
 const useSmall = (image: Raster, width: number, height: number) => useMemo(() => within(image, width, height * 2), [image, width, height]);
 const centered = (lines: Line[], picture: number, width: number): Line[] => lines.map((line) => [{ t: " ".repeat((width - picture) >> 1) }, ...line]);
 
-/** Shows a message's images, one at a time. */
-export function openImage(model: Model, chatId: string, images: MessageImage[]): void {
-  if (images.length) model.push(<Images chatId={chatId} images={images} />);
+/** Shows a message's images, one at a time. `reload` is passed by the folder, where f takes the image out instead of keeping it. */
+export function openImage(model: Model, chatId: string, images: MessageImage[], reload?: () => Promise<void>): void {
+  if (images.length) model.push(<Images chatId={chatId} images={images} reload={reload} />);
 }
 
-function Images({ chatId, images }: { chatId: string; images: MessageImage[] }) {
+function Images({ chatId, images, reload }: { chatId: string; images: MessageImage[]; reload?: () => Promise<void> }) {
   const model = useModel();
   const [at, setAt] = useState(0);
   useKeys((input, key) => {
     const by = key.leftArrow ? -1 : key.rightArrow ? 1 : 0;
     if (by) setAt(Math.max(0, Math.min(images.length - 1, at + by)));
-    else if (key.return || input === "o") {
+    else if (input === "f") {
+      const { id } = images[at]!;
+      if (reload) model.api.dropImage(chatId, id).then(() => (model.pop(), model.say("Removed from the folder."), reload())).catch((err) => model.say(describe(err), true));
+      else model.api.keepImage(chatId, id).then(() => model.say("Saved to the folder."), (err) => model.say(describe(err), true));
+    } else if (key.return || input === "o") {
       imageFile(model, chatId, images[at]!).then((path) => openLink(path) || model.say("Could not open that image.", true), () => model.say("Could not open that image.", true));
     }
   });
   return (
-    <Screen title={images.length > 1 ? `Image ${at + 1} of ${images.length}` : images[0]!.name} keys={`Enter full size${images.length > 1 ? " · ←→ other images" : ""}`} still>
+    <Screen title={images.length > 1 ? `Image ${at + 1} of ${images.length}` : images[0]!.name} keys={`Enter full size · f ${reload ? "remove from" : "save to"} folder${images.length > 1 ? " · ←→ other images" : ""}`} still>
       {(size) => <Sent key={images[at]!.id} chatId={chatId} image={images[at]!} {...size} />}
     </Screen>
   );

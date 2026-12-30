@@ -77,6 +77,7 @@ export type Page = { messages: Message[]; last_id?: number } & Partial<Marks>;
 export type Note = { name: string; text: string };
 export type Hit = { chat_id: string; title: string; id: number; sender: string; created_at: string; text: string };
 export type FolderFile = { id: number; name: string; version: number; updated_at: string; updated_by: string };
+export type FolderImage = MessageImage & { message_id: number; added_at: string; added_by: string };
 export type FolderDoc = FolderFile & { text: string };
 export type Fact = { id: number; kind: "decision" | "fact" | "lesson"; claim: string; value: string; status: "decided" | "sourced" | "guess" | "withdrawn"; source?: string; message_id?: number; by: string };
 export type Memory = {

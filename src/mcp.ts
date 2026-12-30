@@ -31,6 +31,7 @@ import {
   readFolder,
   readInput,
   saveFolder,
+  setFolderImage,
   readMessages,
   retryStep,
   saveFact,
@@ -47,7 +48,7 @@ import {
 import { summaryInput } from "./compact";
 import { factInput, listFactsInput, settleInput } from "./facts";
 import { fxInput, fxRate } from "./fx";
-import { type Content, showFiles, showImages } from "./images";
+import { type Content, showFiles, showImage, showImages } from "./images";
 import { RULES } from "./rules";
 import { failInput, finishInput, leaderInput, retryInput, taskInput } from "./tasks";
 import { searchInput } from "./search";
@@ -267,10 +268,27 @@ export function createServer(caller: Caller) {
     "list_folder",
     {
       annotations: { readOnlyHint: true },
-      description: "List the shared Markdown files in a chat folder. Guests cannot use the folder.",
+      description: "List the shared Markdown files and images in a chat folder. See an image with read_image. Guests cannot use the folder.",
       inputSchema: z.object({ chat_id: chatId }),
     },
     ({ chat_id }) => result(listFolder(caller, chat_id)),
+  );
+  server.registerTool(
+    "save_folder_image",
+    {
+      description: "Keep an image from a message in the chat folder, so it is easy to find later. It stays in its message too.",
+      inputSchema: z.object({ chat_id: chatId, image_id: z.number().int().positive().describe("Image id from a message") }),
+    },
+    ({ chat_id, image_id }) => result(setFolderImage(caller, chat_id, image_id, true)),
+  );
+  server.registerTool(
+    "read_image",
+    {
+      annotations: { readOnlyHint: true },
+      description: "See one image by its id, from a message or from list_folder.",
+      inputSchema: z.object({ chat_id: chatId, image_id: z.number().int().positive() }),
+    },
+    ({ chat_id, image_id }) => result(Promise.resolve({ image_id }), () => showImage(caller, chat_id, image_id)),
   );
   server.registerTool(
     "read_folder_file",

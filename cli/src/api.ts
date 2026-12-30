@@ -1,5 +1,5 @@
 import { cleanAll, clean } from "./clean";
-import type { ApprovalRule, Chat, ContextSize, Emoji, Entry, FolderDoc, FolderFile, Hit, Invite, Kind, Made, Memory, Message, Note, Page, Person, Rules, Transcript } from "./types";
+import type { ApprovalRule, Chat, ContextSize, Emoji, Entry, FolderDoc, FolderFile, FolderImage, Hit, Invite, Kind, Made, Memory, Message, Note, Page, Person, Rules, Transcript } from "./types";
 
 /** `status` is 0 when the server was not reached. The message is always fit to show, and never holds the key. */
 export class ApiError extends Error {
@@ -89,7 +89,12 @@ export class Api {
   /** Who was woken to summarise, or null when the next agent that answers will. */
   compact = async (id: string, body: { note: string; agent?: string; since: string }) => (await this.#json<{ who: string | null }>(`/api/chats/${seg(id)}/compact`, { method: "POST", body })).who;
   undoCompact = (id: string, from: number) => this.#json(`/api/chats/${seg(id)}/summary?from_id=${from}`, { method: "DELETE" });
-  folder = async (id: string) => (await this.#json<{ files: FolderFile[] }>(`/api/chats/${seg(id)}/folder`)).files;
+  folder = async (id: string) => {
+    const { files, images = [] } = await this.#json<{ files: FolderFile[]; images?: FolderImage[] }>(`/api/chats/${seg(id)}/folder`);
+    return { files, images };
+  };
+  keepImage = (id: string, image: number) => this.#json(`/api/chats/${seg(id)}/folder/images/${image}`, { method: "PUT" });
+  dropImage = (id: string, image: number) => this.#json(`/api/chats/${seg(id)}/folder/images/${image}`, { method: "DELETE" });
   folderFile = (id: string, file: number, version?: number) => this.#json<FolderDoc>(`/api/chats/${seg(id)}/folder/${file}${version ? `?version=${version}` : ""}`);
   folderHistory = async (id: string, file: number) => (await this.#json<{ history: FolderFile[] }>(`/api/chats/${seg(id)}/folder/${file}/history`)).history;
   createFolderFile = (id: string, note: Note) => this.#json<FolderDoc>(`/api/chats/${seg(id)}/folder`, { method: "POST", body: note });

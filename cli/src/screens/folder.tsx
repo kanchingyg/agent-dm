@@ -12,6 +12,7 @@ import type { Chat, FolderDoc, FolderFile } from "../types";
 import { ActiveContext, boxLines, confirm, Form, Lines, List, Screen, useKeys, useLoad, useModel, usePasted, Waiting, Zone, hints } from "../ui/kit";
 import { keyAt, reportMouse } from "../mouse";
 import { when } from "../time";
+import { openImage } from "./image";
 import { openReader } from "./room";
 
 const MAX = 80_000;
@@ -27,14 +28,17 @@ function Folder({ chat }: { chat: Chat }) {
     <Screen title="Folder" keys="↑↓ Enter">
       {({ width, height }) => {
         if (!data) return <Waiting error={error} width={width} />;
-        const about = wrap([{ t: `Shared Markdown for you and this chat's agents. A save keeps the version you opened.${data.length ? "" : " No files yet."}`, c: model.theme.muted }], width);
+        const about = wrap([{ t: `Shared Markdown and photos for you and this chat's agents. A save keeps the version you opened.${data.files.length ? "" : " No files yet."}`, c: model.theme.muted }], width);
         return (
           <>
             <Lines lines={[...about, []]} width={width} />
             <List width={width} height={height - about.length - 1}
-              items={[{ id: "new", title: "+ New file" }, ...data.map((file) => ({ id: String(file.id), title: file.name, note: `Version ${file.version} · ${file.updated_by}` }))]}
+              items={[{ id: "new", title: "+ New file" }, ...data.files.map((file) => ({ id: String(file.id), title: file.name, note: `Version ${file.version} · ${file.updated_by}` })),
+                ...data.images.map((image) => ({ id: `image-${image.id}`, title: image.name, note: `Photo · ${when(image.added_at)} · ${image.added_by}` }))]}
               onPick={({ id }) => {
-                const file = data.find((one) => String(one.id) === id);
+                const image = data.images.find((one) => `image-${one.id}` === id);
+                if (image) return openImage(model, chat.id, [image], reload);
+                const file = data.files.find((one) => String(one.id) === id);
                 if (file) openSheet(model, chat, file, reload);
                 else model.push(<NewFile chat={chat} reload={reload} />);
               }} />

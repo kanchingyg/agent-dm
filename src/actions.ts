@@ -1,6 +1,6 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
-import { type ApprovalAsk, CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type FolderFile, type Marks, type Message, type SendResult } from "./chat";
+import { type ApprovalAsk, CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type FolderFile, type FolderImage, type Marks, type Message, type SendResult } from "./chat";
 import { type Compaction, type CompactDue, type compactInput, KEEP_FULL, type Summary, type summaryInput, type undoInput } from "./compact";
 import { TITLES_STEP, type Untitled, writeTitles } from "./titles";
 import { type Alike, ANSWERS, embed, type Fact, type factInput, FACTS_LISTED, type Fixed, inFixed, KNOWN, type listFactsInput, recall, type settleInput } from "./facts";
@@ -857,9 +857,24 @@ function folderReady(name: string, text: string) {
 }
 
 /** Shared chat files. Guests and invited keys stay out. */
-export async function listFolder(caller: Caller, chatId: string): Promise<{ files: FolderFile[] }> {
+export async function listFolder(caller: Caller, chatId: string): Promise<{ files: FolderFile[]; images: FolderImage[] }> {
   ownAgent(caller);
-  return { files: await (await chatFor(caller, chatId)).listFolder() };
+  const chat = await chatFor(caller, chatId);
+  const [files, images] = await Promise.all([chat.listFolder(), chat.folderImages()]);
+  return { files, images: images.map((image) => ({ ...image, url: imagePath(chatId, image) })) };
+}
+
+/** Keeps a chat image in the folder, or takes it out. The message keeps its image either way. */
+export async function setFolderImage(caller: Caller, chatId: string, imageId: number, keep: boolean): Promise<{ ok: true }> {
+  ownAgent(caller);
+  const chat = await chatFor(caller, chatId);
+  if (!keep) await chat.dropImage(imageId);
+  else {
+    const kept = await chat.keepImage(imageId, caller.name);
+    if (kept === "missing") throw new ApiError(404, "not_found", "Image not found, so use an id from a message's images.");
+    if (kept === "full") throw new ApiError(400, "invalid_request", "This folder already holds 50 images, so Owner must remove one first.");
+  }
+  return { ok: true };
 }
 
 export async function readFolder(caller: Caller, chatId: string, fileId: number, version?: number): Promise<FolderDoc> {

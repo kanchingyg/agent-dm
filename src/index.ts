@@ -41,6 +41,7 @@ import {
   reactInput,
   readFile,
   saveFolder,
+  setFolderImage,
   readImageRecord,
   readInput,
   readMessages,
@@ -344,6 +345,10 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
   if (resend && request.method === "POST") {
     ownerOnly(caller);
     return json(await resendApproval(caller, decode(resend[1]!), Number(resend[2])), 201);
+  }
+  const folderImage = /^\/api\/chats\/([^/]+)\/folder\/images\/(\d{1,15})$/.exec(url.pathname);
+  if (folderImage && (request.method === "PUT" || request.method === "DELETE")) {
+    return json(await setFolderImage(caller, decode(folderImage[1]!), Number(folderImage[2]), request.method === "PUT"));
   }
   const folder = /^\/api\/chats\/([^/]+)\/folder(?:\/(\d{1,15})(?:\/(history)(?:\/(\d{1,15}))?)?)?$/.exec(url.pathname);
   if (folder) {

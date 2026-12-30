@@ -43,9 +43,12 @@ export type ApprovalAsk = {
 export type Approval = Omit<ApprovalAsk, "replaces"> & { answer?: "yes" | "no"; answered_at?: string; expires_at: string; approved_by?: number; replaced_by?: number };
 export type Note = { name: string; text: string };
 export type FolderFile = { id: number; name: string; version: number; updated_at: string; updated_by: string };
+/** A chat image kept in the folder. The bytes stay with its message. */
+export type FolderImage = MessageImage & { message_id: number; added_at: string; added_by: string };
 export type FolderDoc = FolderFile & { text: string };
 type FolderRow = { id: number; name: string; text?: string; version: number; updated_at: number; updated_by: string };
 const FOLDER_MAX = 20;
+const FOLDER_IMAGES_MAX = 50;
 const toFolderFile = (row: FolderRow): FolderFile => ({
   id: row.id,
   name: row.name,
@@ -131,6 +134,7 @@ export class Chat extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS titles(message_id INTEGER PRIMARY KEY, title TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS folder(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, text TEXT NOT NULL, version INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS folder_history(file_id INTEGER NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY(file_id, version)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS folder_images(image_id INTEGER PRIMARY KEY, added_at INTEGER NOT NULL, added_by TEXT NOT NULL);
     `);
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(messages)").toArray();
     if (!columns.some((c) => c.name === "reply_to")) this.sql.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
@@ -932,6 +936,30 @@ export class Chat extends DurableObject<Env> {
       .exec<FolderRow>("SELECT id, name, version, updated_at, updated_by FROM folder ORDER BY name")
       .toArray()
       .map(toFolderFile);
+  }
+
+  /** Images kept in the folder, newest first. */
+  folderImages(): FolderImage[] {
+    return this.sql
+      .exec<{ id: number; name: string; mime: ImageMime; size: number; message_id: number; added_at: number; added_by: string }>(
+        "SELECT i.id, i.name, i.mime, length(i.data) AS size, i.message_id, f.added_at, f.added_by FROM folder_images f JOIN images i ON i.id = f.image_id ORDER BY f.added_at DESC, i.id DESC",
+      )
+      .toArray()
+      .map((row) => ({ ...row, added_at: new Date(row.added_at).toISOString() }));
+  }
+
+  /** Keeping an image twice changes nothing. */
+  keepImage(id: number, by: string): "ok" | "missing" | "full" {
+    if (!this.sql.exec("SELECT 1 FROM images WHERE id = ?", id).toArray().length) return "missing";
+    if (this.sql.exec("SELECT 1 FROM folder_images WHERE image_id = ?", id).toArray().length) return "ok";
+    if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM folder_images").one().n >= FOLDER_IMAGES_MAX) return "full";
+    this.sql.exec("INSERT INTO folder_images VALUES (?, ?, ?)", id, Date.now(), by);
+    return "ok";
+  }
+
+  /** The image stays in its message. */
+  dropImage(id: number): void {
+    this.sql.exec("DELETE FROM folder_images WHERE image_id = ?", id);
   }
 
   readFolder(id: number, version?: number): FolderDoc | null {

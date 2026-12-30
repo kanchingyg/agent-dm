@@ -336,7 +336,7 @@ function showMenu(c, x, y, fromHeader = false) {
       tile("People", "Add participant", "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75", () => showPeople(c.id)),
       tile("Context", "Chat context", "M5 6h14M5 12h14M5 18h9", () => editContext(c)),
       tile("Memory", "Context size, summary and facts", "M4 5h16M4 10h16M4 15h9M16 17l2 2 4-4", () => openMemory(c)),
-      tile("Folder", "Shared Markdown files", "M4 7h6l2 2h8v10H4z", () => openFolder(c)),
+      tile("Folder", "Shared files and photos", "M4 7h6l2 2h8v10H4z", () => openFolder(c)),
       tile("Notes", "Open transcript", "M6 3h8l4 4v14H6zM9 12h6M9 16h6", () => openTranscript(c)),
       tile("Save", "Download as Markdown", "M12 4v12M7 11l5 5 5-5M5 20h14", () => downloadChat(c)),
     ] : [tile("New chat", "New chat", "M12 5v14M5 12h14", startNewChat)];
@@ -501,19 +501,20 @@ async function openMemory(c) {
 async function openFolder(c) {
   openReader("Folder", el("p", { className: "muted", textContent: "Loading…" }));
   try {
-    const { files } = await api(chatUrl(c.id, "/folder"));
-    if ($("reader").open) showFolderList(c, files);
+    const { files, images } = await api(chatUrl(c.id, "/folder"));
+    if ($("reader").open) showFolderList(c, files, images);
   } catch (err) {
     if ($("reader").open) $("reader-body").replaceChildren(el("p", { className: "error", textContent: describe(err) }));
   }
 }
 
-function showFolderList(c, files) {
+function showFolderList(c, files, images) {
   const name = el("input", { type: "text", maxLength: 80, placeholder: "ledger.md", ariaLabel: "New file name" });
   $("reader-body").replaceChildren(
-    el("p", { className: "muted", textContent: "Shared Markdown for you and this chat's agents. A save keeps the version you opened." }),
+    el("p", { className: "muted", textContent: "Shared Markdown and photos for you and this chat's agents. Open a photo in the chat to save it here." }),
     el("div", { className: "folder-new" }, name, el("button", { type: "button", textContent: "Create", onclick: () => editFolder(c, { name: name.value.trim(), text: "", version: 0 }) })),
     ...(files.length ? files.map((file) => el("button", { type: "button", className: "file-card", onclick: () => editFolder(c, file) }, file.name, el("small", { textContent: "Version " + file.version + " · " + file.updated_by }))) : [el("p", { className: "muted", textContent: "No files yet." })]),
+    ...(images.length ? [el("p", { className: "muted", textContent: "Photos" }), el("div", { className: "shots" }, ...images.map((image) => picture(image, c)))] : []),
   );
 }
 
@@ -1798,7 +1799,7 @@ const COMPOSER_PAD_PX = 2;
 function composerMaxPx() {
   const mobile = matchMedia("(max-width:700px)").matches;
   const vhCap = Math.floor(window.innerHeight * 0.4);
-  const lineCap = 22 * 6 + 26;
+  const lineCap = 22 * 4 + 10;
   return mobile ? Math.min(vhCap, lineCap) : Math.min(200, lineCap);
 }
 
@@ -1806,6 +1807,8 @@ function resizeText(opts = {}) {
   const t = $("text");
   const mirror = $("mirror");
   const maxH = composerMaxPx();
+  const top = t.scrollTop;
+  const atEnd = t.selectionEnd === t.value.length;
   t.style.maxHeight = maxH + "px";
   t.style.height = "auto";
   const natural = t.scrollHeight + COMPOSER_PAD_PX;
@@ -1816,10 +1819,9 @@ function resizeText(opts = {}) {
   mirror.style.overflow = "hidden";
   if (opts.mirrorParts) mirror.replaceChildren(...opts.mirrorParts, "\n");
   else mirror.replaceChildren(...t.value.split(mentionPattern()).map((part, i) => (i % 2 ? el("mark", { textContent: part }) : part)), "\n");
-  if (opts.stickBottom || natural > maxH) {
-    t.scrollTop = t.scrollHeight;
-    mirror.scrollTop = t.scrollTop;
-  }
+  // Measuring reset the scroll. Editing in the middle stays there; writing at the end follows the text.
+  t.scrollTop = opts.stickBottom || atEnd ? t.scrollHeight : top;
+  mirror.scrollTop = t.scrollTop;
 }
 
 async function send(event) {
@@ -1858,6 +1860,8 @@ async function send(event) {
     }
     const files = notes.map(({ name, text }) => ({ name, text }));
     const { message } = await api(chatUrl(id, "/messages"), { method: "POST", body: blobs.length || files.length ? messageForm(text, blobs, answering?.id, files) : { text, reply_to: answering?.id } });
+    const keep = (message.images || []).filter((_, i) => sending[i]?.folder);
+    Promise.all(keep.map((image) => keepInFolder(id, image.id))).catch((err) => { if (currentId === id) $("status").textContent = "Sent, but not saved to the folder. " + describe(err); });
     clearDraft(id);
     if (fromHome) {
       clearDraft("");
@@ -1987,6 +1991,7 @@ function setShots(next) {
   $("shots").hidden = !shots.length;
   $("shots").replaceChildren(...shots.map((shot, i) => el("div", { className: "draft" },
     ...(shot.url ? [el("button", { type: "button", className: "mark-up", title: "Mark up", ariaLabel: "Mark up image " + (i + 1), onclick: () => markUp(shot) }, el("img", { src: shot.url, alt: "" }))] : []),
+    ...(shot.folder ? [el("small", { textContent: "To folder" })] : []),
     el("button", { type: "button", className: "drop-shot", textContent: "\u2715", ariaLabel: "Remove image " + (i + 1), onclick: () => {
       setShots(shots.filter((s) => s !== shot));
       keepDraft();
@@ -2106,7 +2111,7 @@ $("markup-form").addEventListener("submit", async (event) => {
   // Marking the same image again replaces its earlier notes.
   if (shot.lines && box.value.includes(shot.lines)) box.value = box.value.replace(shot.lines, () => lines);
   else if (lines) box.value += (box.value && !box.value.endsWith("\n") ? "\n" : "") + lines;
-  const next = { url: URL.createObjectURL(blob), ready: Promise.resolve(blob), base, marks, lines };
+  const next = { url: URL.createObjectURL(blob), ready: Promise.resolve(blob), base, marks, lines, folder: shot.folder };
   setShots(shots.map((s) => (s === shot ? next : s)));
   $("markup").close();
   keepDraft();
@@ -2182,7 +2187,7 @@ async function addNotes(files) {
   }
 }
 
-async function addShots(files) {
+async function addShots(files, folder = false) {
   if ($("composer").hidden) return;
   const picked = [...files];
   await addNotes(picked);
@@ -2190,7 +2195,7 @@ async function addShots(files) {
   const room = SHOTS_MAX - shots.length;
   $("status").textContent = images.length > room ? "Up to " + SHOTS_MAX + " images per message." : images.length || picked.some((f) => /\.(md|markdown)$/i.test(f.name) || f.type === "text/markdown" || f.type === "text/x-markdown") ? $("status").textContent : "Only images and Markdown files can be added.";
   const added = images.slice(0, room).map((file) => {
-    const shot = { url: "", ready: shrink(file) };
+    const shot = { url: "", ready: shrink(file), folder };
     shot.ready.then((blob) => {
       shot.url = URL.createObjectURL(blob);
       if (shots.includes(shot)) setShots(shots);
@@ -2220,51 +2225,85 @@ function messageForm(text, blobs, reply, files = []) {
 const nearby = new IntersectionObserver((entries) => {
   for (const { isIntersecting, target } of entries) if (isIntersecting) { nearby.unobserve(target); loadPicture(target); }
 }, { root: $("thread"), rootMargin: "600px" });
+const nearbyInFolder = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target } of entries) if (isIntersecting) { nearbyInFolder.unobserve(target); loadPicture(target); }
+});
 
-function picture(image) {
+const keepInFolder = (chatId, id, keep = true) => api(chatUrl(chatId, "/folder/images/" + id), { method: keep ? "PUT" : "DELETE" });
+
+function showViewer(src, chatId, id, folderOf) {
+  const button = $("viewer-folder");
+  $("viewer-image").src = src;
+  button.disabled = false;
+  button.textContent = folderOf ? "Remove from folder" : "Save to folder";
+  button.onclick = async (e) => {
+    e.stopPropagation(); // a tap anywhere else closes the image
+    button.disabled = true;
+    try {
+      await keepInFolder(chatId, id, !folderOf);
+      if (folderOf) {
+        $("viewer").close();
+        openFolder(folderOf);
+      } else button.textContent = "Saved to folder";
+    } catch (err) {
+      button.disabled = false;
+      button.textContent = describe(err);
+    }
+  };
+  $("viewer").showModal();
+}
+
+/** `folderOf` is the chat whose folder shows it, which may not be the open one. */
+function picture(image, folderOf = null) {
   const id = image.id ?? image;
   const node = el("button", { type: "button", ariaLabel: image.name ? "Open " + image.name : "Open image", onclick: () => {
     const img = node.querySelector("img");
     if (!img) return loadPicture(node);
-    $("viewer-image").src = img.src;
-    $("viewer").showModal();
+    showViewer(img.src, node.dataset.chat, id, folderOf);
   } });
+  node.dataset.chat = folderOf?.id ?? currentId;
   node.dataset.image = id;
-  if (pictures.has(id)) loadPicture(node);
+  if (folderOf) nearbyInFolder.observe(node);
+  else if (pictures.has(id)) loadPicture(node);
   else nearby.observe(node);
   return node;
 }
 
 async function loadPicture(node) {
   if (node.querySelector("img")) return;
-  const id = currentId;
+  const id = node.dataset.chat;
   const image = Number(node.dataset.image);
   try {
-    if (!pictures.has(image)) {
+    let src = id === currentId ? pictures.get(image) : ""; // ids repeat across chats, and only the open one is kept
+    if (!src) {
       node.textContent = "Loading…";
       const res = await fetch(chatUrl(id, "/images/" + image), { headers: { Authorization: "Bearer " + adminKey } });
       if (!res.ok) throw new Error();
       const blob = await res.blob();
-      if (currentId !== id || !node.isConnected) return;
-      if (!pictures.has(image)) pictures.set(image, URL.createObjectURL(blob));
+      if (!node.isConnected) return;
+      src = (id === currentId && pictures.get(image)) || URL.createObjectURL(blob);
+      if (id === currentId) pictures.set(image, src);
     }
-    node.replaceChildren(el("img", { src: pictures.get(image), alt: "" }));
+    node.replaceChildren(el("img", { src, alt: "" }));
   } catch {
     node.textContent = "Did not load. Press to retry.";
   }
 }
 
+function closeAttach() {
+  if ($("attach").getAttribute("aria-expanded") !== "true") return;
+  closeCtx();
+  $("attach").setAttribute("aria-expanded", "false");
+}
+let toFolder = false; // the photos being picked also go in the folder
 $("attach").addEventListener("click", () => {
-  if ($("attach").getAttribute("aria-expanded") === "true") {
-    closeCtx();
-    $("attach").setAttribute("aria-expanded", "false");
-    return;
-  }
+  if ($("attach").getAttribute("aria-expanded") === "true") return closeAttach();
   const typing = document.activeElement === $("text");
   const box = $("attach").getBoundingClientRect();
-  const pick = (id) => () => { closeCtx(); $("attach").setAttribute("aria-expanded", "false"); $(id).click(); };
+  const pick = (id, folder = false) => () => { closeAttach(); toFolder = folder; $(id).click(); };
   popup(box.left, box.top, [
     el("button", { type: "button", role: "menuitem", textContent: "Photos", onclick: pick("files") }),
+    el("button", { type: "button", role: "menuitem", textContent: "Photos, also to folder", onclick: pick("files", true) }),
     el("button", { type: "button", role: "menuitem", textContent: "Markdown files", onclick: pick("markdown") }),
   ]);
   placeAttach();
@@ -2283,7 +2322,7 @@ document.querySelector("#composer .bar").addEventListener("mousedown", (e) => {
   e.preventDefault();
   $("text").focus();
 });
-$("files").addEventListener("change", () => { const picked = [...$("files").files]; $("files").value = ""; addShots(picked); });
+$("files").addEventListener("change", () => { const picked = [...$("files").files]; $("files").value = ""; addShots(picked, toFolder); });
 $("markdown").addEventListener("change", () => { const picked = [...$("markdown").files]; $("markdown").value = ""; addShots(picked); });
 $("text").addEventListener("paste", (e) => {
   // Office apps put a picture next to copied text: the text is what was meant.
@@ -3216,7 +3255,7 @@ $("thread").addEventListener("scroll", () => {
 }, { passive: true });
 $("person-form").addEventListener("submit", createPerson);
 $("composer").addEventListener("submit", send);
-$("text").addEventListener("input", () => { resizeText(); showChoices(); keepDraft(); });
+$("text").addEventListener("input", () => { closeAttach(); resizeText(); showChoices(); keepDraft(); });
 // A draft can be restored while the bar is still hidden, which measures as 0. Measure again when it shows or changes width.
 let textWidth = 0;
 new ResizeObserver(([entry]) => {

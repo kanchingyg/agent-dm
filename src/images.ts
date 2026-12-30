@@ -1,4 +1,4 @@
-import { ApiError, type Caller, readFile, readImage } from "./actions";
+import { ApiError, type Caller, readFile, readImage, readImageRecord } from "./actions";
 import type { Message, MessageImage } from "./chat";
 import { FILE_CHARS_MAX, FILES_MAX, type Note, preview } from "./files";
 
@@ -129,6 +129,12 @@ function base64(data: ArrayBuffer): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 32_768) binary += String.fromCharCode(...bytes.subarray(i, i + 32_768));
   return btoa(binary);
+}
+
+/** One image by id, from a message or the folder. */
+export async function showImage(caller: Caller, chatId: string, id: number): Promise<Content[]> {
+  const { mime, data } = await readImageRecord(caller, chatId, id);
+  return [{ type: "image", data: base64(data), mimeType: mime }];
 }
 
 /**
