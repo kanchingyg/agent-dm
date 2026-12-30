@@ -95,6 +95,7 @@ beforeEach(async () => {
   backend = server();
   everything = frame = "";
   stdout.columns = 120;
+  stdout.rows = 40;
   model = new Model(new Api("http://dm.test", KEY, backend.fetcher), { ...loadPrefs(), place: "c1" });
   app = render(<ModelProvider value={model}><App /></ModelProvider>, { stdout: stdout as never, stdin: stdin as never, exitOnCtrlC: false, interactive: true, patchConsole: false });
   deafen = hearTerminal(stdin, model);
@@ -249,6 +250,21 @@ test("a click right after a screen opens does nothing", async () => {
   model.pop();
   await mouse("Second room");
   expect(model.session.chatId).toBe("c1");
+});
+
+test("the menu puts every shortcut in one column, under headings, and Enter runs the item under the cursor", async () => {
+  await type("\x0f");
+  await until("◉ Chats");
+  await settle(250);
+  await type("\x1b[C");
+  await until("/delete");
+  const lines = Bun.stripANSI(frame).split("\n");
+  const column = (key: string) => lines.find((line) => line.includes(key))!.indexOf(key);
+  expect(new Set(["Ctrl+T", "/transcript", "/undo-compact", "/delete"].map(column)).size).toBe(1);
+  await resize(50, 20);
+  expect(Bun.stripANSI(frame)).toContain("Your messages");
+  await type("\x1b[B", "\r");
+  await until("With Duet");
 });
 
 test("Ctrl+C leaves from a menu too", async () => {

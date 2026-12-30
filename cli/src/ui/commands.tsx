@@ -1,5 +1,5 @@
 import { copy } from "../mac/system";
-import { Box } from "ink";
+import { Box, useWindowSize } from "ink";
 import { useState } from "react";
 import { attach, pasteImage, pathsIn, removeShot } from "../mac/media";
 import type { Model } from "../model";
@@ -99,29 +99,29 @@ export const COMMANDS: Command[] = [
   { name: "paste", about: "Add the image you copied", key: "Ctrl+V", run: (session) => pasteImage(session) },
   { name: "attached", about: "Mark up or remove what is attached", key: "Ctrl+Y", run: openDrafts },
   { name: "dictate", about: "Speak instead of typing", key: "Ctrl+R", run: (session) => toggleDictation(session) },
-  { name: "turns", about: "Show your messages, to jump to one", key: "Ctrl+T", chat: true, run: openTurns },
-  { name: "people", about: "Add people, set areas, choose a leader, invite a session", chat: true, run: withChat((model, chat) => openPeople(model, chat.id)) },
-  { name: "folder", about: "This chat's shared Markdown files", key: "Ctrl+F", chat: true, run: withChat(openFolder) },
+  { name: "turns", about: "Your messages", key: "Ctrl+T", chat: true, run: openTurns },
+  { name: "people", about: "People, areas and leader", chat: true, run: withChat((model, chat) => openPeople(model, chat.id)) },
+  { name: "folder", about: "Shared files", key: "Ctrl+F", chat: true, run: withChat(openFolder) },
   { name: "memory", about: "Summary, decisions and facts", chat: true, run: withChat(openMemory) },
-  { name: "context", about: "Tokens a new session reads, and the next summary", key: "Ctrl+X", chat: true, run: openSize },
-  { name: "compact", about: "Summarise older messages now", chat: true, run: openCompact },
+  { name: "context", about: "Token use", key: "Ctrl+X", chat: true, run: openSize },
+  { name: "compact", about: "Summarise older messages", chat: true, run: openCompact },
   { name: "summary", about: "Go to the last summary", chat: true, run: (session) => {
     const last = session.marks.compactions.at(-1);
     if (last) return session.showSummary(last);
     session.model.say("There is no summary yet. /compact makes one.", true);
   } },
-  { name: "undo-compact", about: "Take back the last summary", chat: true, run: (session) => {
+  { name: "undo-compact", about: "Undo the last summary", chat: true, run: (session) => {
     const last = session.marks.compactions.at(-1);
     if (last) undoCompaction(session, last);
     else session.model.say("There is no summary to undo.", true);
   } },
-  { name: "brief", about: "Edit the context agents see when they wake", chat: true, run: withChat(openContext) },
+  { name: "brief", about: "Context agents read", chat: true, run: withChat(openContext) },
   { name: "transcript", about: "Read the whole chat", chat: true, run: withChat(openTranscript) },
-  { name: "save", about: "Download the chat as Markdown", chat: true, run: withChat(downloadChat) },
-  { name: "rename", about: "Change this chat's name", chat: true, run: withChat(openRename) },
-  { name: "pin", about: "Pin or unpin this chat", chat: true, run: withChat((model, chat) => setChat(model, chat, { pinned: !chat.pinned })) },
-  { name: "archive", about: "Archive or unarchive this chat", chat: true, run: withChat((model, chat) => setChat(model, chat, { archived: !chat.archived })) },
-  { name: "delete", about: "Delete this chat for good", chat: true, run: withChat((model, chat) => deleteChats(model, [chat])) },
+  { name: "save", about: "Download as Markdown", chat: true, run: withChat(downloadChat) },
+  { name: "rename", about: "Rename", chat: true, run: withChat(openRename) },
+  { name: "pin", about: "Pin or unpin", chat: true, run: withChat((model, chat) => setChat(model, chat, { pinned: !chat.pinned })) },
+  { name: "archive", about: "Archive or unarchive", chat: true, run: withChat((model, chat) => setChat(model, chat, { archived: !chat.archived })) },
+  { name: "delete", about: "Delete for good", chat: true, run: withChat((model, chat) => deleteChats(model, [chat])) },
   { name: "side", about: "Open another chat beside this one", run: ({ model }) => openChats(model, "", true) },
   { name: "close-side", about: "Stop showing this chat beside the others", run: ({ model }) => model.closePane() },
   { name: "participants", about: "All participants, keys and pings", run: ({ model }) => openPeople(model, null) },
@@ -139,7 +139,7 @@ export const COMMANDS: Command[] = [
     model.say(model.prefs.mouse ? "Clicking is on. To select text, hold Fn while you drag (Option in iTerm)." : "Clicking is off, so dragging selects text.");
   } },
   { name: "sidebar", about: "Show or hide the chat list", run: ({ model }) => model.set({ sidebar: !model.prefs.sidebar }) },
-  { name: "copy-chat", about: "Copy this chat's id", chat: true, run: withChat((model, chat) => {
+  { name: "copy-chat", about: "Copy the chat's id", chat: true, run: withChat((model, chat) => {
     copy(chat.id);
     model.say("Copied the chat's id.");
   }) },
@@ -152,22 +152,29 @@ export const commandsFor = (session: Session): Command[] => COMMANDS.filter((com
 export function openMenu(session: Session): void {
   session.model.push(<Menu session={session} />);
 }
-const SECTIONS: [string, string[]][] = [
-  ["Chats", ["chats", "new", "search", "side", "close-side"]],
-  ["This chat", COMMANDS.filter((command) => command.chat).map((command) => command.name)],
-  ["Message", ["attach", "paste", "attached", "dictate"]],
-  ["Agents", ["participants", "rules", "sessions"]],
+/** Each part of the menu, and its commands under a heading when there are many. What no part names goes to System. */
+const SECTIONS: [string, Record<string, string[]>][] = [
+  ["Chats", { "": ["chats", "new", "search", "side", "close-side"] }],
+  ["This chat", {
+    Read: ["turns", "transcript", "folder", "memory"],
+    Agents: ["people", "brief"],
+    Summaries: ["context", "compact", "summary", "undo-compact"],
+    Chat: ["rename", "pin", "save", "copy-chat", "archive", "delete"],
+  }],
+  ["Message", { "": ["attach", "paste", "attached", "dictate"] }],
+  ["Agents", { "": ["participants", "rules", "sessions"] }],
 ];
 /** A console's menu: the parts of the app on the left, what each can do on the right. */
 function Menu({ session }: { session: Session }) {
   const model = useModel();
   const { theme } = model;
   const commands = commandsFor(session);
-  const named = new Set(SECTIONS.flatMap(([, names]) => names));
+  const named = new Set(SECTIONS.flatMap(([, groups]) => Object.values(groups).flat()));
   const sections = [
-    ...SECTIONS.map(([title, names]) => ({ title, commands: commands.filter((command) => names.includes(command.name)) })),
-    { title: "System", commands: commands.filter((command) => !named.has(command.name)) },
+    ...SECTIONS.map(([title, groups]) => ({ title, commands: Object.entries(groups).flatMap(([group, names]) => names.flatMap((name) => commands.filter((command) => command.name === name).map((command) => ({ ...command, group })))) })),
+    { title: "System", commands: commands.filter((command) => !named.has(command.name)).map((command) => ({ ...command, group: "" })) },
   ].filter((section) => section.commands.length);
+  const { rows: high } = useWindowSize();
   const [at, setAt] = useState(0);
   const move = (by: number) => setAt((now) => (now + by + sections.length) % sections.length);
   useKeys((_, key) => {
@@ -176,12 +183,12 @@ function Menu({ session }: { session: Session }) {
   });
   const { title, commands: shown } = sections[at]!;
   return (
-    <Screen title="Menu" again="o" keys="←→ part · ↑↓ item · Enter choose">
+    <Screen title="Menu" again="o" still={high < 39 /* the towers would be behind the longest list */} keys="←→ part · ↑↓ item · Enter choose">
       {(size) => {
         const beside = size.width >= 64;
         const column = beside ? 20 : size.width;
         const wide = size.width - (beside ? column + 2 : 0);
-        const tabs = sections.map((section, i): Line => [{ t: `${i === at ? "◉" : "○"} ${section.title} `, b: i === at, c: i === at ? theme.accent : theme.muted }]);
+        const tabs = sections.map((section, i): Line => [{ t: `${i === at ? "◉" : "○"} ${section.title} `, b: i === at, c: i === at ? theme.accent : theme.fg }]);
         const across = tabs.map((tab, i) => (size.width < 56 && i !== at ? [{ ...tab[0]!, t: `○ ${sections[i]!.title.slice(0, 3)} ` }] : tab));
         const rows: Line[] = beside ? tabs.flatMap((tab, i): Line[] => [[], i === at ? glow([{ t: " " }, ...tab], column, theme, theme.bg) : [{ t: " " }, ...tab]]) : [across.flat(), []];
         const head: Line[] = beside ? [[], [{ t: fit(title === "This chat" ? (session.chat?.title ?? title) : title, wide), b: true, c: theme.link }], []] : [];
@@ -198,8 +205,8 @@ function Menu({ session }: { session: Session }) {
             </Zone>
             <Box flexDirection="column" width={wide}>
               {head.length ? <Lines lines={head} width={wide} /> : null}
-              <List key={title} width={wide} height={size.height - (beside ? head.length : 2)}
-                items={shown.map((command) => ({ id: command.name, title: command.about, note: command.key ?? `/${command.name}` }))}
+              <List key={title} table width={wide} height={size.height - (beside ? head.length : 2)}
+                items={shown.map((command) => ({ id: command.name, title: command.about, note: command.key ?? `/${command.name}`, group: command.group, color: command.name === "delete" ? theme.err : undefined }))}
                 onPick={(item) => {
                   model.pop();
                   commands.find((command) => command.name === item.id)!.run(session, "");

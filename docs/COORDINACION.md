@@ -2,6 +2,11 @@
 
 What each session changed on `main` and what is left. Newest first; add your entry, do not rewrite others.
 
+## 2026-12-30 · agentdm: a menu that is easier to read (Duet)
+
+- Done: Ctrl+O has short bold names, headings in "This chat", shortcuts in one column and a flat blue cursor (`table` on `List`).
+- Not possible from the app: a solid background. macOS Terminal applies its profile's opacity to the colors the app paints too.
+
 ## 2026-12-30 · review of lesson gate + fixed block (Cursor session)
 
 Reviewed `cb55c42` (clean code, ponytail, thermo-nuclear). Only clear bug fixed: `fail_step` now requires the wake's `attempt`, so a late fail from an earlier session is refused.

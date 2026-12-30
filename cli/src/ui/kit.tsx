@@ -184,7 +184,7 @@ export type Item = {
   color?: string;
 };
 /** A list to choose from. Arrows move, Enter picks; `onKey` gets every other key with the item under the cursor. */
-export function List({ items, width: size, height, onPick, onKey, empty = "Nothing here.", active = true, bg: ground, start = 0 }: { bg?: string; /** Where the cursor begins. */ start?: number; items: Item[]; width: number; height: number; onPick?: (item: Item) => void; onKey?: (input: string, key: Press, item: Item | undefined) => void; empty?: string; active?: boolean }) {
+export function List({ items, width: size, height, onPick, onKey, empty = "Nothing here.", active = true, bg: ground, start = 0, table = false }: { /** Notes in a column of their own, bold titles and a solid cursor, to read over a see-through window. */ table?: boolean; bg?: string; /** Where the cursor begins. */ start?: number; items: Item[]; width: number; height: number; onPick?: (item: Item) => void; onKey?: (input: string, key: Press, item: Item | undefined) => void; empty?: string; active?: boolean }) {
   const model = useModel();
   const { theme } = model;
   const [at, setAt] = useState<string | null>(null);
@@ -221,14 +221,24 @@ export function List({ items, width: size, height, onPick, onKey, empty = "Nothi
   const owner: number[] = []; // which item each line belongs to
   let from = 0;
   let to = 0;
+  const column = table ? Math.max(...items.map((item) => width(item.title))) : 0;
   items.forEach((item, i) => {
     if (i === now) from = lines.length;
-    if (item.group && item.group !== items[i - 1]?.group) lines.push(...(lines.length ? [[]] : []), [{ t: item.group, c: theme.muted, b: true }]);
+    if (item.group && item.group !== items[i - 1]?.group) lines.push(...(lines.length ? [[]] : []), [{ t: table ? `  ${item.group}` : item.group, c: table ? theme.link : theme.muted, b: true }]);
     const start = lines.length;
     const mark = i === now && active;
     const bg = item.id === over && !mark ? theme.hover : undefined;
     const title = fit(item.title, size - 2);
     const inline = item.note && width(title) + width(item.note) + 5 <= size;
+    if (table) {
+      const gap = " ".repeat(Math.max(2, Math.min(column, size - 5 - width(item.note ?? "")) - width(title) + 3));
+      const on = mark ? { bg: theme.glow[0], c: theme.fg } : { bg }; // still readable when the terminal thins the background
+      const row: Line = [{ t: mark ? "▌ " : "  ", c: theme.mark, ...on }, { t: title, b: true, c: item.color, ...on }, { t: gap, ...on }, { t: item.note ?? "", c: theme.warn, ...on }];
+      lines.push([...row, { t: " ".repeat(Math.max(0, size - lineWidth(row))), ...on }]);
+      if (i === now) to = lines.length;
+      owner[start] = i;
+      return;
+    }
     const row: Line = [{ t: mark ? "▌ " : "  ", c: theme.mark, bg }, { t: title, b: mark, c: item.color, bg }, ...(inline ? [{ t: `  ${item.note}`, c: theme.muted, bg }] : []), ...(bg ? [{ t: " ".repeat(Math.max(0, size - 2 - width(title) - (inline ? width(item.note!) + 2 : 0))), bg }] : [])];
     lines.push(mark ? glow(row, size, theme, ground ?? theme.bg) : row);
     if (item.note && !inline) lines.push(...wrap([{ t: size < 40 ? fit(item.note, size - 4) : item.note, c: theme.muted }], size - 4).slice(0, 2).map((line): Line => [{ t: mark ? "▌   " : "    ", c: theme.mark }, ...line]));
