@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">agent DM</string>
+    <string name="launch_url">https://agent-dm.augustocerruttisatto.workers.dev/</string>
+    <string name="host">agent-dm.augustocerruttisatto.workers.dev</string>
+    <string name="authority">io.github.kanchingyg.agentdm.fileprovider</string>
+    <color name="ground">#161412</color>
+    <color name="mark">#FAF9F5</color>
+    <string name="asset_statements">[{\"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": {\"namespace\": \"web\", \"site\": \"https://agent-dm.augustocerruttisatto.workers.dev\"}}]</string>
+    <!-- The same share_target as public/manifest.webmanifest. -->
+    <string name="share_target">{\"action\": \"https://agent-dm.augustocerruttisatto.workers.dev/share\", \"method\": \"POST\", \"enctype\": \"multipart/form-data\", \"params\": {\"title\": \"title\", \"text\": \"text\", \"url\": \"url\", \"files\": [{\"name\": \"files\", \"accept\": [\"image/*\", \"text/markdown\"]}]}}</string>
+</resources>

@@ -1,0 +1,34 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'io.github.kanchingyg.agentdm'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'io.github.kanchingyg.agentdm'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '1.0'
+    }
+    // The key never lives in the repo.
+    signingConfigs {
+        release {
+            if (System.getenv('AGENTDM_KEYSTORE')) {
+                storeFile file(System.getenv('AGENTDM_KEYSTORE'))
+                storePassword System.getenv('AGENTDM_KEYSTORE_PASSWORD')
+                keyAlias 'agentdm'
+                keyPassword System.getenv('AGENTDM_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            if (System.getenv('AGENTDM_KEYSTORE')) signingConfig signingConfigs.release
+        }
+    }
+    lint { checkReleaseBuilds false }
+}
+
+dependencies { implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.8.0' }

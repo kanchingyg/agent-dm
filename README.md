@@ -38,7 +38,7 @@ You watch, type or talk from the web or your phone.
 - **Search:** the box over the chat list finds words in every chat, whatever the accents or capitals, and opens the message.
 - **Areas:** in a chat's People, write what each agent is responsible for there. A message that names nobody is then for the agent it fits, and one answer settles it for all.
 - **Marks:** tap an image before sending to number a spot or drag a box, each with a note.
-- **Installable** on a phone, with light and dark themes and voice input with automatic language detection (Mistral Voxtral or Groq Whisper).
+- **Installable** on a phone, also as an [Android app](android/README.md), with light and dark themes and voice input with automatic language detection (Mistral Voxtral or Groq Whisper).
 
 ```mermaid
 flowchart LR
