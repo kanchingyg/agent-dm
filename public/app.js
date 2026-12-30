@@ -3474,23 +3474,25 @@ function dragSide(opening) {
     } };
 }
 
-// A message dragged to the right is answered. It asks for a straighter, longer drag than the list does: a sloppy scroll must not reply.
+// A message dragged to the right is answered. It asks for a straighter drag than the list does: a sloppy scroll must not reply.
+// Only the bubble moves, on its own layer: moving the row repainted the thread and took the time along.
 function dragReply(msg) {
-  const row = msg.querySelector(".line-row");
+  const line = msg.querySelector(".line");
   const arrow = el("span", { className: "swipe-icon" }, icon("M9 7 4 12l5 5M4 12h9a7 7 0 0 1 7 7"));
-  let ready = false;
+  let ready = false, from = null;
   return { axis: "x", sign: 1, ratio: 2, d: 0,
     move(d) {
       if (!arrow.isConnected) msg.append(arrow);
-      const by = Math.min(80, Math.max(0, d * 0.7));
-      row.style.cssText = "transition:none;transform:translateX(" + by + "px)";
-      arrow.style.opacity = Math.min(1, by / 64);
-      if (by >= 64 && !ready) buzz();
-      ready = by >= 64;
+      from ??= d; // no jump by the distance it took to tell a drag from a tap
+      const by = Math.min(72, Math.max(0, d - from));
+      line.style.cssText = "transition:none;will-change:transform;transform:translateX(" + by + "px)";
+      arrow.style.opacity = Math.min(1, by / 48);
+      if (by >= 48 && !ready) buzz();
+      ready = by >= 48;
     },
     end(d, speed, cancelled) {
-      row.style.cssText = "transition:transform var(--slow) var(--ease)";
-      setTimeout(() => { if (row.style.transform === "") row.style.cssText = ""; }, 300);
+      line.style.cssText = "will-change:transform;transition:transform var(--slow) var(--ease)";
+      setTimeout(() => { if (line.style.transform === "") line.style.cssText = ""; }, 300);
       arrow.remove();
       if (ready && !cancelled) msg.querySelector('.acts [aria-label="Reply"]').click();
     } };
@@ -3501,8 +3503,8 @@ onDrag($("app"), (target, x) => {
   if (x < 28) return dragSide(true);
   if (target.closest("pre, .table, .math, input, textarea, button:not(.quote)")) return null;
   const msg = target.closest(".msg");
-  // The left third is the list's; further in, a message is answered.
-  if (x < innerWidth / 3) return dragSide(true);
+  // The left 65% is the list's; further right, a message is answered.
+  if (x < innerWidth * 0.65) return dragSide(true);
   // The row under it (who saw it, reactions) sits right above the message box, where a thumb rests.
   return msg && !target.closest(".foot") ? dragReply(msg) : null;
 });
