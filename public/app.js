@@ -355,8 +355,15 @@ function toast(text, undo) {
   const hide = () => { node.hidden = true; };
   node.replaceChildren(text, ...(undo ? [el("button", { type: "button", textContent: "Undo", onclick: () => { hide(); undo(); } })] : []));
   node.hidden = false;
-  toastTimer = setTimeout(hide, undo ? 6000 : 2200);
+  node.dataset.wait = undo ? "6000" : "2200";
+  toastTimer = setTimeout(hide, Number(node.dataset.wait));
 }
+// The toast stays while the pointer or focus is on it, so Undo is never pulled away mid-reach.
+for (const type of ["pointerenter", "focusin"]) $("toast").addEventListener(type, () => clearTimeout(toastTimer));
+for (const type of ["pointerleave", "focusout"]) $("toast").addEventListener(type, () => {
+  clearTimeout(toastTimer);
+  if (!$("toast").hidden) toastTimer = setTimeout(() => { $("toast").hidden = true; }, Number($("toast").dataset.wait));
+});
 
 // Asks in the app's own sheet. Resolves to true, or to the text when there is a box; to null when closed.
 function ask({ title, text, yes, danger = false, value }) {
@@ -417,7 +424,7 @@ function showMenu(c, x, y, fromHeader = false) {
     $("head-menu").setAttribute("aria-hidden", "false");
     document.querySelector("header").classList.add("menu-open");
     $("chat-more").setAttribute("aria-expanded", "true");
-    acts[0].focus({ focusVisible: false });
+    acts[0].focus();
     watchBack(closeHeadMenu);
     return;
   }
@@ -493,7 +500,7 @@ function popup(x, y, children, className = "") {
   menu.hidden = false;
   menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
   menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + "px";
-  menu.firstElementChild.focus({ focusVisible: false });
+  menu.firstElementChild.focus();
   watchBack(() => { closeAttach(); closeCtx(); });
 }
 
@@ -1203,7 +1210,7 @@ function addMessages(messages) {
     node.dataset.sender = m.sender;
     if (m.sender !== "Owner") node.dataset.brand = brandOf(m.sender);
     // Our own send can arrive before an earlier message from someone else: keep id order.
-    if (m.sender === "Owner") thread.querySelector(".sending")?.remove();
+    if (m.sender === "Owner" && inFlight && m.text?.trim() === inFlight.text.trim()) thread.querySelector(".sending")?.remove();
     let before = thread.querySelector(".sending");
     for (let n = before ? before.previousElementSibling : thread.lastElementChild; n && Number(n.dataset.id) > m.id; n = n.previousElementSibling) before = n;
     thread.insertBefore(node, before);
