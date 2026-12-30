@@ -93,7 +93,8 @@ function Main() {
       if (input === "s") return submit();
       if (input === "v") return void pasteImage(session);
       if (input === "r") return void toggleDictation(session);
-      const command = commandsFor(session).find((one) => one.key === `Ctrl+${input.toUpperCase()}`);
+      const letter = input === "b" ? "Y" : input.toUpperCase(); // Ctrl+B was the key for attachments, but tmux keeps it
+      const command = commandsFor(session).find((one) => one.key === `Ctrl+${letter}`);
       if (command) return void command.run(session, "");
     }
     if (model.focus === "chats") return; // these lists read their own keys
@@ -128,9 +129,10 @@ function Main() {
     if (choices.length) {
       if (key.downArrow) return setChosen((pick + 1) % choices.length);
       if (key.upArrow) return setChosen((pick + choices.length - 1) % choices.length);
-      if (key.tab || (key.return && !key.meta)) {
+      if (key.tab || (key.return && !key.meta && !key.shift)) {
         setChosen(0);
-        return choices[pick]!.run();
+        const { run, complete = run } = choices[pick]!;
+        return key.tab ? complete() : run();
       }
       if (key.escape) return setDismissed(session.box.text);
     }

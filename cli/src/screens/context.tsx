@@ -83,7 +83,7 @@ function Size({ session, model }: { session: Session; model: Model }) {
     if (input === "u" && last) undoCompaction(session, last);
   });
   return (
-    <Screen title="Context" keys={`c compact now${session.marks.compactions.length ? " · v last summary · u undo it" : ""}`} still>
+    <Screen title="Context" again="x" keys={`c compact now${session.marks.compactions.length ? " · v last summary · u undo it" : ""}`} still>
       {(size) => (data ? <Scroll {...size} make={(width) => sizeLines(data, session, width, 1 - (1 - step / 12) ** 2)} /> : <Waiting error={error} width={size.width} />)}
     </Screen>
   );

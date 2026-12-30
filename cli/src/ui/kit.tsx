@@ -97,12 +97,13 @@ export function boxLines(value: Edit, size: number, max: number, { focused, plac
 }
 
 /** A screen over the chat: a title, its content and one line of keys. Esc closes it unless `onEscape` says otherwise. */
-export function Screen({ title, keys = "", children, onEscape, still = false }: { title: string; keys?: string; /** No animation behind, for a screen full of text. */ still?: boolean; children: (size: { width: number; height: number }) => ReactNode; onEscape?: () => void }) {
+export function Screen({ title, keys = "", children, onEscape, again, still = false }: { title: string; keys?: string; /** The Ctrl letter that opened it, which also closes it. */ again?: string; /** No animation behind, for a screen full of text. */ still?: boolean; children: (size: { width: number; height: number }) => ReactNode; onEscape?: () => void }) {
   const model = useModel();
   const { theme } = model;
   const { columns, rows: high } = useWindowSize();
-  useKeys((_, key) => {
+  useKeys((input, key) => {
     if (key.escape) (onEscape ?? (() => model.pop()))();
+    else if (again && key.ctrl && input === again) model.pop();
   });
   const outer = Math.min(columns, 110);
   const wide = Math.max(10, outer - 4);

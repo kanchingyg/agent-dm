@@ -332,3 +332,28 @@ test("a summary shows while it is made and when it is done, and the panel of tur
   await until("Asked if it is ready.");
   expect(Bun.stripANSI(frame)).not.toContain("✓ Duet summarised");
 });
+
+test("Tab writes the command, Enter runs it, and the key that opened a screen closes it", async () => {
+  await until("Is it ready?");
+  await type("/compa", "\t");
+  expect(model.session.box.text).toBe("/compact ");
+  expect(model.screens.length).toBe(0);
+  model.session.setBox({ text: "", at: 0 });
+  await type("/hel", "\r");
+  expect(model.screens.length).toBe(1);
+  await type("\x07");
+  expect(model.screens.length).toBe(0);
+  for (const key of ["\x0f", "\x18"]) {
+    await type(key);
+    expect(model.screens.length).toBe(1);
+    await type(key);
+    expect(model.screens.length).toBe(0);
+  }
+  for (const key of ["\x19", "\x02"]) {
+    await type(key);
+    await until("Attached to this message");
+    await type("\x1b");
+    await settle(60);
+    expect(model.screens.length).toBe(0);
+  }
+});

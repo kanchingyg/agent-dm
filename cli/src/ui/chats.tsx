@@ -141,7 +141,7 @@ export function openChats(model: Model, start = "", side = false): void {
 function ChatsScreen({ start, side }: { start: string; side: boolean }) {
   const model = useModel();
   return (
-    <Screen title={side ? "Open which chat beside this one?" : "Chats"} keys="Type to search · Enter open · → more · Space select" onEscape={() => {}}>
+    <Screen title={side ? "Open which chat beside this one?" : "Chats"} again="k" keys="Type to search · Enter open · → more · Space select" onEscape={() => {}}>
       {(size) => (
         <ChatList {...size} active start={start} onLeave={() => model.pop()}
           onOpen={(chat, message) => {

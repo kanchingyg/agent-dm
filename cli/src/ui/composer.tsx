@@ -1,5 +1,5 @@
 import { fit, letters, type Line, lineWidth, width } from "../lines";
-import { typedMention } from "../edit";
+import { edit, typedMention } from "../edit";
 import type { Model } from "../model";
 import type { Session } from "../session";
 import { snippet } from "../clean";
@@ -13,12 +13,12 @@ import type { DOMElement } from "ink";
 import { useEffect, useRef } from "react";
 import { boxLines, Lines, useModel, Zone } from "./kit";
 
-export type Choice = { label: string; note: string; color?: string; run: () => void };
+export type Choice = { label: string; note: string; color?: string; run: () => void; /** What Tab does, when it is not the same as Enter. */ complete?: () => void };
 
 /** What to offer over the box: people after an @, commands after a / that starts the message. */
 export function choicesFor(model: Model, session: Session): Choice[] {
   const slash = /^\/([\w-]*)$/.exec(session.box.text);
-  if (slash) return commandsFor(session).filter((command: Command) => command.name.startsWith(slash[1]!.toLowerCase())).map((command) => ({ label: `/${command.name}`, note: command.about, run: () => runCommand(session, command, "") }));
+  if (slash) return commandsFor(session).filter((command: Command) => command.name.startsWith(slash[1]!.toLowerCase())).map((command) => ({ label: `/${command.name}`, note: command.about, run: () => runCommand(session, command, ""), complete: () => session.setBox(edit(`/${command.name} `)) }));
   const typed = typedMention(session.box);
   if (!typed) return [];
   const members = new Set(session.chat?.participants ?? []);
@@ -72,7 +72,7 @@ export function Composer({ session, width: size, height, focused, choices, chose
   const meter: Line = lineWidth([...count, ...next]) <= space ? [...count, ...next] : lineWidth(count) <= space ? count : [];
   const from = Math.max(0, Math.min(chosen - 2, choices.length - 6));
   const roomy = size >= 44;
-  const buttons: Line = roomy ? [{ t: " + Attach ", c: theme.muted, k: "Ctrl+B" }, { t: "─", ...edge }, { t: recording ? " ■ Stop " : " ● Dictate ", c: recording ? theme.err : theme.muted, k: "Ctrl+R" }] : [];
+  const buttons: Line = roomy ? [{ t: " + Attach ", c: theme.muted, k: "Ctrl+Y" }, { t: "─", ...edge }, { t: recording ? " ■ Stop " : " ● Dictate ", c: recording ? theme.err : theme.muted, k: "Ctrl+R" }] : [];
   const send: Line = roomy ? [{ t: " ▶ Send ", c: theme.link, b: true, k: "Ctrl+S" }] : [];
   const lines: Line[] = [
     ...choices.slice(from, from + 6).map((choice, i): Line => {
@@ -81,7 +81,7 @@ export function Composer({ session, width: size, height, focused, choices, chose
     }),
     [{ t: "╭─", ...edge }, { t: label, c: recording ? theme.err : theme.muted, b: true }, { t: "─".repeat(Math.max(0, size - 4 - lineWidth([{ t: label }]) - lineWidth(meter))), ...edge }, ...meter, { t: "─╮", ...edge }],
     ...(session.reply ? [row([{ t: fit(`↳ Replying to ${session.reply.sender === "Owner" ? "yourself" : session.reply.sender}: ${snippet(session.reply.text)}`, inner - 2), c: theme.link }, { t: " ✕", c: theme.err, k: "unreply" }])] : []),
-    ...(files.length ? [row([{ t: fit(files.join("  "), inner), c: theme.link, k: "Ctrl+B" }])] : []),
+    ...(files.length ? [row([{ t: fit(files.join("  "), inner), c: theme.link, k: "Ctrl+Y" }])] : []),
     ...text.map((line, i) => row([{ t: i ? "  " : "› ", c: theme.muted }, ...line.map((seg) => (session.sending ? { ...seg, c: theme.muted } : seg))])),
     [{ t: "╰─", ...edge }, ...buttons, { t: "─".repeat(Math.max(0, size - 4 - lineWidth(buttons) - lineWidth(send))), ...edge }, ...send, { t: "─╯", ...edge }],
   ];

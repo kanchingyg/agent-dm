@@ -97,7 +97,7 @@ export const COMMANDS: Command[] = [
     openDrafts(session);
   } },
   { name: "paste", about: "Add the image you copied", key: "Ctrl+V", run: (session) => pasteImage(session) },
-  { name: "attached", about: "Mark up or remove what is attached", key: "Ctrl+B", run: openDrafts },
+  { name: "attached", about: "Mark up or remove what is attached", key: "Ctrl+Y", run: openDrafts },
   { name: "dictate", about: "Speak instead of typing", key: "Ctrl+R", run: (session) => toggleDictation(session) },
   { name: "turns", about: "Show your messages, to jump to one", key: "Ctrl+T", chat: true, run: openTurns },
   { name: "people", about: "Add people, set areas, choose a leader, invite a session", chat: true, run: withChat((model, chat) => openPeople(model, chat.id)) },
@@ -176,7 +176,7 @@ function Menu({ session }: { session: Session }) {
   });
   const { title, commands: shown } = sections[at]!;
   return (
-    <Screen title="Menu" keys="←→ part · ↑↓ item · Enter choose">
+    <Screen title="Menu" again="o" keys="←→ part · ↑↓ item · Enter choose">
       {(size) => {
         const beside = size.width >= 64;
         const column = beside ? 20 : size.width;
