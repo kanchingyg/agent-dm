@@ -305,10 +305,10 @@ export class Chat extends DurableObject<Env> {
     return "error" in sent ? sent : { ...sent, card };
   }
 
-  /** The newest card still waiting for Owner's Yes or No. */
+  /** The newest card, if it still waits for Owner's Yes or No. An older one left open is stale, so it is answered only in the chat. */
   openCard(): { message_id: number; action: string } | null {
     return this.sql
-      .exec<{ message_id: number; action: string }>("SELECT message_id, action FROM approvals WHERE answer IS NULL AND replaced_by IS NULL AND asked_at > ? ORDER BY message_id DESC LIMIT 1", Date.now() - APPROVAL_MS)
+      .exec<{ message_id: number; action: string }>("SELECT message_id, action FROM approvals WHERE message_id = (SELECT MAX(message_id) FROM approvals) AND answer IS NULL AND replaced_by IS NULL AND asked_at > ?", Date.now() - APPROVAL_MS)
       .toArray()[0] ?? null;
   }
 

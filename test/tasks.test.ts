@@ -74,6 +74,20 @@ describe("tasks and leaders", () => {
     expect((await tasks()).map((t) => t.status)).toEqual(["active", "stopped", "stopped"]);
   });
 
+  it("list a card only while it is the newest one and its plan can start", async () => {
+    const waiting = async () => (await (await call("/api/chats", ADMIN)).json<{ chats: { id: string; waiting?: { message_id: number } }[] }>()).chats.find((c) => c.id === chat.id)!.waiting?.message_id;
+    await call(`/api/chats/${chat.id}/messages`, other.key, { method: "POST", json: { text: "QUESTION: may I?", approval: { action: "Old", target: "x" } } });
+    await read(chat.id, lead.key); // unread messages would refuse the plan
+    const stopped = await propose();
+    expect(await waiting()).toBe(stopped.message_id);
+    await post(`/tasks/${stopped.id}`, ADMIN, { action: "stop" });
+    expect(await waiting()).toBeUndefined();
+    const task = await propose({ goal: "Ship Y" });
+    expect(await waiting()).toBe(task.message_id);
+    await yes(task.message_id);
+    expect(await waiting()).toBeUndefined();
+  });
+
   it("bring back a plan its agent stopped before any answer", async () => {
     const task = await propose();
     await post(`/tasks/${task.id}`, ADMIN, { action: "stop" });

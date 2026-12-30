@@ -229,7 +229,10 @@ export async function listChats(caller: Caller): Promise<{ chats: (Chat & { wait
     return {
       chats: await Promise.all(chats.map(async (chat) => {
         const waiting = recent(chat) ? await chatObject(chat.id).openCard().catch((error) => (console.error(error), null)) : null;
-        return waiting ? { ...chat, waiting } : chat;
+        if (!waiting) return chat;
+        // A stopped plan leaves its card unanswered, and a Yes on it is refused.
+        const task = await directory().taskOf(chat.id, waiting.message_id);
+        return task && task.status !== "proposed" ? chat : { ...chat, waiting };
       })),
     };
   }

@@ -268,10 +268,12 @@ function waitingCard(c) {
   const reply = (label, yes) => el("button", { type: "button", className: yes ? "primary" : "", textContent: label, ariaLabel: label + ": " + action, onclick: async () => {
     for (const b of row.querySelectorAll("button")) b.disabled = true;
     let failed = "";
+    $("side-error").textContent = "";
     try {
       await api(chatUrl(c.id, "/messages/" + message_id + "/approval"), { method: "PUT", body: { yes } });
     } catch (err) {
-      failed = describe(err);
+      // The card closed after the list was drawn: the list now shows the latest one, or none.
+      failed = err.status === 409 ? "That request had already closed. The list is up to date now." : describe(err);
     }
     chatsKey = ""; // draws the row again, also after an error
     await refreshChats();
