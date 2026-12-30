@@ -554,7 +554,7 @@ export async function compactNow(caller: Caller, chatId: string, { note, agent, 
   const asleep = () => new ApiError(503, "not_woken", `${chosen} cannot be woken now, so choose another agent or try later.`);
   if (chosen && !who) throw asleep();
   const asked = await chat.askCompact(note, since ? Date.parse(since) : Date.now() - 24 * 60 * 60_000);
-  if (asked === false) throw new ApiError(409, "nothing_to_compact", `Nothing older to summarise: today's messages and the newest ${KEEP_FULL} stay in full, and the rest is summarised already.`);
+  if (asked === false) throw new ApiError(409, "nothing_to_compact", `Nothing to summarise yet: the newest ${KEEP_FULL} messages stay in full, and the rest is summarised already.`);
   if (asked !== true) throw new ApiError(409, "conflict", `${asked} is already on it, so wait for that summary.`);
   const due = who && (await chat.compactDue(who, true));
   if (!who || !due) return { who: null };

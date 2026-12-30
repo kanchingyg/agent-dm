@@ -669,10 +669,10 @@ export class Chat extends DurableObject<Env> {
       .map((c) => ({ ...c, at: new Date(c.at).toISOString() }));
   }
 
-  /** Owner asks for a summary now, whatever has gathered. Messages from `since` on stay in full. False means the rest is summarised already; a name is who is already on it. */
+  /** Owner asks for a summary now, whatever has gathered. Messages from `since` on stay in full, unless nothing older is left: then only the newest ones do. False means the rest is summarised already; a name is who is already on it. */
   askCompact(note: string, since: number): boolean | string {
     const old = this.sql.exec<{ id: number }>("SELECT COALESCE(min(id) - 1, ?) AS id FROM messages WHERE created_at >= ?", Number.MAX_SAFE_INTEGER, since).one().id;
-    const upto = this.uncompacted(old).at(-1)?.id;
+    const upto = (this.uncompacted(old).at(-1) ?? this.uncompacted().at(-1))?.id;
     if (!upto) return false;
     const lease = this.lease();
     if (this.request() && lease && Date.now() - lease.at < COMPACT_LEASE_MS) return lease.who;

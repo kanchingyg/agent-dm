@@ -449,7 +449,7 @@ const count = (n) => n.toLocaleString("en");
 // What an agent reads before it starts, and a summary by hand.
 function contextBox(c, size) {
   const note = el("input", { type: "text", maxLength: 500, placeholder: "What to keep in detail (optional)", ariaLabel: "What the summary should keep in detail" });
-  const said = el("p", { className: "muted", role: "status", textContent: "Summarises older messages. Today's stay in full. It uses the agent's plan. Next automatic summary: " + count(size.gathered.messages) + " of " + size.auto.messages + " messages or " + count(size.gathered.chars) + " of " + count(size.auto.chars) + " characters." });
+  const said = el("p", { className: "muted", role: "status", textContent: "Summarises messages from before today or, if none are left, today's older ones. The newest 15 stay in full. It uses the agent's plan. Next automatic summary: " + count(size.gathered.messages) + " of " + size.auto.messages + " messages or " + count(size.gathered.chars) + " of " + count(size.auto.chars) + " characters." });
   const names = c.participants.filter((name) => people.get(name)?.kind === "agent" && people.get(name).wakes);
   const first = names.includes(c.leader) ? c.leader : names[0];
   const who = el("div", { className: "pick-one", role: "radiogroup", ariaLabel: "Who summarises" },

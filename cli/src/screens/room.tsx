@@ -90,7 +90,7 @@ export function openCompact(session: Session, note = ""): void {
       {({ width }) => (
         <Form width={width} submit="Compact now" fields={[
           ...(names.length ? [{ id: "agent", label: "Who summarises", type: "choice" as const, value: first, options: names.map((name) => ({ value: name, label: name })) }] : []),
-          { id: "note", label: "What to keep in detail (optional)", value: note, max: 500, hint: "Summarises older messages. Today's stay in full, and none is deleted. It uses the agent's plan." },
+          { id: "note", label: "What to keep in detail (optional)", value: note, max: 500, hint: "Summarises messages from before today or, if none are left, today's older ones. The newest 15 stay in full, and none is deleted. It uses the agent's plan." },
         ]}
           onSubmit={async ({ note, agent }) => {
             const screen = model.screens.at(-1);

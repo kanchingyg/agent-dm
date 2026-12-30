@@ -117,7 +117,7 @@ For Option+number, turn on Terminal > Settings > Profiles > Keyboard > "Use Opti
 | Command | What it does |
 |---|---|
 | `/context` | How much a new agent session reads in this chat, part by part. The server counts characters; tokens are an estimate, at 4 characters each. The line over the message box always shows the total |
-| `/compact keep the prices` | Choose which agent summarises the older messages. Today's stay in full. The note says what to keep in detail |
+| `/compact keep the prices` | Choose which agent summarises the older messages. Messages from before today go first; if none are left, today's do, except the newest 15. The note says what to keep in detail |
 | `/summary` | Go to the last summary in the chat |
 | `/undo-compact` | Take back the last summary. Messages are never deleted |
 | `/brief` | Edit the saved context agents see when they wake |

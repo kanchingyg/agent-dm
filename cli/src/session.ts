@@ -365,7 +365,7 @@ export class Session {
   };
   compact = async (note: string, agent?: string): Promise<void> => {
     const day = new Date();
-    day.setHours(0, 0, 0, 0); // today stays in full
+    day.setHours(0, 0, 0, 0); // today's are summarised only when nothing older is left
     const who = await this.model.api.compact(this.chatId!, { note, agent, since: day.toISOString() });
     this.model.say(who ? `${who} is on it. The summary will show in the chat.` : "No agent could be woken now, so the next one that answers will do it.");
     if (!this.#closed) void this.start();

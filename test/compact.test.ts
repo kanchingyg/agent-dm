@@ -148,7 +148,7 @@ describe("autocompact", () => {
       expect(await (await compact("", ADMIN, { agent: a.name })).json()).toEqual({ who: a.name });
     });
 
-    it("keeps today's messages in full", async () => {
+    it("summarises today's messages only when nothing older is left", async () => {
       await fill(60);
       await runInDurableObject(env.CHAT.getByName(chat.id), (_, state) => void state.storage.sql.exec("UPDATE messages SET created_at = created_at - ? WHERE id <= 20", 3 * 86_400_000));
       const since = new Date(Date.now() - 3_600_000).toISOString();
@@ -156,6 +156,9 @@ describe("autocompact", () => {
       expect(wakes[0]).toMatchObject({ compact: { from_id: 1, upto_id: 20 } });
       expect((await save(chat.id, a.key, part(1, 30))).status).toBe(400);
       expect((await save(chat.id, a.key, part(1, 20))).status).toBe(201);
+      expect((await compact("", ADMIN, { since })).status).toBe(201);
+      expect(wakes.at(-1)).toMatchObject({ compact: { from_id: 21, upto_id: 45 } });
+      expect((await save(chat.id, a.key, part(21, 45))).status).toBe(201);
       expect(await code(await compact("", ADMIN, { since }))).toBe("nothing_to_compact");
     });
 
