@@ -487,7 +487,7 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   #app.mobile-vv{display:flex;overflow:clip;padding-top:0;width:100%;min-height:0}
   #app.mobile-vv>main.vv-fit{flex:1;width:100%;min-height:0;overflow:clip;margin-top:0!important}
   #app.mobile-vv>main>header{padding-top:max(var(--s1),env(safe-area-inset-top))}
-  aside{position:fixed;inset:0 auto 0 0;z-index:2;width:min(300px,85vw);padding-top:max(var(--s3),env(safe-area-inset-top));transform:translateX(-100%);visibility:hidden;transition:transform var(--slow) var(--ease),visibility var(--slow)}
+  aside{position:fixed;inset:0 auto 0 0;z-index:2;width:min(300px,85vw);padding-top:max(var(--s3),env(safe-area-inset-top));transform:translateX(-100%);visibility:hidden;transition:transform var(--slow) var(--ease),visibility var(--slow);will-change:transform}
   #app.side-open aside{transform:none;visibility:visible;box-shadow:0 0 40px rgb(0 0 0/.35)}
   header{column-gap:var(--s1);padding:0 var(--s1)}
   #menu{display:inline-flex}
@@ -525,8 +525,8 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   #people-dialog[open]{max-height:92dvh}
   dialog .row.end>button{flex:1;height:48px}
   /* The chat behind the open list dims, and a tap there only closes the list. */
-  main::after{content:"";position:absolute;inset:0;z-index:9;background:rgb(0 0 0/.45);opacity:var(--dim,0);pointer-events:none;transition:opacity var(--slow) var(--ease)}
-  #app.side-open main::after{opacity:1;pointer-events:auto}
+  #shade{position:absolute;inset:0;z-index:9;background:rgb(0 0 0/.45);opacity:0;pointer-events:none;transition:opacity var(--slow) var(--ease);will-change:opacity}
+  #app.side-open #shade{opacity:1;pointer-events:auto}
   .foot.only-seen{position:relative;top:auto}
   .tools{gap:0}
   .brand{gap:0}
@@ -730,6 +730,7 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
     </nav>
   </aside>
   <main>
+    <div id="shade" aria-hidden="true"></div>
     <header>
       <button type="button" id="menu" class="icon" aria-label="Chats" title="Chats" aria-controls="side" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></button>
       <h2><button type="button" id="title" title="Press to rename" aria-haspopup="false">New chat</button></h2>

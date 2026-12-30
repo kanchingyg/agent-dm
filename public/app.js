@@ -690,7 +690,7 @@ function setCollapsed(collapsed) {
 function setSide(open) {
   $("app").classList.toggle("side-open", open);
   $("menu").setAttribute("aria-expanded", String(open));
-  if (open) refreshChats();
+  if (open) setTimeout(refreshChats, 300); // once the list has slid in, so redrawing it does not stutter
 }
 
 // Android's back button: from a chat to the list, from the list to a warning, and only then out of the app.
@@ -3446,17 +3446,17 @@ function onDrag(root, begin) {
 // The chat list follows the finger: in from the left edge, out from anywhere on it.
 function dragSide(opening) {
   const side = $("side");
-  const main = document.querySelector("main");
+  const shade = $("shade"); // its own element: a variable on main restyled every message on each move
   const width = side.offsetWidth;
   return { axis: "x", sign: opening ? 1 : -1, d: 0,
     move(d) {
       const shown = Math.min(1, Math.max(0, (opening ? d : width + d) / width));
       side.style.cssText = "transition:none;visibility:visible;transform:translateX(" + (shown - 1) * 100 + "%)";
-      main.style.setProperty("--dim", shown);
+      shade.style.cssText = "transition:none;opacity:" + shown;
     },
     end(d, speed, cancelled) {
       side.style.cssText = "";
-      main.style.removeProperty("--dim");
+      shade.style.cssText = "";
       const far = Math.abs(d) > width / 3 || Math.abs(speed) > 0.5;
       setSide(!cancelled && far ? opening : !opening);
     } };
