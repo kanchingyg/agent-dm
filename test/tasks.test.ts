@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Directory } from "../src/directory";
 import { ADMIN, call, code, flushWakes, open, participant, read, send } from "./helpers";
 
-type Step = { n: number; status: string; result?: string; session_url?: string; failed?: number; recurred?: number; failures?: { reason: string; after_lesson?: number }[]; lesson?: { id: number; claim?: string } };
+type Step = { n: number; status: string; result?: string; session_url?: string; attempt?: number; failed?: number; recurred?: number; failures?: { reason: string; after_lesson?: number }[]; lesson?: { id: number; claim?: string } };
 type Task = { id: number; message_id: number; status: string; steps: Step[] };
 const SESSION = "https://claude.ai/code/session_1";
 
@@ -134,7 +134,7 @@ describe("tasks and leaders", () => {
   describe("that fail", () => {
     let task: Task;
     const step = (action: string, json: object, key = lead.key) => post(`/tasks/${task.id}/steps/1${action}`, key, json);
-    const fail = (reason: string, key?: string) => step("/fail", { reason }, key);
+    const fail = async (reason: string, key?: string, attempt?: number) => step("/fail", { reason, attempt: attempt ?? (await now()).attempt ?? 1 }, key);
     const now = async () => (await tasks())[0]!.steps[0]!;
     const due = () => runInDurableObject(env.DIRECTORY.getByName("directory"), (_, state) => void state.storage.sql.exec("UPDATE steps SET ring_at = 1 WHERE status IN ('doing', 'held')"));
     const ringAll = async () => (await due(), await flushWakes());
@@ -171,6 +171,18 @@ describe("tasks and leaders", () => {
       expect(started()).toBe(2);
       expect(last()).toContain("port was taken");
       expect((await step("", { result: "done" })).status).toBe(200);
+    });
+
+    it("refuse a late fail_step from an earlier attempt", async () => {
+      const attempt = (await now()).attempt!;
+      expect(attempt).toBe(1);
+      expect((await fail("port was taken", lead.key, attempt)).status).toBe(200);
+      await flushWakes();
+      expect((await now()).attempt).toBe(2);
+      expect(await error(await fail("late from the old session", lead.key, attempt))).toContain("stale");
+      expect(await now()).toMatchObject({ failed: 1, attempt: 2 });
+      expect((await fail("disk was full")).status).toBe(200);
+      expect(await now()).toMatchObject({ status: "held", failed: 2 });
     });
 
     it("do not count silence as a failure", async () => {
@@ -322,9 +334,9 @@ describe("tasks and leaders", () => {
           headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
           json: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { chat_id: chat.id, task_id: task.id, step: 1, ...args } } },
         })).text();
-      expect(await tool("fail_step", { reason: "one" })).toContain("starts again by itself");
+      expect(await tool("fail_step", { reason: "one", attempt: (await now()).attempt })).toContain("starts again by itself");
       await flushWakes();
-      expect(await tool("fail_step", { reason: "two" })).toContain("retry_step");
+      expect(await tool("fail_step", { reason: "two", attempt: (await now()).attempt })).toContain("retry_step");
       expect(await tool("retry_step", { lesson_id: 99, differently: "z" })).toContain("conflict: 99 is not");
       const id = await fact();
       expect(await tool("retry_step", { lesson_id: id, differently: "z" })).toContain("Stop here");

@@ -2,6 +2,13 @@
 
 What each session changed on `main` and what is left. Newest first; add your entry, do not rewrite others.
 
+## 2026-12-30 · review of lesson gate + fixed block (Cursor session)
+
+Reviewed `cb55c42` (clean code, ponytail, thermo-nuclear). Only clear bug fixed: `fail_step` now requires the wake's `attempt`, so a late fail from an earlier session is refused.
+
+- Confirmed: silence after 3 wakes stalls with no lesson (Engineer / Duet).
+- Left for Owner: whether held steps that exhaust rings should stay `held` vs become `stalled`; optional tightening of alarm∩RPC tests.
+
 ## 2026-12-30 · agentdm: several chats side by side, number keys, and @ with Option (Cursor session)
 
 Only `cli/` and the README changed. No server code, so nothing here touches the lesson gate or the fixed block.

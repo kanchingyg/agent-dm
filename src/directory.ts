@@ -93,7 +93,7 @@ export type Rules = { readOnly: boolean; extra: string };
 export const CHATS_PER_HOUR = 5;
 
 type TaskRow = Omit<Task, "steps"> & { chat_id: string; created_at: number };
-type StepRow = Pick<Step, "n" | "title" | "done_when" | "who" | "status"> & { result: string | null; session_url: string | null; lesson: number | null; differently: string | null };
+type StepRow = Pick<Step, "n" | "title" | "done_when" | "who" | "status"> & { result: string | null; session_url: string | null; lesson: number | null; differently: string | null; attempt: number };
 
 const SELECT_CHAT = `SELECT c.*,
   (SELECT json_group_array(participant) FROM members WHERE chat_id = c.id) AS participants,
@@ -164,6 +164,11 @@ export class Directory extends DurableObject<Env> {
     const stepCols = this.sql.exec<{ name: string }>("PRAGMA table_info(steps)").toArray();
     if (!stepCols.some((c) => c.name === "lesson")) this.sql.exec("ALTER TABLE steps ADD COLUMN lesson INTEGER");
     if (!stepCols.some((c) => c.name === "differently")) this.sql.exec("ALTER TABLE steps ADD COLUMN differently TEXT");
+    if (!stepCols.some((c) => c.name === "attempt")) {
+      this.sql.exec("ALTER TABLE steps ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0");
+      // In-flight steps need a number agents can send once they are woken again.
+      this.sql.exec("UPDATE steps SET attempt = 1 WHERE status IN ('doing', 'held') AND attempt = 0");
+    }
     const wakeCols = this.sql.exec<{ name: string }>("PRAGMA table_info(waking)").toArray();
     if (!wakeCols.some((c) => c.name === "retry_at")) this.sql.exec("ALTER TABLE waking ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0");
     const batchCols = this.sql.exec<{ name: string }>("PRAGMA table_info(wake_batch)").toArray();
@@ -742,15 +747,16 @@ export class Directory extends DurableObject<Env> {
   }
 
   private toTask({ chat_id: _, created_at: __, ...row }: TaskRow): Task {
-    const steps = this.sql.exec<StepRow>("SELECT n, title, done_when, who, status, result, session_url, lesson, differently FROM steps WHERE task_id = ? ORDER BY n", row.id).toArray();
+    const steps = this.sql.exec<StepRow>("SELECT n, title, done_when, who, status, result, session_url, lesson, differently, attempt FROM steps WHERE task_id = ? ORDER BY n", row.id).toArray();
     const failures = this.sql.exec<{ n: number; by: string; reason: string; at: number; lesson: number | null }>("SELECT n, by, reason, at, lesson FROM failures WHERE task_id = ? ORDER BY id", row.id).toArray();
     return {
       ...row,
-      steps: steps.map(({ result, session_url, lesson, differently, ...step }) => {
+      steps: steps.map(({ result, session_url, lesson, differently, attempt, ...step }) => {
         const failed = failures.filter((f) => f.n === step.n);
         const recurred = failed.filter((f) => f.lesson).length;
         return {
           ...step,
+          ...(attempt && { attempt }),
           ...(result && { result }),
           ...(session_url && { session_url }),
           ...(failed.length && {
@@ -797,7 +803,7 @@ export class Directory extends DurableObject<Env> {
    */
   private startStep(taskId: number, n: number, grace = 0): void {
     const held = this.sql.exec("SELECT 1 FROM steps WHERE task_id = ?1 AND n = ?2 AND lesson IS NULL AND (SELECT count(*) FROM failures WHERE task_id = ?1 AND n = ?2) >= ?3", taskId, n, STEP_FAILS).toArray().length > 0;
-    this.sql.exec("UPDATE steps SET status = ?, ring_at = ?, rings = 0, session_url = NULL WHERE task_id = ? AND n = ?", held ? "held" : "doing", Date.now() + (held ? grace : 0), taskId, n);
+    this.sql.exec("UPDATE steps SET status = ?, ring_at = ?, rings = 0, session_url = NULL, attempt = attempt + 1 WHERE task_id = ? AND n = ?", held ? "held" : "doing", Date.now() + (held ? grace : 0), taskId, n);
     void this.schedule();
   }
 
@@ -855,11 +861,12 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Records why the current step failed and starts it again, or holds it for a lesson. A lesson it had did not help, so it needs another. */
-  failStep(chatId: string, id: number, n: number, who: string, reason: string): { task: Task; held: boolean } | { problem: string } | null {
+  failStep(chatId: string, id: number, n: number, who: string, reason: string, attempt: number): { task: Task; held: boolean } | { problem: string } | null {
     const found = this.current(chatId, id, n, who);
     if (!found || "problem" in found) return found;
     const { step } = found;
     if ((step.failed ?? 0) >= STEP_FAILS && !step.lesson) return { problem: `Step ${n} already failed ${step.failed} times and is held. ${lessonHow(id, n)}` };
+    if (step.attempt !== attempt) return { problem: `Step ${n} is on attempt ${step.attempt ?? 0}, not ${attempt}. This session is stale: stop here. The current attempt starts by itself in a fresh session.` };
     const { rings } = this.sql.exec<{ rings: number }>("SELECT rings FROM steps WHERE task_id = ? AND n = ?", id, n).one();
     // The same report sent twice must not count twice.
     if (step.failed && step.status === "doing" && !rings) return { problem: `Step ${n} has not started again since its last failure, which is recorded. Stop here: it starts by itself in a fresh session.` };
@@ -940,7 +947,7 @@ export class Directory extends DurableObject<Env> {
         } else {
           // A corrected lesson counts as the one this session got.
           if (lesson) this.sql.exec("UPDATE steps SET lesson = ? WHERE task_id = ? AND n = ?", lesson.id, task_id, n);
-          const ping = status === "held" ? await this.deliver(hook, "lesson", { ...wake, read_first: LESSON_FIRST }) : await this.deliver(hook, "step", { ...wake, read_first: STEP_FIRST });
+          const ping = status === "held" ? await this.deliver(hook, "lesson", { ...wake, read_first: LESSON_FIRST }) : await this.deliver(hook, "step", { ...wake, read_first: STEP_FIRST, attempt: step.attempt });
           // The step may have been finished, failed or stopped while it rang.
           const same = "WHERE task_id = ?1 AND n = ?2 AND status = ?3 AND (SELECT count(*) FROM failures WHERE task_id = ?1 AND n = ?2) = ?4";
           const key = [task_id, n, status, step.failed ?? 0];

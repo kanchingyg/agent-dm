@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { expect } from "vitest";
 import { Directory } from "../src/directory";
 
-// The runtime never runs two alarms of one object at once. flushWakes calls alarm() itself, so here they take turns too.
+// One object has one alarm slot, but that alarm can run at the same time as other requests (Cloudflare DO docs). flushWakes calls alarm() itself, so nested alarm() calls take turns here; that does not model alarm∩RPC overlap.
 const alarm = Directory.prototype.alarm;
 let running: Promise<void> = Promise.resolve();
 Directory.prototype.alarm = function () {

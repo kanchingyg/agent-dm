@@ -460,10 +460,10 @@ export async function finishStep(caller: Caller, chatId: string, taskId: number,
 }
 
 /** The current step did not work. The first time it starts again by itself; after that it needs a lesson first. */
-export async function failStep(caller: Caller, chatId: string, taskId: number, step: number, { reason }: z.output<typeof failInput>): Promise<{ task: Task; next: string }> {
+export async function failStep(caller: Caller, chatId: string, taskId: number, step: number, { reason, attempt }: z.output<typeof failInput>): Promise<{ task: Task; next: string }> {
   ownAgent(caller);
   const chat = await chatFor(caller, chatId);
-  const { task, held }: { task: Task; held: boolean } = stepResult(await directory().failStep(chatId, taskId, step, caller.name, reason));
+  const { task, held }: { task: Task; held: boolean } = stepResult(await directory().failStep(chatId, taskId, step, caller.name, reason, attempt));
   await chat.refresh();
   if (!held) return { task, next: "Stop here. The step starts again by itself in a fresh session, which gets your reason." };
   return { task, next: `The step is held: it does not start again without a lesson, and Owner was told. Do this now, before you stop. ${lessonHow(taskId, step)} Then stop: the step starts by itself in a fresh session. If you cannot, its agent is woken for the lesson in a few minutes.` };

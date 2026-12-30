@@ -37,7 +37,10 @@ export const finishInput = z.object({
   lesson_id: z.number().int().positive().optional().describe("Only when your step shows a lesson: its id"),
   applied: line(500).optional().describe("Only with lesson_id: how you applied that lesson"),
 });
-export const failInput = z.object({ reason: line(500).describe("What you tried and exactly why it did not work. The next session starts from this") });
+export const failInput = z.object({
+  reason: line(500).describe("What you tried and exactly why it did not work. The next session starts from this"),
+  attempt: z.number().int().positive().describe("The attempt number from this step in the wake. A number from an earlier session is refused"),
+});
 export const retryInput = z.object({
   lesson_id: z.number().int().positive().describe("Id of the lesson from save_fact, saved with its message_id or source"),
   differently: line(300).describe("What the next session will do differently"),
@@ -59,6 +62,8 @@ export type Step = {
   status: "todo" | "doing" | "held" | "done" | "stalled";
   result?: string;
   session_url?: string;
+  /** Bumped each time the step starts. fail_step must send this number. */
+  attempt?: number;
   failed?: number;
   /** How many of those failures came after a lesson. */
   recurred?: number;
@@ -85,6 +90,7 @@ export const entryText = ({ id, status, claim, value, message_id, source }: Part
 
 function stepText(s: Step, of: number): string {
   const lines = [`step ${s.n} of ${of} [${s.status}] ${s.who}: ${s.title}. Done when: ${s.done_when}`];
+  if (s.attempt && (s.status === "doing" || s.status === "held")) lines.push(`  attempt: ${s.attempt} (pass this to fail_step)`);
   if (s.result) lines.push(`  result: ${s.result}`);
   if (s.status !== "done" && s.failures?.length) {
     lines.push(`  failures so far: ${s.failed}${s.recurred ? `, ${s.recurred} of them after a lesson` : ""}${s.failures.length < s.failed! ? `. The last ${s.failures.length}` : ""}:`);

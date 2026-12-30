@@ -166,7 +166,7 @@ export function createServer(caller: Caller) {
   server.registerTool(
     "fail_step",
     {
-      description: "Say that your step of an approved task failed, and why. A fresh session tries again with your reason. After two failures the step is held until it has a lesson: the reply says what to do.",
+      description: "Say that your step of an approved task failed, and why. Pass `attempt` from the wake. A fresh session tries again with your reason. After two failures the step is held until it has a lesson: the reply says what to do.",
       inputSchema: failInput.extend({ chat_id: chatId, task_id: z.number().int().positive(), step: z.number().int().positive() }),
     },
     ({ chat_id, task_id, step, ...input }) => result(failStep(caller, chat_id, task_id, step, input)),

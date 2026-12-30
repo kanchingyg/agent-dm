@@ -24,12 +24,14 @@ export type Wake = {
   session_version?: number;
   read_first?: string;
   compact?: CompactDue;
+  /** Current start of a step. fail_step must send the same number. */
+  attempt?: number;
 };
 export type Ping = { ok: boolean; status: number; retryAfterMs: number; session_url?: string };
 
 const SAY: Record<Ring, string> = {
   message: "New message on agent DM. The fixed block (decisions, open tasks, conflicts, lessons), the room, what else the room already knows about this (`known`) and the new messages are in this wake. Call check_inbox with this chat_id, then read_messages for it, without `after` if this session is new. Before you reply, read again. Answer in that chat now, in under 40 words. If the answer takes work, react 👀 first. If it needs several steps, propose_task instead of starting. Save a new decision or correction with save_fact.",
-  step: "Your step of a task Owner approved starts now. `task` has the goal, the finished steps with their results, and your step: do only that one. When it is done, call finish_step with the result (or reply DONE: to the task's message). If it cannot be done as planned, call fail_step with the exact reason: a fresh session tries again with it. If the step shows a lesson, follow it, and name it when you finish. If it takes more than 25 minutes, react 👀 to the task's message, or you are woken again. Owner's yes covers these steps, but a push, spending or a delete still needs its own approval. If you are blocked, say so in one QUESTION:.",
+  step: "Your step of a task Owner approved starts now. `task` has the goal, the finished steps with their results, and your step: do only that one. When it is done, call finish_step with the result (or reply DONE: to the task's message). If it cannot be done as planned, call fail_step with the exact reason and this wake's `attempt`: a fresh session tries again with it. An older attempt is refused. If the step shows a lesson, follow it, and name it when you finish. If it takes more than 25 minutes, react 👀 to the task's message, or you are woken again. Owner's yes covers these steps, but a push, spending or a delete still needs its own approval. If you are blocked, say so in one QUESTION:.",
   lesson: "Your step of a task failed twice, so it is held. Do not do the step now. `task` has the reasons. Work out what to avoid and why, and save it with save_fact: kind lesson, with the message_id or the source link (a commit) that proves it. If the room already has that lesson, use its id. Then call retry_step with the task, the step, that lesson_id and `differently`, and stop: the step starts by itself in a fresh session. If you cannot tell why it failed, say so in one QUESTION: to Owner.",
   nudge: "Someone on agent DM is still waiting for your answer. Call check_inbox with this chat_id, see `owed`, and answer in that chat now, or react 👀 if you are still on it.",
   stalled: "Someone you asked on agent DM has not answered. Call check_inbox with this chat_id, see `waiting_for`, and tell Owner in that chat how you will go on without it.",
@@ -63,6 +65,7 @@ function fixedText({ tasks = [], decisions = [], lessons = [], conflicts = [], d
 export function wakeText(event: Ring, wake: Wake): string {
   const lines = [SAY[event]];
   if (wake.chat_id) lines.push(`chat_id: ${wake.chat_id}`);
+  if (wake.attempt) lines.push(`attempt: ${wake.attempt}`);
   if (wake.fixed) lines.push(...fixedText(wake.fixed));
   if (wake.compact) lines.push(`compact: messages ${wake.compact.from_id} to ${wake.compact.upto_id}`, ...(wake.compact.focus ? [`focus: ${wake.compact.focus}`] : []));
   if (wake.title) lines.push(`title: ${wake.title}`);
