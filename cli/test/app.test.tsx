@@ -50,6 +50,7 @@ function server() {
     if (pathname.endsWith("/memory")) return Response.json({ summary: { upto_id: 2, sections: [{ title: "Start", from_id: 1, to_id: 2, text: "Asked if it is ready." }] }, facts: [], conflicts: [], total: 0 });
     if (pathname.endsWith("/context")) return Response.json({ parts: [{ name: "rules", chars: 1000 }, { name: "messages", chars: 3000 }, { name: "files", chars: 0 }], total: 4000, messages: 3, images: 0, gathered: { messages: 2, chars: 90 }, auto: { messages: 60, chars: 24000 } });
     if (pathname.endsWith("/compact")) return refuse ? Response.json({ error: { code: "nothing_to_compact", message: "Nothing to summarise." } }, { status: 409 }) : Response.json({ who: "Duet" }, { status: 201 });
+    if (pathname.endsWith("/approval") && method === "PUT") return Response.json({ ok: true });
     return Response.json({ ok: true });
   }) as unknown as typeof fetch;
   /** Someone writes, which answers the next read at once. */
@@ -232,6 +233,40 @@ test("a click opens a chat, runs a menu item and presses a button, and no report
   await mouse("Send");
   await settle(100);
   expect(sent().length).toBe(1);
+});
+
+test("armed Yes survives focus change and sends one approval like the web app", async () => {
+  await type(ESC);
+  await settle(80);
+  await type("y");
+  await until("Click it or press y again");
+  await type("\t"); // message box
+  await settle(80);
+  expect(model.focus).toBe("box");
+  await type("\t"); // back to thread, last message selected
+  await settle(80);
+  await type("y");
+  await settle(120);
+  expect(answers()).toEqual([{ method: "PUT", path: "/api/chats/c1/messages/3/approval", body: { yes: true } }]);
+  expect(Bun.stripANSI(frame)).toContain("Yes sent.");
+});
+
+test("armed No survives switching panes", async () => {
+  await type(ESC);
+  await settle(80);
+  await type("n");
+  await until("Click it or press n again");
+  model.openSide("c2");
+  await settle(100);
+  model.open("c1");
+  await until("Push abc to main");
+  await settle(80);
+  expect(model.session.approvalArmed?.choice).toBe("n");
+  await type(ESC);
+  await settle(80);
+  await type("n");
+  await settle(120);
+  expect(answers()).toEqual([{ method: "PUT", path: "/api/chats/c1/messages/3/approval", body: { yes: false } }]);
 });
 
 test("a card takes two separate clicks on Yes, and a double click is not a yes", async () => {

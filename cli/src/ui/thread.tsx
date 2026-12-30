@@ -2,7 +2,7 @@ import { Box } from "ink";
 import { fit, ground, type Line, lineWidth } from "../lines";
 import type { Session } from "../session";
 import { keyAt, type MouseEvent } from "../mouse";
-import { messageKey } from "./actions";
+import { approvalArmed, messageKey } from "./actions";
 import { type Item, Lines, List, useModel, Zone } from "./kit";
 import { layoutOf, turnsOf } from "./message";
 
@@ -34,7 +34,9 @@ export function Thread({ session, width: size, height }: { session: Session; wid
     session.selected = block.id;
     model.changed();
     const key = keyAt(lines[line], x);
-    if ((key === "y" || key === "n") && quick) return; // a double click is not a yes
+    const pending = session.approvalArmed;
+    const armedHere = (key === "y" || key === "n") && pending?.messageId === block.id && pending.choice === key && approvalArmed(session, block.id, key);
+    if ((key === "y" || key === "n") && quick && (!armedHere || Date.now() - pending!.at < 400)) return; // a double click is not a yes
     if (key) messageKey(session, key, {});
     else if (again) messageKey(session, "", { return: true });
   };

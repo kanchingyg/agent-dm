@@ -29,7 +29,7 @@ function kept<T>(make: (session: Session, size: number) => T): (session: Session
   const last = new WeakMap<Session, { from: unknown[]; value: T }>();
   return (session, size = 0) => {
     const { model } = session;
-    const from = [size, session.messages, session.marks, session.titles, session.chat, model.people, model.mode, session.selected, [...session.expanded].join(), Math.floor(Date.now() / 20_000)]; // the last, for "2 min ago"
+    const from = [size, session.messages, session.marks, session.titles, session.chat, model.people, model.mode, session.selected, session.approvalArmed, [...session.expanded].join(), Math.floor(Date.now() / 20_000)]; // the last, for "2 min ago"
     const now = last.get(session);
     if (now && from.every((part, i) => part === now.from[i])) return now.value;
     const value = make(session, size);
@@ -102,7 +102,12 @@ function card(session: Session, message: Message, size: number, selected: boolea
     if (task.status === "active") body.push([{ t: `Step ${at} of ${task.steps.length}`, c: theme.muted }, ...(selected ? [{ t: `   ${canRetry(task) ? "t try again" : ""}`, c: theme.link, k: "t" }, { t: "  " }, { t: "x stop", c: theme.link, k: "x" }] : [])]);
     else if (task.status !== "proposed" && !(task.status === "stopped" && state !== "yes")) body.push([{ t: task.status === "done" ? "Done" : "Stopped", c: theme.muted }]);
   }
-  if (state === "open") body.push([], [{ t: selected ? " y Yes " : "  Yes  ", bg: theme.accent, c: theme.onAccent, b: true, k: "y" }, { t: "  " }, { t: selected ? " n No " : "  No  ", bg: theme.hover, b: true, k: "n" }, { t: "  Asks twice", c: theme.muted }]);
+  if (state === "open") {
+    const pending = session.approvalArmed;
+    const armYes = pending?.messageId === message.id && pending.choice === "y";
+    const armNo = pending?.messageId === message.id && pending.choice === "n";
+    body.push([], [{ t: armYes ? " y Yes " : selected ? " y Yes " : "  Yes  ", bg: armYes ? theme.warn : theme.accent, c: theme.onAccent, b: true, k: "y" }, { t: "  " }, { t: armNo ? " n No " : selected ? " n No " : "  No  ", bg: armNo ? theme.warn : theme.hover, b: true, k: "n" }, { t: armYes || armNo ? "  Press again to send" : "  Asks twice", c: armYes || armNo ? theme.warn : theme.muted }]);
+  }
   else body.push([{ t: state === "expired" ? "Expired" : state === "stopped" ? "Stopped" : state === "replaced" ? "Replaced by a newer card" : approval.approved_by ? "Approved by rule" : `You said ${state}${approval.answered_at ? `, ${when(approval.answered_at)}` : ""}`, c: theme.muted }, ...(selected && canResend(state) ? [{ t: "   a ask again", c: theme.link, k: "a" }] : [])]);
   return [
     [{ t: `╭${"─".repeat(inner + 2)}╮`, ...line }],

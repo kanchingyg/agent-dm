@@ -45,19 +45,38 @@ export function undoCompaction(session: Session, { from_id, upto_id }: Compactio
   confirm(session.model, `Undo the summary of messages ${from_id} to ${upto_id}${later ? ` and the ${later} after it` : ""}? Your messages stay. Agents read them in full until the next summary.`, "Yes, undo it", () => session.undoCompact(from_id));
 }
 
+export function approvalArmed(session: Session, messageId: number, choice: "y" | "n"): boolean {
+  const armed = session.approvalArmed;
+  return !!armed && armed.messageId === messageId && armed.choice === choice && Date.now() - armed.at < 6_000;
+}
+
 /** Yes or No counts once and cannot be taken back, so the same key must come twice in a row. */
-let armed: { key: string; at: number } | null = null;
+function tryApproval(session: Session, message: Message, input: "y" | "n"): void {
+  const card = approvalOf(session, message);
+  const task = taskOf(session, message.id);
+  if (!card || cardState(card, task) !== "open") return;
+  if (approvalArmed(session, message.id, input)) {
+    void session.answer(message.id, input === "y");
+    return;
+  }
+  session.approvalArmed = { messageId: message.id, choice: input, at: Date.now() };
+  session.model.say(`${input === "y" ? "Yes" : "No"} to "${card.action}"? Click it or press ${input} again.`);
+}
 
 /** Keys on the selected message. This is the only place that answers a card. */
 export function messageKey(session: Session, input: string, key: Press): void {
   const { model } = session;
   const message = session.selected === null ? undefined : session.message(session.selected);
-  const before = armed;
-  armed = null;
   if (!message || key.ctrl || key.meta) return;
-  if (key.return) return model.push(<Actions session={session} message={message} />);
+  if (key.return) {
+    session.approvalArmed = null;
+    return model.push(<Actions session={session} message={message} />);
+  }
   if (input === "r") return reply(session, message);
-  if (input === "e") return model.push(<React session={session} message={message} />);
+  if (input === "e") {
+    session.approvalArmed = null;
+    return model.push(<React session={session} message={message} />);
+  }
   if (input === "c" && message.text) return copyText(session, message);
   if (input === " " && isLong(message.text)) return toggleLong(session, message.id);
   const compaction = compactionAt(session, message.id);
@@ -74,15 +93,7 @@ export function messageKey(session: Session, input: string, key: Press): void {
   if (input === "a") return stalled(session, message.id).forEach((ask) => void session.askAgain(ask.target));
   const task = taskOf(session, message.id);
   if (task?.status === "active" && (input === "x" || (input === "t" && canRetry(task)))) return void session.changeTask(task.id, input === "x" ? "stop" : "retry");
-  if ((input === "y" || input === "n") && card && cardState(card, task) === "open") {
-    const mark = `${session.chatId} ${message.id} ${input}`;
-    if (before?.key === mark && Date.now() - before.at < 6_000) {
-      model.say("");
-      return void session.answer(message.id, input === "y");
-    }
-    armed = { key: mark, at: Date.now() };
-    model.say(`${input === "y" ? "Yes" : "No"} to "${card.action}"? Click it or press ${input} again.`);
-  }
+  if (input === "y" || input === "n") return tryApproval(session, message, input);
 }
 
 function Pick({ title, actions }: { title: string; actions: Action[] }) {

@@ -43,6 +43,8 @@ export class Session {
   reply: Draft["reply"];
   skipped = new Set<string>(); // agents left out of a new chat
   sending = false;
+  /** A Yes or No waiting for the same key again. Stays until it is sent, replaced or cleared. */
+  approvalArmed: { messageId: number; choice: "y" | "n"; at: number } | null = null;
 
   #cursor = 0; // moved only by reads, never by our own sends
   #poll: AbortController | null = null;
@@ -341,7 +343,12 @@ export class Session {
     return this.#act(() => this.model.api.react(this.chatId!, id, mine ? null : emoji));
   };
 
-  answer = (id: number, yes: boolean): Promise<void> => this.#act(() => this.model.api.answer(this.chatId!, id, yes));
+  answer = (id: number, yes: boolean): Promise<void> =>
+    this.#act(async () => {
+      await this.model.api.answer(this.chatId!, id, yes);
+      this.approvalArmed = null;
+      this.model.say(yes ? "Yes sent." : "No sent.");
+    });
   /** Posts a closed card again as a new one, and goes to it. */
   resend = async (id: number): Promise<void> => {
     let sent: Message | undefined;
