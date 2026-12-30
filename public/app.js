@@ -1936,12 +1936,10 @@ async function startPoll() {
   }
 }
 
-const COMPOSER_PAD_PX = 2;
-
 function composerMaxPx() {
   const mobile = matchMedia("(max-width:700px)").matches;
   const vhCap = Math.floor(window.innerHeight * 0.4);
-  const lineCap = 22 * 3; // two lines and a bit of the third, which shows there is more
+  const lineCap = 22 * 2 + (mobile ? 20 : 26); // two whole lines and the padding of #text
   return mobile ? Math.min(vhCap, lineCap) : Math.min(200, lineCap);
 }
 
@@ -1953,7 +1951,7 @@ function resizeText(opts = {}) {
   const atEnd = t.selectionEnd === t.value.length;
   t.style.maxHeight = maxH + "px";
   t.style.height = "auto";
-  const natural = t.scrollHeight + COMPOSER_PAD_PX;
+  const natural = t.scrollHeight;
   const h = Math.min(natural, maxH);
   t.style.height = h + "px";
   t.style.overflowY = natural > maxH ? "auto" : "hidden";
@@ -3489,10 +3487,11 @@ function dragReply(msg) {
 onDrag($("app"), (target, x) => {
   if ($("app").classList.contains("side-open")) return dragSide(false);
   if (x < 28) return dragSide(true);
-  if (target.closest("pre, .table, .math, input, button:not(.quote)")) return null;
+  if (target.closest("pre, .table, .math, input, textarea, button:not(.quote)")) return null;
   const msg = target.closest(".msg");
   // The left third is the list's; further in, a message is answered.
-  return msg && x > innerWidth / 3 ? dragReply(msg) : dragSide(true);
+  if (x < innerWidth / 3) return dragSide(true);
+  return msg && dragReply(msg);
 });
 
 // A dialog closes by dragging it down or pressing outside, unless something typed in it would be lost.
