@@ -58,6 +58,12 @@ describe("text box", () => {
   });
   test("backspace takes a whole emoji", () => expect(press(edit("a👨‍👩‍👧"), "", { backspace: true })!.text).toBe("a"));
   test("control keys never type", () => expect(press(edit("a"), "k", { ctrl: true })).toBeNull());
+  test("Option types the signs of a Spanish keyboard, and still moves by word", () => {
+    const type = (keys: string) => [...keys].reduce((box, key) => press(box, key, { meta: true }) ?? box, edit("")).text;
+    expect(type("123º'ñ`+´çq")).toBe("|@#\\\\~[]{}@");
+    expect(type("4589xt")).toBe("");
+    expect(press(edit("one two"), "b", { meta: true })).toEqual({ text: "one two", at: 4 });
+  });
   test("the @ being typed", () => {
     expect(typedMention(edit("hi @Grok B"))).toEqual({ query: "grok b", from: 3 });
     expect(typedMention(edit("mail@x"))).toBeNull();
@@ -100,14 +106,19 @@ describe("markdown", () => {
 });
 
 test("the mask at 120, 80 and 50 columns", () => {
-  expect(mask(120, 1, true)).toMatchObject({ side: 26, split: false });
+  expect(mask(120, 1, true)).toMatchObject({ side: 26, shown: 1 });
   expect(mask(120, 1, true).turns).toBeGreaterThan(0);
-  expect(mask(80, 1, true)).toEqual({ side: 0, turns: 0, split: false });
-  expect(mask(50, 2, true)).toEqual({ side: 0, turns: 0, split: false });
-  expect(mask(120, 2, true).split).toBe(true);
+  expect(mask(80, 1, true)).toEqual({ side: 0, turns: 0, from: 0, shown: 1 });
+  expect(mask(50, 2, true)).toEqual({ side: 0, turns: 0, from: 0, shown: 1 });
+  expect(mask(120, 2, true)).toMatchObject({ from: 0, shown: 2, turns: 0 });
+});
+test("only the chats that fit are shown, and always the active one", () => {
+  expect([79, 80, 120, 200].map((columns) => mask(columns, 3, false).shown)).toEqual([1, 2, 3, 3]);
+  expect(mask(20, 3, false, 2)).toMatchObject({ from: 2, shown: 1 });
+  expect([0, 1, 2, 3, 4].map((active) => mask(80, 5, false, active).from)).toEqual([0, 0, 2, 2, 3]);
 });
 
 test("the README lists the same keys as the app", async () => {
   const readme = await Bun.file(`${import.meta.dir}/../README.md`).text();
-  for (const [key, does] of KEYS.flatMap(([, keys]) => keys)) expect(readme).toContain(`| ${key} | ${does} |`);
+  for (const [key, does] of KEYS.flatMap(([, keys]) => keys)) expect(readme).toContain(`| ${key} | ${does.replaceAll("|", "\\|")} |`);
 });

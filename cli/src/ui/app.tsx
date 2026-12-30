@@ -1,7 +1,7 @@
 import { Box, render, useWindowSize } from "ink";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Api } from "../api";
-import { insert, newLine, press, rowOf, rows } from "../edit";
+import { insert, newLine, OPTION, press, rowOf, rows } from "../edit";
 import { fit, ground, type Line, lineWidth, width } from "../lines";
 import { attach, pasteImage, pathsIn } from "../mac/media";
 import { Model } from "../model";
@@ -26,12 +26,15 @@ import { Thread, Turns } from "./thread";
 
 const SIDE = 26;
 const TURNS = 30;
+const PANE = 40;
 
-/** Which panes fit; `turns` is the room for the panel Ctrl+T opens. The chat list is always one key away: Ctrl+K moves to it or opens it as a screen. */
-export function mask(columns: number, panes: number, sidebar: boolean): { side: number; turns: number; split: boolean } {
+/** Which open chats fit side by side: `shown` of them, starting at `from`, always with the active one. `turns` is the room for the panel Ctrl+T opens. The chat list is always one key away: Ctrl+K moves to it or opens it as a screen. */
+export function mask(columns: number, panes: number, sidebar: boolean, active = 0): { side: number; turns: number; from: number; shown: number } {
   const side = sidebar && columns >= 100 ? SIDE : 0;
-  const split = panes > 1 && columns - side >= 80;
-  return { side, split, turns: !split && columns >= 100 ? TURNS : 0 };
+  const shown = Math.max(1, Math.min(panes, Math.floor((columns - side) / PANE)));
+  // By pages, so moving between chats already on screen does not slide them.
+  const from = Math.min(Math.floor(active / shown) * shown, panes - shown);
+  return { side, from, shown, turns: shown === 1 && columns >= 100 ? TURNS : 0 };
 }
 
 export function App() {
@@ -58,18 +61,19 @@ function Main() {
   const model = useModel();
   const { columns, rows: high } = useWindowSize();
   const { session, theme } = model;
-  const { side, turns: room, split } = mask(columns, model.panes.length, model.prefs.sidebar);
+  const { side, turns: room, from, shown } = mask(columns, model.panes.length, model.prefs.sidebar, model.active);
+  useEffect(() => model.show(from, shown), [model.panes, from, shown]);
   model.turnsFit = room > 0 && !!session.chatId;
   if (model.focus === "turns" && !model.turnsFit) model.focus = "box";
   const turns = model.focus === "turns" ? room : 0;
   if (model.focus === "chats" && !side) model.focus = "box"; // the column went away in a resize
   const middle = columns - side - turns;
-  const half = split ? Math.floor(middle / 2) : middle;
+  const widthOf = (i: number) => Math.floor((middle * (i + 1)) / shown) - Math.floor((middle * i) / shown);
   const [chosen, setChosen] = useState(0);
   const [dismissed, setDismissed] = useState("");
   const choices = model.focus === "box" && dismissed !== session.box.text ? choicesFor(model, session) : [];
   const pick = Math.min(chosen, Math.max(0, choices.length - 1));
-  const boxWidth = (split ? (model.active ? middle - half : half) : middle) - 6;
+  const boxWidth = widthOf(model.active - from) - 6;
 
   const submit = () => {
     const command = /^\/([\w-]+)(?:\s+([\s\S]*))?$/.exec(session.box.text.trim());
@@ -96,6 +100,15 @@ function Main() {
       const letter = input === "b" ? "Y" : input.toUpperCase(); // Ctrl+B was the key for attachments, but tmux keeps it
       const command = commandsFor(session).find((one) => one.key === `Ctrl+${letter}`);
       if (command) return void command.run(session, "");
+    }
+    if (/^[1-9]$/.test(input) && !key.ctrl) {
+      const typing = model.focus === "box" || model.focus === "chats" || !session.chatId;
+      if (key.meta ? !typing || !Object.hasOwn(OPTION, input) : !typing && model.focus === "thread") {
+        const pane = model.panes[Number(input) - 1];
+        if (!pane) return model.say(`There is no open chat ${input}. /side opens another.`);
+        session.selected = null;
+        return void model.open(pane.chatId);
+      }
     }
     if (model.focus === "chats") return; // these lists read their own keys
     if (model.focus === "turns") {
@@ -177,7 +190,7 @@ function Main() {
               onOpen={(chat, message) => (chat && message ? void model.goTo(chat, message) : model.open(chat))} />
           </Box>
         ) : null}
-        {split ? <>{pane(model.panes[0]!, half)}{pane(model.panes[1]!, middle - half)}</> : pane(session, middle)}
+        {model.panes.slice(from, from + shown).map((one, i) => pane(one, widthOf(i)))}
         {turns ? <Turns key={`turns ${session.chatId}`} session={session} width={turns} height={high - 1} /> : null}
       </Box>
       <KeyBar width={columns} />
@@ -239,7 +252,8 @@ function Header({ session, width: size, active }: { session: Session; width: num
   const model = useModel();
   const { theme } = model;
   const { chat } = session;
-  const title = fit(chat?.title ?? (session.chatId ? "Loading…" : "New chat"), Math.max(10, size >> 1));
+  const number = model.panes.length > 1 ? `${model.panes.indexOf(session) + 1}/${model.panes.length} ` : "";
+  const title = fit(number + (chat?.title ?? (session.chatId ? "Loading…" : "New chat")), Math.max(10, size >> 1));
   const last = session.messages.at(-1)?.id ?? 0;
   const busy = new Set([...footers(session).values()].flatMap(({ asks }) => asks.filter((ask) => ask.state === "working" || ask.state === "read").map((ask) => ask.target)));
   const tick = useTick(140, busy.size > 0);
@@ -281,7 +295,7 @@ function KeyBar({ width: full }: { width: number }) {
     : model.focus === "turns" ? [["Enter", "go to it"], ["Ctrl+T", "close"]]
     : model.focus === "thread" && !session.chatId ? [["Enter", "change"], ["Tab", "write"]]
     : model.focus === "thread" ? [...(approval && cardState(approval, taskOf(session, message!.id)) === "open" ? [["y", "yes"], ["n", "no"]] as [string, string][] : []), ["Enter", "more"], ["r", "reply"], ["e", "react"], ["c", "copy"], ["o", "open"], ["Tab", "write"]]
-    : [["Ctrl+K", "chats"], ["Ctrl+O", "menu"], ["Tab", session.chatId ? "messages" : "agents"], ...(session.chatId ? [["Ctrl+T", "your messages"], ["Ctrl+X", "context"]] as [string, string][] : []), ["/", "commands"], ["Ctrl+G", "keys"], ...(model.panes.length > 1 ? [["Ctrl+L", "other chat"]] as [string, string][] : [])];
+    : [["Ctrl+K", "chats"], ["Ctrl+O", "menu"], ["Tab", session.chatId ? "messages" : "agents"], ...(session.chatId ? [["Ctrl+T", "your messages"], ["Ctrl+X", "context"]] as [string, string][] : []), ["/", "commands"], ["Ctrl+G", "keys"], ...(model.panes.length > 1 ? [["Ctrl+L", "next chat"]] as [string, string][] : [])];
   const eyes = full >= 40;
   const size = full - (eyes ? SMALL_EYES : 0);
   const line: Line = [{ t: " " }];
@@ -311,8 +325,9 @@ export function hearTerminal(stdin: Parameters<Model["mouse"]["listen"]>[0], mod
 }
 
 /** The full-screen app until Owner leaves. Resolves with a last message to print, if any. */
-export async function runApp(api: Api, prefs: Prefs, start?: { chat?: string }): Promise<string | undefined> {
-  const model = new Model(api, start?.chat ? { ...prefs, place: start.chat } : prefs, prefs);
+export async function runApp(api: Api, prefs: Prefs, start: string[] = []): Promise<string | undefined> {
+  const [place, ...side] = start;
+  const model = new Model(api, place ? { ...prefs, place, side: side.length ? side : prefs.side } : prefs, prefs);
   const deafen = hearTerminal(process.stdin, model);
   const app = render(<ModelProvider value={model}><App /></ModelProvider>, { alternateScreen: true, exitOnCtrlC: false, incrementalRendering: true, patchConsole: true });
   // Reports when the window goes to the back, so an open terminal does not hold back the phone's notifications.

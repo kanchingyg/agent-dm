@@ -77,6 +77,9 @@ function moveRow(value: Edit, by: number, max: number): Edit {
   return { text: value.text, at };
 }
 
+/** What Option types on a Mac's Spanish and Latin American keyboards. With "Use Option as Meta key" on, Terminal sends Esc and the bare key instead. */
+export const OPTION: Record<string, string> = { "1": "|", "2": "@", q: "@", "3": "#", "º": "\\", "'": "\\", "ñ": "~", "`": "[", "+": "]", "´": "{", "ç": "}" };
+
 /** The box after a key, or null when the key is not for a text box. Enter is the caller's. */
 export function press(value: Edit, input: string, key: Press, max = 80): Edit | null {
   const { text } = value;
@@ -100,7 +103,7 @@ export function press(value: Edit, input: string, key: Press, max = 80): Edit | 
   if (key.meta) {
     if (input === "b") return { text, at: wordBefore(value) };
     if (input === "f") return { text, at: wordAfter(value) };
-    return null;
+    return Object.hasOwn(OPTION, input) ? insert(value, OPTION[input]!) : null;
   }
   return input && !/[\x00-\x08\x0b-\x1f\x7f]/.test(input) ? insert(value, input) : null;
 }

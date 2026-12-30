@@ -16,7 +16,7 @@ import type { Task } from "../src/types";
 const KEY = "owner-key-never-shown";
 const at = (minutes: number) => new Date(Date.UTC(2026, 11, 29, 12, minutes)).toISOString();
 
-/** The Worker's answers for two chats, and every request made. */
+/** The Worker's answers for three chats, and every request made. */
 function server() {
   const calls: { method: string; path: string; body?: unknown }[] = [];
   const messages = [
@@ -25,7 +25,7 @@ function server() {
     { id: 3, sender: "Duet", sender_kind: "agent", text: "QUESTION: Push it?", created_at: at(3), approval: { action: "Push abc to main", target: "the app", expires_at: "2999-01-01T00:00:00Z" } },
   ];
   const chat = (id: string, title: string) => ({ id, title, created_at: at(0), last_message_id: 3, last_message_at: at(3), participants: ["Duet"], archived: false, pinned: false, context: "", areas: {}, leader: "" });
-  const chats = [chat("c1", "group chat"), chat("c2", "Second room")];
+  const chats = [chat("c1", "group chat"), chat("c2", "Second room"), chat("c3", "Third room")];
   let refuse = false;
   const marks = { compactions: [] as { from_id: number; upto_id: number; by: string; at: string }[], compacting: null };
   const fetcher = (async (url: string, init: RequestInit) => {
@@ -356,4 +356,36 @@ test("Tab writes the command, Enter runs it, and the key that opened a screen cl
     await settle(60);
     expect(model.screens.length).toBe(0);
   }
+});
+
+test("chats open side by side, numbers move between them, and only those on screen are read", async () => {
+  model.openSide("c2");
+  model.openSide("c3");
+  await resize(160);
+  await until("3/3 Third room");
+  expect(Bun.stripANSI(frame)).toContain("1/3 group chat");
+  await type("\x1b2", "\x1b9"); // his @ goes in the box, and there is no ninth chat
+  expect(model.session.box.text).toBe("@");
+  await until("There is no open chat 9");
+
+  await resize(60);
+  expect(Bun.stripANSI(frame)).not.toContain("group chat");
+  expect(model.panes.map((pane) => pane.live)).toEqual([false, false, true]);
+  await type("\x7f", ESC);
+  await settle(80);
+  await type("1");
+  await until("1/3 group chat");
+  await settle(80);
+  expect(model.panes.map((pane) => pane.live)).toEqual([true, false, false]);
+  await type("7", "\x0c"); // typed as text, then Ctrl+L
+  await until("2/3 Second room");
+  expect(model.panes[0]!.box.text).toBe("7");
+
+  model.keepNow();
+  expect(new Model(model.api, { ...loadPrefs(), place: "c1" }).panes.map((pane) => pane.chatId)).toEqual(["c1", "c2", "c3"]);
+  expect(new Model(model.api, { ...loadPrefs(), place: "c1", side: "c3" }).panes.map((pane) => pane.chatId)).toEqual(["c1", "c3"]);
+  await type("/close-side", "\r");
+  expect([model.panes.map((pane) => pane.chatId), model.session.chatId]).toEqual([["c1", "c3"], "c3"]);
+  model.gone("c1");
+  expect([model.panes.map((pane) => pane.chatId), model.session.chatId]).toEqual([["c3"], "c3"]);
 });

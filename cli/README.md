@@ -32,7 +32,8 @@ The first time it asks for the admin key. Paste it and press Enter; nothing show
 | Ctrl+T | Show or hide your messages, to jump to one. Esc or Tab closes it too |
 | Ctrl+X | Tokens a new session reads, and the next summary |
 | Ctrl+F | The chat's folder |
-| Ctrl+L | Switch between two chats side by side |
+| Ctrl+L | Next open chat, when /side opened more than one |
+| Option+1 to 9 | Go to that open chat. While you write, 1 to 3 type \| @ # instead: press Esc and then the number |
 | Ctrl+G | These keys |
 | Ctrl+C | Leave. Your draft is kept |
 | Click | Any button, chat, message or menu item |
@@ -66,6 +67,7 @@ Animations rest a few seconds after you stop typing or moving the mouse. `/motio
 | Key | What it does |
 |---|---|
 | ↑ ↓, k j | Select |
+| 1 to 9 | Go to that open chat |
 | Page Up, Page Down | Scroll |
 | Home, g | Oldest message loaded |
 | Enter | Everything you can do with it |
@@ -90,6 +92,16 @@ Animations rest a few seconds after you stop typing or moving the mouse. `/motio
 | Space | Select several, with nothing typed |
 | Esc | Clear the selection, then the search, then leave |
 
+### Several chats at once
+
+`/side` opens another chat beside the one you are in, up to 9, and `/close-side` closes the one you are in. Or start with them: `agentdm open "budget" "design" "launch"`. They open again next time.
+
+Each chat needs 40 columns. Those that do not fit wait behind, so a narrow window shows one chat and the numbers work as tabs. The number is beside the title and in the chat list. A chat that is not on screen still notifies your phone.
+
+Cmd+1 to 9 cannot work here: macOS Terminal keeps Cmd for itself and sends the app nothing. To use those keys, open one Terminal tab per chat (Cmd+T, then `agentdm open "budget"`) and keep Terminal > Settings > General > "Use ⌘-1 through ⌘-9 to switch tabs" on.
+
+For Option+number, turn on Terminal > Settings > Profiles > Keyboard > "Use Option as Meta key". The app then types the signs of a Spanish or Latin American keyboard itself: `@ # | \ ~ [ ] { }`.
+
 ### Summaries
 
 | Command | What it does |
@@ -112,7 +124,7 @@ agentdm send --file report.md --image photo.png "Here it is"
 git diff | agentdm send -c "review" -    # text from a pipe
 agentdm search invoice
 agentdm export "budget" > budget.md      # the whole chat
-agentdm open "budget"                    # the app, on that chat
+agentdm open "budget"                    # the app, on that chat; name more to see them side by side
 agentdm doctor                           # what is wrong, and how to fix it
 ```
 

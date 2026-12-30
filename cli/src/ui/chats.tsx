@@ -36,9 +36,10 @@ export function ChatList({ width: size, height, active, start = "", onOpen, onLe
     return () => (clearTimeout(timer), job.abort());
   }, [wanted]);
 
+  const numbers = new Map(model.panes.length > 1 ? model.panes.map((pane, i) => [pane.chatId, `${i + 1} · `]) : []);
   const item = (chat: Chat, group?: string): Item => ({
     id: chat.id,
-    title: `${picked.size ? (picked.has(chat.id) ? "☑ " : "☐ ") : ""}${chat.pinned ? "◆ " : ""}${chat.title}`,
+    title: `${numbers.get(chat.id) ?? ""}${picked.size ? (picked.has(chat.id) ? "☑ " : "☐ ") : ""}${chat.pinned ? "◆ " : ""}${chat.title}`,
     note: [chat.last_message_at ? when(chat.last_message_at) : "", chat.participants.join(", ") || "Only you"].filter(Boolean).join(" · "),
     group,
     color: model.panes.some((pane) => pane.chatId === chat.id) ? theme.link : undefined,

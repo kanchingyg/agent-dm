@@ -77,11 +77,15 @@ export class Session {
     this.#poll = null;
   }
 
+  get live(): boolean {
+    return !!this.#poll;
+  }
+
   /** The open request tells the server Owner is looking at this chat, so it runs only while that is true. */
   async start(): Promise<void> {
     this.pause();
     const id = this.chatId;
-    if (!id || this.#closed || !this.model.present) return;
+    if (!id || this.#closed || !this.model.present || !this.model.onScreen(this)) return;
     const { signal } = (this.#poll = new AbortController());
     let wait = 0;
     while (!signal.aborted) {
@@ -293,6 +297,8 @@ export class Session {
         this.notes = [];
         this.shots = [];
         this.model.chats = [chat, ...this.model.chats];
+        // Owner may have moved to another open chat meanwhile, and `open` replaces the active one.
+        this.model.active = Math.max(0, this.model.panes.indexOf(this));
         session = this.model.open(chat.id);
         session.sending = true;
       }

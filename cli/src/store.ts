@@ -7,6 +7,8 @@ export type SavedMark = { n: number; x: number; y: number; x2?: number; y2?: num
 /** Images waiting to be sent, as files in the drafts folder. `base` is the image before any mark. */
 export type Shot = { name: string; path: string; base?: string; marks?: SavedMark[]; lines?: string };
 export type Draft = { text: string; title?: string; notes?: Note[]; shots?: Shot[]; reply?: { id: number; sender: string; text: string } };
+/** As many open chats as there are number keys. */
+export const MOST_PANES = 9;
 export type Prefs = {
   url?: string;
   theme?: "dark" | "light";
@@ -17,7 +19,8 @@ export type Prefs = {
   motion: boolean;
   mouse: boolean;
   place?: string;
-  side?: string;
+  /** The chats open beside `place`, in order. A single id comes from an older version. */
+  side?: string | string[];
   /** Changes when the drafts are erased, so a window still open does not bring its own back. */
   erased?: string;
   drafts: Record<string, Draft>;

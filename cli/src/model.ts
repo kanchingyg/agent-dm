@@ -3,7 +3,7 @@ import { Api, ApiError, describe } from "./api";
 import { notify } from "./mac/system";
 import { Mouse } from "./mouse";
 import { Session } from "./session";
-import { forgetShots, type Prefs, mergePrefs } from "./store";
+import { forgetShots, MOST_PANES, type Prefs, mergePrefs } from "./store";
 import { defaultMode, faceOf, type Theme, THEMES } from "./theme";
 import type { Chat, Person } from "./types";
 
@@ -16,9 +16,11 @@ const GONE_AFTER = 120_000;
 export class Model {
   chats: Chat[] = [];
   people = new Map<string, Person>();
-  /** One chat, or two side by side. */
+  /** The open chats, in the order of their numbers. Those that do not fit side by side wait behind. */
   panes: Session[];
   active = 0;
+  /** Which of them are drawn, set as they are. */
+  #view = { from: 0, count: MOST_PANES };
   focus: Focus = "box";
   /** Whether the window has room for that panel, set as it is drawn. */
   turnsFit = false;
@@ -45,8 +47,8 @@ export class Model {
 
   constructor(readonly api: Api, readonly prefs: Prefs, saved = prefs) {
     this.#saved = structuredClone(saved);
-    this.panes = [new Session(this, prefs.place ?? null)];
-    if (prefs.side && prefs.side !== prefs.place) this.panes.push(new Session(this, prefs.side));
+    const open = new Set([prefs.place ?? null, ...[prefs.side ?? []].flat()]);
+    this.panes = [...open].slice(0, MOST_PANES).map((id) => new Session(this, id));
   }
 
   // Drawing
@@ -192,37 +194,50 @@ export class Model {
   async goTo(chatId: string, message: number): Promise<void> {
     await this.open(chatId).reveal(message);
   }
-  /** Shows a chat beside the open one. */
+  onScreen(pane: Session): boolean {
+    const at = this.panes.indexOf(pane);
+    return at >= this.#view.from && at < this.#view.from + this.#view.count;
+  }
+  /** Only the chats drawn are read, so one behind them still notifies the phone. */
+  show(from: number, count: number): void {
+    this.#view = { from, count };
+    for (const pane of this.panes) {
+      if (!this.onScreen(pane)) pane.pause();
+      else if (!pane.live) void pane.start();
+    }
+  }
+  /** Opens a chat beside those already open. */
   openSide(chatId: string): void {
-    if (this.panes[0]!.chatId === chatId) return;
-    this.panes[1]?.close();
-    this.panes = [this.panes[0]!, new Session(this, chatId)];
-    this.active = 1;
+    if (this.panes.some((pane) => pane.chatId === chatId)) return void this.open(chatId);
+    if (this.panes.length === MOST_PANES) return this.say(`${MOST_PANES} chats are open, the most there can be. /close-side closes the one you are in.`, true);
+    this.panes = [...this.panes, new Session(this, chatId)];
+    this.active = this.panes.length - 1;
     this.focus = "box";
     void this.session.start();
     this.#rememberPlace();
   }
-  closeSide(): void {
-    this.panes[1]?.close();
-    this.panes = [this.panes[0]!];
-    this.active = 0;
+  closePane(at = this.active): void {
+    if (this.panes.length < 2) return;
+    this.panes[at]!.close();
+    this.panes = this.panes.filter((_, i) => i !== at);
+    if (this.active > at || this.active === this.panes.length) this.active--;
     this.#rememberPlace();
   }
   switchPane(): void {
-    if (this.panes.length > 1) this.active = 1 - this.active;
+    this.active = (this.active + 1) % this.panes.length;
     this.changed();
   }
   #rememberPlace(): void {
     this.prefs.place = this.panes[0]!.chatId ?? undefined;
-    this.prefs.side = this.panes[1]?.chatId ?? undefined;
+    this.prefs.side = this.panes.slice(1).flatMap((pane) => pane.chatId ?? []);
     this.keep();
     this.changed();
   }
   gone(chatId: string): void {
     forgetShots(this.prefs.drafts[chatId]?.shots ?? []);
-    if (this.panes[1]?.chatId === chatId) this.closeSide();
-    if (this.panes[0]!.chatId === chatId) {
-      this.active = 0;
+    const at = this.panes.findIndex((pane) => pane.chatId === chatId);
+    if (at >= 0 && this.panes.length > 1) this.closePane(at);
+    else if (at === 0) {
       this.panes[0]!.box = { text: "", at: 0 };
       this.panes[0]!.notes = this.panes[0]!.shots = [];
       this.panes[0]!.reply = undefined;

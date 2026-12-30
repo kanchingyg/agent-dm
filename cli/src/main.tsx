@@ -4,13 +4,13 @@ import pkg from "../package.json";
 import { Api, describe, Notice } from "./api";
 import { loadKey } from "./keychain";
 import { connect, currentUrl, login, logout, saveUrl, Usage } from "./login";
-import { loadPrefs } from "./store";
+import { loadPrefs, MOST_PANES } from "./store";
 
 const INSTALL = "https://raw.githubusercontent.com/kanchingyg/agent-dm/main/cli/install.sh";
 const HELP = `agentdm ${pkg.version}: agent DM in the terminal
 
   agentdm                     open the app
-  agentdm open <chat>         open the app on one chat
+  agentdm open <chat>...      open the app on a chat, or on up to 9 side by side
   agentdm login [address]     log in (asks for the key)
   agentdm logout              forget the key and drafts on this computer
   agentdm chats [--all] [--json]
@@ -49,13 +49,15 @@ function whole(text: string | undefined, most: number, problem: string): number 
   return +number;
 }
 
-async function openApp(chat?: string): Promise<void> {
+async function openApp(wanted: string[] = []): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Usage("The app needs a terminal.");
   const url = currentUrl(loadPrefs());
   const key = loadKey();
   const api = url && key ? new Api(url, key) : await login().then((made) => new Api(made.url, made.key));
   const prefs = loadPrefs();
-  const start = chat === undefined ? undefined : { chat: (await import("./plain")).findChat(await api.chats(), chat).id };
+  const { findChat } = await import("./plain");
+  const chats = wanted.length ? await api.chats() : [];
+  const start = wanted.map((one) => findChat(chats, one).id);
   const { runApp } = await import("./ui/app");
   const last = await runApp(api, prefs, start);
   if (last) await print(last);
@@ -82,9 +84,9 @@ async function run([command, ...args]: string[]): Promise<number> {
       await print(pkg.version);
       return 0;
     case "open": {
-      const { positionals } = parse(args, {}, 1, "open <chat>");
+      const { positionals } = parse(args, {}, MOST_PANES, `open <chat>..., up to ${MOST_PANES}`);
       if (!positionals[0]) throw new Usage("Name a chat: agentdm open <chat>");
-      await openApp(positionals[0]);
+      await openApp(positionals);
       return 0;
     }
     case "login": {
