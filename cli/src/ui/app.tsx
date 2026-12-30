@@ -125,8 +125,8 @@ function Main() {
     if (line) return session.setBox(newLine(session.box));
     if (key.return) return submit();
     const list = rows(session.box.text, Math.max(1, boxWidth - 1));
-    if (key.upArrow && rowOf(list, session.box.at) === 0) return session.scroll(-1);
-    if (key.downArrow && rowOf(list, session.box.at) === list.length - 1) return session.scroll(1);
+    if (key.upArrow && rowOf(list, session.box.at) === 0) return session.scroll(-3);
+    if (key.downArrow && rowOf(list, session.box.at) === list.length - 1) return session.scroll(3);
     if (key.backspace && !session.box.text && session.reply) return session.setReply(null);
     const next = press(session.box, input, key, boxWidth - 1);
     if (!next) return;

@@ -24,8 +24,22 @@ export const taskOf = (session: Session, id: number): Task | undefined => sessio
 
 type Waiting = { target: string; state: Ask["state"] | "you"; since: string; session_url?: string };
 
+/** Keeps the last answer for a chat until something it was made from changes, so scrolling and animations draw nothing again. */
+function kept<T>(make: (session: Session, size: number) => T): (session: Session, size?: number) => T {
+  const last = new WeakMap<Session, { from: unknown[]; value: T }>();
+  return (session, size = 0) => {
+    const { model } = session;
+    const from = [size, session.messages, session.marks, session.titles, session.chat, model.people, model.mode, session.selected, [...session.expanded].join(), Math.floor(Date.now() / 20_000)]; // the last, for "2 min ago"
+    const now = last.get(session);
+    if (now && from.every((part, i) => part === now.from[i])) return now.value;
+    const value = make(session, size);
+    last.set(session, { from, value });
+    return value;
+  };
+}
+
 /** Under each message: the answers still awaited, and who has read up to here and written nothing since. As in the web app. */
-export function footers(session: Session): Map<number, { asks: Waiting[]; seen: string[]; missing: string[] }> {
+export const footers = kept((session): Map<number, { asks: Waiting[]; seen: string[]; missing: string[] }> => {
   const { messages, marks, model } = session;
   const out = new Map<number, { asks: Waiting[]; seen: string[]; missing: string[] }>();
   const at = (id: number) => out.get(id) ?? out.set(id, { asks: [], seen: [], missing: [] }).get(id)!;
@@ -49,7 +63,7 @@ export function footers(session: Session): Map<number, { asks: Waiting[]; seen: 
     if (missing.length) at(last.id).missing = missing;
   }
   return out;
-}
+});
 
 function askText(model: Model, { target, state, since }: Waiting): string {
   if (state === "you") return "is waiting for your answer";
@@ -110,16 +124,17 @@ function draw(session: Session, message: Message, size: number, foot: ReturnType
   const { theme } = model;
   const mine = message.sender === "Owner";
   const selected = session.selected === message.id;
-  const room = Math.max(8, Math.min(size - (mine ? 6 : 3), 100));
+  const room = Math.max(8, Math.min(size - (mine ? 6 : 3), 88));
   const face = model.face(message.sender);
   const person = model.people.get(message.sender);
   const label = message.sender_kind === "agent" ? (person?.label && !person.label.toLowerCase().includes(message.sender.toLowerCase()) && !message.sender.toLowerCase().includes(person.label.toLowerCase()) ? person.label : "") : message.sender_kind;
   const content: Line[] = [];
-  if (message.reply_to) {
+  const above = session.messages[session.messages.indexOf(message) - 1]?.id;
+  if (message.reply_to && message.reply_to !== above) { // right under it, the quote only repeats it
     const to = session.message(message.reply_to);
-    content.push([{ t: `↳ ${fit(to ? `${to.sender === "Owner" ? "You" : to.sender}: ${snippet(to.text) || "Image"}` : "An earlier message", room - 2)}`, c: theme.muted, i: true }]);
+    content.push([{ t: `↳ ${fit(to ? `${to.sender === "Owner" ? "You" : to.sender}: ${snippet(to.text) || "Image"}` : "An earlier message", Math.min(60, room - 2))}`, c: theme.muted, i: true }]);
   }
-  for (const [i] of (message.images ?? []).entries()) content.push([{ t: `▧ Image${message.images!.length > 1 ? ` ${i + 1}` : ""}`, c: theme.link, k: "o" }]);
+  if (message.images?.length) content.push([{ t: message.images.length > 1 ? `▧ ${message.images.length} images` : "▧ Image", c: theme.link, k: "o" }]);
   for (const file of message.files ?? []) content.push([{ t: `▤ ${fit(file.name, room - 2)}`, c: theme.link, k: "o" }]);
   if (message.text) {
     const lines = body(session, message, room);
@@ -157,7 +172,8 @@ function draw(session: Session, message: Message, size: number, foot: ReturnType
 }
 
 /** Every loaded message as lines, and where each one starts. */
-export function layoutOf(session: Session, size: number, height: number): Layout {
+export const layoutOf = (session: Session, size: number, height: number): Layout => ({ ...blocksOf(session, size), height });
+const blocksOf = kept((session, size): Omit<Layout, "height"> => {
   const foot = footers(session);
   const lines: Line[] = [];
   const starts: Layout["starts"] = [];
@@ -166,11 +182,11 @@ export function layoutOf(session: Session, size: number, height: number): Layout
     starts.push({ id: message.id, from: lines.length, to: lines.length + block.length });
     lines.push(...block);
   }
-  return { lines, starts, height };
-}
+  return { lines, starts };
+});
 
 /** Owner's messages as steps. Those with no reply between them share one, and so do neighbors about one subject. */
-export function turnsOf(session: Session): { id: number; last: number; title: string }[] {
+export const turnsOf = kept((session): { id: number; last: number; title: string }[] => {
   const steps: { id: number; last: number; title: string; short?: string }[] = [];
   let open = false; // no reply yet since the last one of Owner's
   for (const message of session.messages) {
@@ -189,4 +205,4 @@ export function turnsOf(session: Session): { id: number; last: number; title: st
     open = true;
   }
   return steps;
-}
+});
