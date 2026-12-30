@@ -439,7 +439,7 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #chats .pin{flex:none;color:var(--muted)}
 #chats .at{display:grid;flex:none;justify-items:end;gap:2px}
 #chats .unread{min-width:20px;padding:0 6px;border-radius:10px;background:var(--fg);color:var(--bg);font-size:11px;font-weight:600;line-height:18px;text-align:center;font-variant-numeric:tabular-nums}
-#chats .more{position:absolute;right:var(--s1);top:50%;transform:translateY(-50%);width:var(--h-s);min-height:var(--h-s);height:var(--h-s);padding:0;border-radius:var(--r-s);opacity:0}
+#chats .more{position:absolute;right:var(--s1);top:50%;transform:translateY(-50%);width:var(--h-s);min-height:var(--h-s);height:var(--h-s);padding:0;border-radius:var(--r-s);text-align:center;opacity:0}
 #chats li:hover .more,#chats .more:focus-visible{opacity:1}
 @media (pointer:coarse){#chats .more{opacity:1}}
 #chats li:has(.waiting-card) .more{top:26px}
@@ -519,8 +519,9 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   .head-acts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s1)}
   #jump{left:auto;right:var(--s3);transform:none;border-radius:var(--r-full)}
   #jump:active{transform:scale(.94)}
-  #chats button[data-chat]{padding-right:48px}
-  #chats .more{right:0;width:44px;height:44px}
+  #chats button[data-chat]{padding-right:36px}
+  /* The dots end where the row padding ends, like the title starts, and the tap area stays 44px. */
+  #chats .more{right:0;width:44px;height:44px;padding-right:var(--s3);text-align:right}
   /* A menu is a sheet too. Its shade is part of it, so a tap outside only closes it. */
   #ctx.sheet{inset:auto 0 0!important;z-index:21;padding:var(--s6) var(--s2) max(var(--s3),env(safe-area-inset-bottom));border-width:1px 0 0;border-radius:var(--r-xl) var(--r-xl) 0 0;box-shadow:0 0 0 100vmax rgb(0 0 0/.45);animation:rise var(--slow) var(--ease)}
   #ctx.sheet::after{content:"";position:absolute;left:0;right:0;bottom:100%;height:100vh}

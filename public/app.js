@@ -221,6 +221,14 @@ const when = (iso) => {
     ? timeOf(d)
     : d.toLocaleDateString([], { month: "short", day: "numeric" });
 };
+// The chat list: the time today, the weekday for the last six days, then day/month.
+const listTime = (iso) => {
+  const d = new Date(iso), now = new Date();
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+  if (days < 1) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (days < 7) return d.toLocaleDateString("en", { weekday: "short" });
+  return d.toLocaleDateString("en-GB", { day: "2-digit", month: "2-digit" });
+};
 const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 
 const picked = new Set();
@@ -241,11 +249,11 @@ function chatItem(c) {
       button.dataset.held = "1";
       showMenu(c, e.clientX || button.getBoundingClientRect().left, e.clientY || button.getBoundingClientRect().bottom);
     } },
-    el("span", { className: "name", textContent: (selecting ? (picked.has(c.id) ? "☑ " : "☐ ") : "") + c.title }),
     ...(c.pinned ? [el("span", { className: "pin", title: "Pinned" }, icon(PIN))] : []),
+    el("span", { className: "name", textContent: (selecting ? (picked.has(c.id) ? "☑ " : "☐ ") : "") + c.title }),
     el("span", { className: "at" },
       ...(unread ? [el("span", { className: "unread", textContent: unread > 99 ? "99+" : String(unread), ariaLabel: unread + " unread" })] : []),
-      el("span", { className: "sub", textContent: c.last_message_at ? when(c.last_message_at) : "" })));
+      el("span", { className: "sub", textContent: c.last_message_at ? listTime(c.last_message_at) : "" })));
   button.dataset.chat = c.id;
   if (selecting) button.setAttribute("aria-pressed", String(picked.has(c.id)));
   if (c.id === currentId) button.setAttribute("aria-current", "true");

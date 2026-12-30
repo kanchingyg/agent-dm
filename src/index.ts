@@ -484,6 +484,8 @@ export default {
         const handler = createMcpHandler(() => createServer(caller), { corsOptions: false });
         return await handler(new Request(new URL("/mcp", request.url), request), env, ctx);
       }
+      // The service worker keeps a share. Without one yet (first launch, cleared storage), open the app instead of a JSON 404.
+      if (request.method === "POST" && url.pathname === "/share") return Response.redirect(new URL("/", url).href, 303);
       if (url.pathname.startsWith("/api/")) {
         return await api(request, url, await authenticate(bearer(request), env, true), env, ctx);
       }
