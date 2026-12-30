@@ -51,25 +51,29 @@ function draftKey(id = currentId) {
   return id || "";
 }
 
-let inFlight = null; // { id, text } sent and not confirmed: a draft until then
+const flying = new Map(); // chat id -> text sent and not confirmed: kept in the draft until then
 
 function keepDraft() {
   const key = draftKey();
-  const text = $("text").value || (inFlight?.id === currentId ? inFlight.text : "");
+  const text = $("text").value;
+  const sending = flying.get(currentId);
   const title = currentId ? "" : $("chat-title").value;
   const all = draftStore();
   const savedNotes = notes.map(({ name, text }) => ({ name, text }));
-  if (!text && !title && !savedNotes.length && !shots.length && !replyTo) delete all[key];
-  else all[key] = currentId ? { text, notes: savedNotes, ...(replyTo && { reply: { id: replyTo.id, sender: replyTo.sender, text: replyTo.text } }) } : { text, title, notes: savedNotes };
+  if (!text && !sending && !title && !savedNotes.length && !shots.length && !replyTo) delete all[key];
+  else all[key] = currentId ? { text, notes: savedNotes, ...(sending && { sending }), ...(replyTo && { reply: { id: replyTo.id, sender: replyTo.sender, text: replyTo.text } }) } : { text, title, notes: savedNotes };
   localStorage.setItem(DRAFTS, JSON.stringify(all));
   shotDrafts.set(key, shots);
   noteDrafts.set(key, notes);
   persistShots(key, shots);
 }
 
+// A message that did not go out comes back above whatever was typed after it.
+const withUnsent = (unsent, typed) => [unsent, typed].filter(Boolean).join("\n");
+
 function restoreDraft() {
   const saved = draftStore()[draftKey()] || {};
-  $("text").value = saved.text || "";
+  $("text").value = flying.has(currentId) ? saved.text || "" : withUnsent(saved.sending, saved.text);
   if (!currentId) $("chat-title").value = saved.title || "";
   setShots(shotDrafts.get(draftKey()) || []);
   setNotes(noteDrafts.get(draftKey()) || saved.notes || []);
@@ -932,6 +936,7 @@ function openChat(id) {
   renderHeader();
   setReply(null);
   restoreDraft();
+  if (flying.has(id)) { setSending(true); $("text").readOnly = false; }
   startPoll();
 }
 
@@ -1222,7 +1227,7 @@ function addMessages(messages) {
     node.dataset.sender = m.sender;
     if (m.sender !== "Owner") node.dataset.brand = brandOf(m.sender);
     // Our own send can arrive before an earlier message from someone else: keep id order.
-    if (m.sender === "Owner" && inFlight && m.text?.trim() === inFlight.text.trim()) thread.querySelector(".sending")?.remove();
+    if (m.sender === "Owner" && m.text?.trim() === flying.get(currentId)?.trim()) thread.querySelector(".sending")?.remove();
     let before = thread.querySelector(".sending");
     for (let n = before ? before.previousElementSibling : thread.lastElementChild; n && Number(n.dataset.id) > m.id; n = n.previousElementSibling) before = n;
     thread.insertBefore(node, before);
@@ -1978,8 +1983,10 @@ function resizeText(opts = {}) {
 
 // The message is in the chat at once, faded until the server has it.
 function showSending(id, text) {
-  inFlight = { id, text };
+  flying.set(id, text);
   $("text").value = "";
+  $("text").readOnly = false; // the next message can be typed while this one is on its way
+  keepDraft();
   resizeText();
   $("thread").querySelector(".empty:not(.loading)")?.remove();
   $("thread").append(el("div", { className: "sending mine" }, el("div", { className: "line-row" }, el("div", { className: "line" }, messageBody(text)))));
@@ -2026,8 +2033,10 @@ async function send(event) {
     const { message } = await api(chatUrl(id, "/messages"), { method: "POST", body: blobs.length || files.length ? messageForm(text, blobs, answering?.id, files) : { text, reply_to: answering?.id } });
     const keep = (message.images || []).filter((_, i) => sending[i]?.folder);
     Promise.all(keep.map((image) => keepInFolder(id, image.id))).catch((err) => { if (currentId === id) $("status").textContent = "Sent, but not saved to the folder. " + describe(err); });
-    inFlight = null;
+    const shown = flying.delete(id);
+    const typed = shown && draftStore()[id]?.text; // written while this one was on its way
     clearDraft(id);
+    if (typed) localStorage.setItem(DRAFTS, JSON.stringify({ ...draftStore(), [id]: { text: typed } }));
     if (fromHome) {
       clearDraft("");
       shotDrafts.delete("");
@@ -2041,8 +2050,8 @@ async function send(event) {
       message.images?.forEach((image, i) => { const id = image.id ?? image; if (!pictures.has(id)) pictures.set(id, sending[i].url); }); // shown without downloading
       setShots(unsent(shots));
       setNotes([]);
-      setReply(null);
-      $("text").value = "";
+      if (replyTo?.id === answering?.id) setReply(null);
+      if (!shown) $("text").value = "";
       keepDraft();
       resizeText();
       pinned = true;
@@ -2052,11 +2061,11 @@ async function send(event) {
     refreshChats();
   } catch (err) {
     if (currentId === id) {
-      if (inFlight && !$("text").value) { $("text").value = inFlight.text; resizeText(); }
+      if (flying.has(id)) { $("text").value = withUnsent(flying.get(id), $("text").value); resizeText(); }
       $("status").textContent = "Not sent. " + describe(err);
     }
   } finally {
-    inFlight = null;
+    flying.delete(id);
     if (currentId === id) {
       $("thread").querySelector(".sending")?.remove();
       setSending(false);
