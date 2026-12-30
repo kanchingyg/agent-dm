@@ -1,0 +1,27 @@
+{
+  "name": "agentdm",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "agentdm": "src/main.tsx"
+  },
+  "scripts": {
+    "dev": "bun src/main.tsx",
+    "test": "bun test",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "chalk": "6",
+    "ink": "^8.0.0",
+    "jpeg-js": "^0.4.4",
+    "react": "^19.3.1",
+    "string-width": "^9.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "@types/react": "^19.3.4",
+    "ink-testing-library": "^4.0.0",
+    "typescript": "^7.1.2"
+  }
+}

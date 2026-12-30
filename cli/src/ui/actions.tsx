@@ -1,0 +1,118 @@
+import { copy, openLink } from "../mac/system";
+import type { Press } from "../edit";
+import { openImage } from "../screens/image";
+import { openFile, openReader } from "../screens/room";
+import type { Session } from "../session";
+import { type Emoji, type Message, REACTIONS } from "../types";
+import { type Item, List, Screen, useModel } from "./kit";
+import { approvalOf, canResend, cardState, footers, isLong, taskOf } from "./message";
+
+type Action = { id: string; title: string; run: () => unknown };
+const LINK = /https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}]/g;
+
+function attachments(session: Session, message: Message): Action[] {
+  const { model } = session;
+  const task = taskOf(session, message.id);
+  const sessions = [...(task?.steps ?? []).map((step) => step.session_url), ...session.marks.asks.filter((ask) => ask.message_id === message.id).map((ask) => ask.session_url)].filter((url): url is string => !!url);
+  return [
+    ...(message.images?.length ? [{ id: "images", title: message.images.length > 1 ? `Open ${message.images.length} images` : "Open image", run: () => openImage(model, session.chatId!, message.images!) }] : []),
+    ...(message.files ?? []).map((file) => ({ id: `file${file.id}`, title: `Open ${file.name}`, run: () => openFile(model, session.chatId!, file) })),
+    ...[...new Set(sessions)].map((url) => ({ id: url, title: "Open session", run: () => openLink(url) })),
+    ...[...new Set(message.text.match(LINK) ?? [])].map((url) => ({ id: url, title: `Open ${url}`, run: () => openLink(url) })),
+    ...(task?.steps ?? []).filter((step) => step.result).map((step) => ({ id: `result${step.n}`, title: `Result of step ${step.n}`, run: () => openReader(model, `Step ${step.n}`, async () => `**${step.title}**\n\nDone when: ${step.done_when}\n\n${step.result}`) })),
+  ];
+}
+
+const reply = (session: Session, message: Message) => {
+  session.setReply(message);
+  session.model.focus = "box";
+  session.model.changed();
+};
+const copyText = (session: Session, message: Message) => {
+  copy(message.text);
+  session.model.say("Copied.");
+};
+const stalled = (session: Session, id: number) => (footers(session).get(id)?.asks ?? []).filter((ask) => ask.state === "stalled");
+
+function toggleLong(session: Session, id: number): void {
+  if (!session.expanded.delete(id)) session.expanded.add(id);
+  session.model.changed();
+}
+
+/** Yes or No counts once and cannot be taken back, so the same key must come twice in a row. */
+let armed: { key: string; at: number } | null = null;
+
+/** Keys on the selected message. This is the only place that answers a card. */
+export function messageKey(session: Session, input: string, key: Press): void {
+  const { model } = session;
+  const message = session.selected === null ? undefined : session.message(session.selected);
+  const before = armed;
+  armed = null;
+  if (!message || key.ctrl || key.meta) return;
+  if (key.return) return model.push(<Actions session={session} message={message} />);
+  if (input === "r") return reply(session, message);
+  if (input === "e") return model.push(<React session={session} message={message} />);
+  if (input === "c" && message.text) return copyText(session, message);
+  if (input === " " && isLong(message.text)) return toggleLong(session, message.id);
+  if (input === "o") {
+    const all = attachments(session, message);
+    if (all.length === 1) return void all[0]!.run();
+    if (all.length) return model.push(<Pick title="Open" actions={all} />);
+    return;
+  }
+  const card = approvalOf(session, message);
+  if (input === "a" && card && canResend(cardState(card, taskOf(session, message.id)))) return void session.resend(message.id);
+  if (input === "a") return stalled(session, message.id).forEach((ask) => void session.askAgain(ask.target));
+  const task = taskOf(session, message.id);
+  if (task?.status === "active" && (input === "x" || (input === "t" && task.steps.some((step) => step.status === "stalled")))) return void session.changeTask(task.id, input === "x" ? "stop" : "retry");
+  if ((input === "y" || input === "n") && card && cardState(card, task) === "open") {
+    const mark = `${session.chatId} ${message.id} ${input}`;
+    if (before?.key === mark && Date.now() - before.at < 6_000) {
+      model.say("");
+      return void session.answer(message.id, input === "y");
+    }
+    armed = { key: mark, at: Date.now() };
+    model.say(`${input === "y" ? "Yes" : "No"} to "${card.action}"? Press ${input} again.`);
+  }
+}
+
+function Pick({ title, actions }: { title: string; actions: Action[] }) {
+  const model = useModel();
+  return (
+    <Screen title={title} keys="↑↓ Enter">
+      {(size) => <List {...size} items={actions.map(({ id, title }): Item => ({ id, title }))}
+        onPick={(item) => {
+          model.pop();
+          actions.find((action) => action.id === item.id)!.run();
+        }} />}
+    </Screen>
+  );
+}
+
+function Actions({ session, message }: { session: Session; message: Message }) {
+  const { model } = session;
+  const task = taskOf(session, message.id);
+  const approval = approvalOf(session, message);
+  return (
+    <Pick title={`${message.sender === "Owner" ? "You" : message.sender}: message ${message.id}`}
+      actions={[
+        { id: "reply", title: "Reply", run: () => reply(session, message) },
+        { id: "react", title: "React", run: () => model.push(<React session={session} message={message} />) },
+        ...(message.text ? [{ id: "copy", title: "Copy", run: () => copyText(session, message) }] : []),
+        ...(isLong(message.text) ? [{ id: "long", title: session.expanded.has(message.id) ? "Show less" : "Show more", run: () => toggleLong(session, message.id) }] : []),
+        ...(message.text ? [{ id: "read", title: "Open in the reader", run: () => openReader(model, message.sender === "Owner" ? "You" : message.sender, async () => message.text) }] : []),
+        ...attachments(session, message),
+        ...(message.reply_to ? [{ id: "quote", title: "Go to the message it answers", run: () => session.reveal(message.reply_to!) }] : []),
+        ...(approval?.replaced_by ? [{ id: "newer", title: "Go to the newer card", run: () => session.reveal(approval.replaced_by!) }] : []),
+        ...(approval && canResend(cardState(approval, task)) ? [{ id: "resend", title: "Ask again: send this card again", run: () => session.resend(message.id) }] : []),
+        ...stalled(session, message.id).map((ask) => ({ id: `ask${ask.target}`, title: `Ask ${ask.target} again`, run: () => session.askAgain(ask.target) })),
+        ...(task?.status === "active" && task.steps.some((step) => step.status === "stalled") ? [{ id: "retry", title: "Try the step again", run: () => session.changeTask(task.id, "retry") }] : []),
+        ...(task?.status === "active" ? [{ id: "stop", title: "Stop the task", run: () => session.changeTask(task.id, "stop") }] : []),
+      ]} />
+  );
+}
+
+function React({ session, message }: { session: Session; message: Message }) {
+  const mine = Object.entries(session.marks.reactions[message.id] ?? {}).find(([, who]) => who.includes("Owner"))?.[0];
+  return <Pick title="React" actions={REACTIONS.map((emoji: Emoji) => ({ id: emoji, title: `${emoji}${mine === emoji ? "  take it back" : ""}`, run: () => session.react(message.id, emoji) }))} />;
+}

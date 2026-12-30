@@ -1,0 +1,192 @@
+import { fit, type Line, lineWidth, width, wrap } from "../lines";
+import { type Rich, markdown } from "../markdown";
+import type { Model } from "../model";
+import type { Layout, Session } from "../session";
+import { ago, when } from "../time";
+import { snippet } from "../clean";
+import type { Approval, Ask, Message, Task } from "../types";
+
+export const richOf = (model: Model): Rich => ({ theme: model.theme, mode: model.mode, names: [...model.people.keys()], colorOf: (name) => model.face(name).color });
+
+export const isLong = (text: string): boolean => text.length > 900 || text.split("\n").length > 16;
+const CLAMP = 14;
+
+export function cardState(approval: Approval, task?: Task): "open" | "expired" | "yes" | "no" | "stopped" | "replaced" {
+  if (approval.replaced_by) return "replaced";
+  if (!approval.answer && task?.status === "stopped") return "stopped"; // before any answer, so it can no longer be started
+  return approval.answer ?? (Date.parse(approval.expires_at) <= Date.now() ? "expired" : "open");
+}
+/** Owner may have a refused, expired or stopped card sent again. */
+export const canResend = (state: ReturnType<typeof cardState>): boolean => state === "no" || state === "expired" || state === "stopped";
+/** The newest state of a card: the marks know an answer given on another device. */
+export const approvalOf = (session: Session, message: Message): Approval | undefined => message.approval && { ...message.approval, ...session.marks.approvals[message.id] };
+export const taskOf = (session: Session, id: number): Task | undefined => session.marks.tasks.find((task) => task.message_id === id);
+
+type Waiting = { target: string; state: Ask["state"] | "you"; since: string; session_url?: string };
+
+/** Under each message: the answers still awaited, and who has read up to here and written nothing since. As in the web app. */
+export function footers(session: Session): Map<number, { asks: Waiting[]; seen: string[]; missing: string[] }> {
+  const { messages, marks, model } = session;
+  const out = new Map<number, { asks: Waiting[]; seen: string[]; missing: string[] }>();
+  const at = (id: number) => out.get(id) ?? out.set(id, { asks: [], seen: [], missing: [] }).get(id)!;
+  const ids = new Set(messages.map((m) => m.id));
+  const newest = new Map(marks.asks.map((ask) => [ask.target, ask])); // an answer closes them all, so one line each is enough
+  for (const ask of newest.values()) {
+    const read = ask.state === "waiting" && (marks.seen[ask.target] ?? 0) >= ask.message_id;
+    if (ids.has(ask.message_id)) at(ask.message_id).asks.push(read ? { ...ask, state: "read" } : ask);
+  }
+  for (const [name, last] of Object.entries(marks.seen)) {
+    const message = messages.findLast((m) => m.id <= last);
+    if (message && message.sender !== name && newest.get(name)?.message_id !== message.id) at(message.id).seen.push(name);
+  }
+  // A question to no agent, with nothing from Owner after it, is Owner's to answer.
+  const names = [...model.people.keys()].map((name) => `@${name}`.toLowerCase());
+  const yours = messages.slice(messages.findLastIndex((m) => m.sender === "Owner") + 1).findLast((m) => /^\s*QUESTION\b/i.test(m.text) && !names.some((name) => m.text.toLowerCase().includes(name)));
+  if (yours) at(yours.id).asks.push({ target: yours.sender, state: "you", since: yours.created_at });
+  const last = messages.at(-1);
+  if (last) {
+    const missing = (session.chat?.participants ?? []).filter((name) => name !== last.sender && model.people.get(name)?.kind === "agent" && !((marks.seen[name] ?? 0) >= last.id) && newest.get(name)?.message_id !== last.id);
+    if (missing.length) at(last.id).missing = missing;
+  }
+  return out;
+}
+
+function askText(model: Model, { target, state, since }: Waiting): string {
+  if (state === "you") return "is waiting for your answer";
+  if (state === "stalled") return "has not answered";
+  if (state === "working") return `is on it, since ${when(since)}`;
+  if (state === "read") return `read it, no answer yet · ${ago(since)}`;
+  const person = model.people.get(target);
+  if (person?.wake_retry_at) return `rate limited until ${when(person.wake_retry_at)}`;
+  if (person?.wake_failed) return "wake failed, retrying";
+  return person?.wakes ? "wake pending" : "must be told to check its inbox";
+}
+
+const STEP = { todo: "", doing: "Working", done: "Done", stalled: "No answer" };
+
+function card(session: Session, message: Message, size: number, selected: boolean): Line[] {
+  const { theme } = session.model;
+  const approval = approvalOf(session, message)!;
+  const task = taskOf(session, message.id);
+  const state = cardState(approval, task);
+  const inner = Math.min(size, 76) - 4;
+  const line = { c: state === "open" ? theme.warn : theme.line };
+  const body: Line[] = wrap([{ t: approval.action, b: true }], inner);
+  const detail = [approval.kind === "task" || approval.kind === "leader" ? "" : approval.kind, approval.repo, approval.branch, approval.force === true ? "force" : approval.force === false ? "normal" : ""].filter(Boolean).join(" · ");
+  if (!task) body.push(...wrap([{ t: approval.target }], inner));
+  for (const text of [approval.undo && `Undo: ${approval.undo}`, detail]) if (text) body.push(...wrap([{ t: text, c: theme.muted }], inner));
+  if (task) {
+    const at = task.steps.findIndex((step) => step.status === "doing" || step.status === "stalled") + 1;
+    for (const step of task.steps) {
+      const mark = { todo: "○", doing: "◐", done: "●", stalled: "!" }[step.status];
+      body.push(...wrap([{ t: `${mark} ${step.n}. ${step.title}`, c: step.status === "stalled" ? theme.err : undefined }, { t: `  ${[step.who, STEP[step.status], step.result && "has a result"].filter(Boolean).join(" · ")}`, c: theme.muted }], inner, [{ t: "     " }]));
+    }
+    if (task.status === "active") body.push([{ t: `Step ${at} of ${task.steps.length}`, c: theme.muted }, ...(selected ? [{ t: `   ${task.steps[at - 1]?.status === "stalled" ? "t try again · " : ""}x stop`, c: theme.link }] : [])]);
+    else if (task.status !== "proposed" && !(task.status === "stopped" && state !== "yes")) body.push([{ t: task.status === "done" ? "Done" : "Stopped", c: theme.muted }]);
+  }
+  if (state === "open") body.push([], selected ? [{ t: " y Yes ", bg: theme.accent, c: theme.onAccent, b: true }, { t: "  " }, { t: " n No ", bg: theme.hover, b: true }] : [{ t: "Yes or No? Select this card to answer.", c: theme.muted }]);
+  else body.push([{ t: state === "expired" ? "Expired" : state === "stopped" ? "Stopped" : state === "replaced" ? "Replaced by a newer card" : approval.approved_by ? "Approved by rule" : `You said ${state}${approval.answered_at ? `, ${when(approval.answered_at)}` : ""}`, c: theme.muted }, ...(selected && canResend(state) ? [{ t: "   a ask again", c: theme.link }] : [])]);
+  return [
+    [{ t: `╭${"─".repeat(inner + 2)}╮`, ...line }],
+    ...body.map((row): Line => [{ t: "│ ", ...line }, ...row, { t: " ".repeat(Math.max(0, inner - lineWidth(row))) }, { t: " │", ...line }]),
+    [{ t: `╰${"─".repeat(inner + 2)}╯`, ...line }],
+  ];
+}
+
+// Markdown is the slow part and a message's text never changes, so it is kept per width and theme.
+const bodies = new WeakMap<Message, { key: string; lines: Line[] }>();
+function body(session: Session, message: Message, size: number): Line[] {
+  const { model } = session;
+  const key = `${size} ${model.mode} ${model.people.size}`;
+  const kept = bodies.get(message);
+  if (kept?.key === key) return kept.lines;
+  const lines = markdown(message.text, size, richOf(model));
+  bodies.set(message, { key, lines });
+  return lines;
+}
+
+function draw(session: Session, message: Message, size: number, foot: ReturnType<typeof footers>): Line[] {
+  const { model, marks } = session;
+  const { theme } = model;
+  const mine = message.sender === "Owner";
+  const selected = session.selected === message.id;
+  const room = Math.max(8, Math.min(size - (mine ? 6 : 3), 100));
+  const face = model.face(message.sender);
+  const person = model.people.get(message.sender);
+  const label = message.sender_kind === "agent" ? (person?.label && !person.label.toLowerCase().includes(message.sender.toLowerCase()) && !message.sender.toLowerCase().includes(person.label.toLowerCase()) ? person.label : "") : message.sender_kind;
+  const content: Line[] = [];
+  if (message.reply_to) {
+    const to = session.message(message.reply_to);
+    content.push([{ t: `↳ ${fit(to ? `${to.sender === "Owner" ? "You" : to.sender}: ${snippet(to.text) || "Image"}` : "An earlier message", room - 2)}`, c: theme.muted, i: true }]);
+  }
+  for (const [i] of (message.images ?? []).entries()) content.push([{ t: `▧ Image${message.images!.length > 1 ? ` ${i + 1}` : ""}`, c: theme.link }]);
+  for (const file of message.files ?? []) content.push([{ t: `▤ ${fit(file.name, room - 2)}`, c: theme.link }]);
+  if (message.text) {
+    const lines = body(session, message, room);
+    if (isLong(message.text) && lines.length > CLAMP + 2 && !session.expanded.has(message.id)) content.push(...lines.slice(0, CLAMP), [{ t: `Show ${lines.length - CLAMP} more lines${selected ? " (Space)" : ""}`, c: theme.link }]);
+    else content.push(...lines);
+  }
+  if (message.approval) content.push(...card(session, message, room, selected));
+
+  const out: Line[] = [];
+  const bar = { t: selected ? "█ " : "▌ ", c: mine ? theme.mark : face.color };
+  if (mine) {
+    const wide = Math.min(room, Math.max(...content.map(lineWidth), 1));
+    const left = { t: " ".repeat(Math.max(0, size - wide - 4)) };
+    const time = `${selected ? "▸ " : ""}You · ${when(message.created_at)}`;
+    out.push([{ t: " ".repeat(Math.max(0, size - width(time) - 1)) }, { t: time, c: selected ? theme.accent : theme.muted, b: selected }]);
+    const bg = selected ? theme.hover : theme.panel;
+    for (const line of content) out.push([left, { t: " ", bg }, ...line.map((seg) => ({ ...seg, bg: seg.bg ?? bg })), { t: " ".repeat(Math.max(0, wide - lineWidth(line) + 1)), bg }, { t: "▐", c: theme.mark }]);
+  } else {
+    out.push([bar, { t: `${face.mark} `, c: face.color, b: true }, { t: message.sender, c: face.color, b: true }, { t: `  ${[label, when(message.created_at)].filter(Boolean).join(" · ")}`, c: theme.muted }]);
+    for (const line of content) out.push([bar, ...line]);
+  }
+
+  const { asks, seen, missing } = foot.get(message.id) ?? { asks: [], seen: [], missing: [] };
+  const under: Line[] = [];
+  const reactions = Object.entries(marks.reactions[message.id] ?? {});
+  if (reactions.length) under.push(reactions.map(([emoji, who]) => ({ t: `${emoji} ${who.map((name) => (name === "Owner" ? "You" : name)).join(", ")}   `, c: theme.muted })));
+  for (const ask of asks) {
+    const sign = { waiting: "○", read: "◔", working: "◐", stalled: "!", you: "→" }[ask.state];
+    under.push([{ t: `${sign} ${ask.target} `, c: model.face(ask.target).color }, { t: askText(model, ask), c: ask.state === "stalled" ? theme.err : ask.state === "you" ? theme.warn : theme.muted }, ...(selected && ask.state === "stalled" ? [{ t: " · a ask again", c: theme.link }] : [])]);
+  }
+  if (!asks.length && (missing.length || seen.length)) under.push([{ t: `${missing.length ? "○ Not seen yet by" : "✓ Seen by"} ${(missing.length ? missing : seen.sort()).join(", ")}`, c: theme.muted }]);
+  for (const line of under.flatMap((row) => wrap(row, room))) out.push(mine ? [{ t: " ".repeat(Math.max(0, size - lineWidth(line) - 1)) }, ...line] : [{ t: "  " }, ...line]);
+  out.push([]);
+  return out;
+}
+
+/** Every loaded message as lines, and where each one starts. */
+export function layoutOf(session: Session, size: number, height: number): Layout {
+  const foot = footers(session);
+  const lines: Line[] = [];
+  const starts: Layout["starts"] = [];
+  for (const message of session.messages) {
+    const block = draw(session, message, size, foot);
+    starts.push({ id: message.id, from: lines.length, to: lines.length + block.length });
+    lines.push(...block);
+  }
+  return { lines, starts, height };
+}
+
+/** Owner's messages as steps. Those with no reply between them share one, and so do neighbors about one subject. */
+export function turnsOf(session: Session): { id: number; last: number; title: string }[] {
+  const steps: { id: number; last: number; title: string; short?: string }[] = [];
+  let open = false; // no reply yet since the last one of Owner's
+  for (const message of session.messages) {
+    if (message.sender !== "Owner") {
+      open = false;
+      continue;
+    }
+    const short = session.titles[message.id];
+    const words = snippet(message.text, 80) || "Image";
+    const last = steps.at(-1);
+    if (last && (open || (short && last.short?.toLowerCase() === short.toLowerCase()))) {
+      last.last = message.id;
+      last.short ??= short;
+      last.title = last.short ?? `${last.title} · ${words}`;
+    } else steps.push({ id: message.id, last: message.id, short, title: short ?? words });
+    open = true;
+  }
+  return steps;
+}

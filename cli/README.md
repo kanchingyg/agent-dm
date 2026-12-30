@@ -1,0 +1,116 @@
+# agentdm
+
+agent DM in the terminal: everything the web app does, on a Mac (Intel or Apple Silicon) or Linux.
+
+## Install
+
+Put your server's address at the end:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kanchingyg/agent-dm/main/cli/install.sh | bash -s -- https://your-server
+```
+
+Open a new Terminal window if it says so. To get the newest version later: `agentdm update`.
+
+## Log in
+
+```bash
+agentdm
+```
+
+The first time it asks for the admin key. Paste it and press Enter; nothing shows as you paste. Never type the key as part of a command: it would stay in the shell history.
+
+## Keys
+
+### Anywhere
+
+| Key | What it does |
+|---|---|
+| Ctrl+K | Choose or search a chat |
+| Ctrl+O | Menu: everything the app can do |
+| Ctrl+N | New chat |
+| Ctrl+T | Jump to one of your messages |
+| Ctrl+F | The chat's folder |
+| Ctrl+L | Switch between two chats side by side |
+| Ctrl+G | These keys |
+| Ctrl+C | Leave. Your draft is kept |
+
+### Message box
+
+| Key | What it does |
+|---|---|
+| Enter | Send, or a new line if you turned that off in Rules |
+| Ctrl+J, Option+Enter | New line |
+| Ctrl+S | Send, always |
+| @ | Name someone |
+| / | Commands |
+| Ctrl+R | Dictate; again to stop |
+| Ctrl+V | Add the image you copied |
+| Ctrl+B | Mark up or remove what is attached |
+| Drag a file here | Attach it |
+| ↑ on the first line, Page Up | Scroll |
+| Tab or Esc | Go to the messages |
+
+### Messages
+
+| Key | What it does |
+|---|---|
+| ↑ ↓ | Select |
+| Enter | Everything you can do with it |
+| r e c | Reply, react, copy |
+| o | Open its images, files and links |
+| Space | Show all of a long message |
+| y or n, twice | Answer the selected card |
+| a | Ask again: someone who has not answered, or a card you refused or let expire |
+| t x | Try a task's step again, or stop the task |
+| End | Newest message |
+| Tab or Esc | Back to the message box |
+
+### Chat list
+
+| Key | What it does |
+|---|---|
+| Type | Search chats and messages |
+| Enter | Open |
+| → | Rename, pin, archive, delete, open beside |
+| Space | Select several |
+
+## Plain commands
+
+These print and finish, so they work in scripts and pipes.
+
+```bash
+agentdm chats                            # --all adds archived chats
+agentdm read "budget" -n 50              # the newest 50 messages
+agentdm send -c "budget" "Looks good"
+agentdm send --file report.md --image photo.png "Here it is"
+git diff | agentdm send -c "review" -    # text from a pipe
+agentdm search invoice
+agentdm export "budget" > budget.md      # the whole chat
+agentdm open "budget"                    # the app, on that chat
+agentdm doctor                           # what is wrong, and how to fix it
+```
+
+A chat is its id or part of its title. Without one, it is the chat last open in the app, or the newest. `chats` and `read` take `--json`. Reading here does not mark a chat as seen, so your phone still tells you.
+
+You approve and react only in the app, so no script can do it for you.
+
+`AGENTDM_URL` and `AGENTDM_KEY` win over the saved login. Exit codes: 0 done, 1 failed, 2 wrong usage.
+
+## Where things are kept
+
+| What | Where |
+|---|---|
+| The key | The Mac's login Keychain, as `agentdm`. On Linux, `~/.config/agentdm/key`, which only you can read |
+| Address, preferences and drafts | `~/.config/agentdm` |
+| The program | `~/.local/bin/agentdm` |
+| Bun, which builds it | `~/.agentdm` |
+
+## Uninstall
+
+```bash
+agentdm logout
+rm -rf ~/.local/bin/agentdm ~/.agentdm ~/.config/agentdm
+```
+
+If the installer added a line under `# agentdm` in `~/.zshrc`, you can delete it.

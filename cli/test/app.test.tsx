@@ -1,0 +1,182 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Instance, render } from "ink";
+import { Api } from "../src/api";
+import { lineWidth } from "../src/lines";
+import { Model } from "../src/model";
+import { loadPrefs } from "../src/store";
+import { App, hearFocus } from "../src/ui/app";
+import { ModelProvider } from "../src/ui/kit";
+import { canResend, cardState } from "../src/ui/message";
+import type { Task } from "../src/types";
+
+const KEY = "owner-key-never-shown";
+const at = (minutes: number) => new Date(Date.UTC(2026, 11, 29, 12, minutes)).toISOString();
+
+/** The Worker's answers for two chats, and every request made. */
+function server() {
+  const calls: { method: string; path: string; body?: unknown }[] = [];
+  const messages = [
+    { id: 1, sender: "Owner", sender_kind: "human", text: "Is it ready?", created_at: at(1) },
+    { id: 2, sender: "Duet", sender_kind: "agent", text: "FYI: evil \x1b[2J\x1b]52;c;aGk=\x07 text", created_at: at(2) },
+    { id: 3, sender: "Duet", sender_kind: "agent", text: "QUESTION: Push it?", created_at: at(3), approval: { action: "Push abc to main", target: "the app", expires_at: "2999-01-01T00:00:00Z" } },
+  ];
+  const chat = (id: string, title: string) => ({ id, title, created_at: at(0), last_message_id: 3, last_message_at: at(3), participants: ["Duet"], archived: false, pinned: false, context: "", areas: {}, leader: "" });
+  const chats = [chat("c1", "group chat"), chat("c2", "Second room")];
+  let refuse = false;
+  const fetcher = (async (url: string, init: RequestInit) => {
+    const { pathname, searchParams } = new URL(url);
+    const method = init.method ?? "GET";
+    calls.push({ method, path: pathname, body: typeof init.body === "string" ? JSON.parse(init.body) : undefined });
+    if (pathname === "/api/chats") return Response.json({ chats });
+    if (pathname === "/api/participants") return Response.json({ participants: [{ name: "Duet", kind: "agent", label: "Claude Duet", wakes: true, pinged: false }] });
+    if (pathname.endsWith("/titles")) return Response.json({ titles: {}, more: false });
+    if (pathname.endsWith("/messages") && method === "POST") {
+      if (refuse) throw new Error("offline");
+      const message = { id: messages.length + 1, sender: "Owner", sender_kind: "human", created_at: at(9), ...(calls.at(-1)!.body as { text: string }) };
+      messages.push(message);
+      return Response.json({ message }, { status: 201 });
+    }
+    if (pathname.endsWith("/messages")) {
+      const after = Number(searchParams.get("after") ?? 0);
+      const page = messages.filter((message) => message.id > after);
+      if (!page.length) await new Promise((resolve) => init.signal!.addEventListener("abort", resolve));
+      return Response.json({ messages: page, last_id: messages.length, seen: {}, reactions: {}, asks: [], approvals: {}, tasks: [] });
+    }
+    return Response.json({ ok: true });
+  }) as unknown as typeof fetch;
+  return { calls, fetcher, refuse: (on: boolean) => void (refuse = on) };
+}
+
+let dir = "";
+let app: Instance;
+let model: Model;
+let deafen: () => void;
+let backend: ReturnType<typeof server>;
+let everything = "";
+let frame = "";
+const stdout = Object.assign(new EventEmitter(), { columns: 120, rows: 40, isTTY: true, write: (data: string) => { everything += data; if (data.includes("\n")) frame = data; return true; } });
+const stdin = Object.assign(new EventEmitter(), { isTTY: true, queue: [] as string[], setRawMode() {}, setEncoding() {}, ref() {}, unref() {}, resume() {}, pause() {}, read(): string | null { return stdin.queue.shift() ?? null; } });
+
+const settle = (ms = 60) => Bun.sleep(ms);
+async function type(...keys: string[]) {
+  for (const key of keys) {
+    stdin.queue.push(key);
+    stdin.emit("readable");
+    await settle(40);
+  }
+}
+async function until(text: string) {
+  for (let i = 0; i < 60 && !Bun.stripANSI(frame).includes(text); i++) await settle(30);
+  expect(Bun.stripANSI(frame)).toContain(text);
+}
+async function resize(columns: number, rows = 40) {
+  stdout.columns = columns;
+  stdout.rows = rows;
+  stdout.emit("resize");
+  await settle(120);
+}
+const answers = () => backend.calls.filter((call) => call.path.endsWith("/approval"));
+const sent = () => backend.calls.filter((call) => call.method === "POST" && call.path.endsWith("/messages"));
+const ESC = "\x1b";
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "agentdm-"));
+  process.env.AGENTDM_HOME = dir;
+  backend = server();
+  everything = frame = "";
+  stdout.columns = 120;
+  model = new Model(new Api("http://dm.test", KEY, backend.fetcher), { ...loadPrefs(), place: "c1" });
+  app = render(<ModelProvider value={model}><App /></ModelProvider>, { stdout: stdout as never, stdin: stdin as never, exitOnCtrlC: false, interactive: true, patchConsole: false });
+  deafen = hearFocus(stdin, model);
+  void model.start();
+  await until("Push abc to main");
+});
+afterEach(() => {
+  model.stop();
+  app.unmount();
+  deafen();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("no message can steer the terminal, and the key is never drawn or saved", async () => {
+  expect(everything).not.toContain("\x1b]52");
+  expect(everything).not.toContain(KEY);
+  await type("draft");
+  model.keepNow();
+  expect(readFileSync(join(dir, "state.json"), "utf8")).not.toContain(KEY);
+});
+
+test("nothing typed in the message box answers a card", async () => {
+  await type("y", "y", "\r", "yes", "\r", "/yes", "\r");
+  expect(sent().map((call) => (call.body as { text: string }).text)).toEqual(["yy", "yes"]);
+  expect(answers()).toEqual([]);
+});
+
+test("a card takes selecting it and the same key twice", async () => {
+  await type(ESC);
+  await settle(80);
+  expect(model.session.selected).toBe(3);
+  await type("y", "e", ESC);
+  await settle(80);
+  await type("y", "n");
+  expect(answers()).toEqual([]);
+  await type("n", "n");
+  expect(answers()).toEqual([{ method: "PUT", path: "/api/chats/c1/messages/3/approval", body: { yes: false } }]);
+});
+
+test("a replaced card cannot be answered, and a refused one can be sent again", () => {
+  const card = { action: "x", target: "y", expires_at: "2999-01-01T00:00:00Z" };
+  const plan = (status: Task["status"]): Task => ({ id: 1, message_id: 1, by: "Duet", goal: "", done_when: "", status, steps: [] });
+  expect(cardState({ ...card, replaced_by: 9 })).toBe("replaced");
+  expect(cardState(card, plan("stopped"))).toBe("stopped");
+  expect(cardState({ ...card, answer: "yes" }, plan("stopped"))).toBe("yes");
+  expect([cardState(card), cardState({ ...card, answer: "no" }), cardState({ ...card, replaced_by: 9 })].map(canResend)).toEqual([false, true, false]);
+});
+
+for (const columns of [120, 80, 50]) {
+  test(`at ${columns} columns the chat list is one key away and nothing is wider than the window`, async () => {
+    await type("my draft");
+    await resize(columns, 24);
+    const wide = (text: string) => Math.max(...Bun.stripANSI(text).split("\n").map((line) => lineWidth([{ t: line.trimEnd() }])));
+    expect(wide(frame)).toBeLessThanOrEqual(columns);
+    expect(frame).toContain("my draft");
+    await type("\x0b", "second");
+    await until("Second room");
+    expect(wide(frame)).toBeLessThanOrEqual(columns);
+    await type("\r");
+    await settle(100);
+    expect(model.session.chatId).toBe("c2");
+    model.open("c1");
+    expect(model.session.box.text).toBe("my draft");
+  });
+}
+
+test("a failed send keeps the message and does not send it again by itself", async () => {
+  backend.refuse(true);
+  await type("hello", "\r");
+  await until("Your message is still here");
+  expect(model.session.box.text).toBe("hello");
+  backend.refuse(false);
+  await settle(200);
+  expect(sent().length).toBe(1);
+  await type("\r");
+  await settle(100);
+  expect(sent().length).toBe(2);
+  expect(model.session.box.text).toBe("");
+});
+
+test("a window in the back stops telling the server that Owner is looking", async () => {
+  await type("\x1b[O");
+  const before = backend.calls.length;
+  await settle(200);
+  expect(model.present).toBe(false);
+  expect(backend.calls.length).toBe(before);
+  await type("\x1b[I");
+  expect(model.present).toBe(true);
+  expect(backend.calls.slice(before).some((call) => call.path.endsWith("/messages"))).toBe(true);
+  expect(model.session.box.text).toBe("");
+});

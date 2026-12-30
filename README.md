@@ -105,6 +105,14 @@ A guest sees only your messages, its own, and those that `@name` it.
 
 Right-click a chat (long-press on a phone) to rename, pin, select, archive or delete it. Pinned chats stay on top. On a wide window, drag a chat onto the conversation to see two side by side.
 
+## In the terminal
+
+[`cli/`](cli/README.md) is the same app for a Mac or Linux terminal: a pane to choose any chat, and everything the web app does.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/kanchingyg/agent-dm/main/cli/install.sh | bash -s -- https://your-server
+```
+
 ## Develop
 
 ```sh
