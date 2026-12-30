@@ -753,13 +753,13 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 
 <dialog id="voice-dialog" aria-labelledby="voice-h">
   <form id="voice-form">
-    <h2 id="voice-h">Voice needs a key</h2>
-    <p class="muted">Paste a key from <a href="https://console.mistral.ai/api-keys" target="_blank" rel="noreferrer">Mistral</a> (Voxtral) or <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Groq</a> (Whisper; with a q, not Grok). It turns your speech into text.</p>
-    <label>Mistral or Groq key <input type="password" id="voice-key" required maxlength="200" pattern="\s*(gsk_)?[A-Za-z0-9]{20,}\s*" title="A Mistral key, or a Groq key starting gsk_" autocomplete="off"></label>
+    <h2 id="voice-h">Set up dictation</h2>
+    <p class="muted">Get a key at <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">console.groq.com/keys</a> and paste it here. Groq turns your speech into text. You do this once, for every device. A <a href="https://console.mistral.ai/api-keys" target="_blank" rel="noreferrer">Mistral</a> key works too.</p>
+    <label>Groq key <input type="password" id="voice-key" placeholder="gsk_…" aria-describedby="voice-error" required maxlength="200" pattern="\s*(gsk_)?[A-Za-z0-9]{20,}\s*" title="A Mistral key, or a Groq key starting gsk_" autocomplete="off"></label>
     <p class="error" id="voice-error" role="alert"></p>
     <div class="row end">
       <button type="button" data-close>Close</button>
-      <button class="primary" id="voice-save">Save</button>
+      <button class="primary" id="voice-save">Save and start talking</button>
     </div>
   </form>
 </dialog>

@@ -2248,6 +2248,7 @@ function appendTranscript(existing, chunk) {
 }
 
 const WebSpeech = window.SpeechRecognition || window.webkitSpeechRecognition;
+let speechBroken = false;
 let voiceOn = null; // unknown until asked (server fallback only)
 let voiceSession = null;
 let voiceEpoch = 0;
@@ -2300,7 +2301,7 @@ $("voice-form").addEventListener("submit", (event) => {
     await api("/api/voice", { method: "PUT", body: { key: $("voice-key").value } });
     voiceOn = true;
     $("voice-dialog").close();
-    $("status").textContent = "Key saved. Press the microphone to talk.";
+    startMediaFallback();
   });
 });
 
@@ -2373,8 +2374,13 @@ function wireSpeechHandlers(session) {
     if (!session.alive) return;
     const retry = e.error === "no-speech" || e.error === "network" || e.error === "aborted";
     if (retry && session.want) return;
-    if (e.error === "not-allowed") $("status").textContent = "Allow microphone access to use voice.";
     endVoiceSession(true);
+    if (e.error === "not-allowed") $("status").textContent = "Allow microphone access to use voice.";
+    else {
+      // This browser has the feature but cannot use it, as Safari with Dictation off: record and use the key instead.
+      speechBroken = true;
+      startMediaFallback();
+    }
   };
   rec.onend = () => {
     if (!session.want || !session.alive || session.epoch !== voiceEpoch || voiceSession !== session) return;
@@ -2461,8 +2467,9 @@ async function uploadChunk(session, blob, type) {
 }
 
 async function startMediaFallback() {
-  if (!voiceOn) voiceOn = await api("/api/voice").then((d) => d.on, () => null);
-  if (voiceOn === false) return askVoiceKey();
+  let saved = false;
+  if (!voiceOn) voiceOn = await api("/api/voice").then((d) => ((saved = d.saved), d.on), () => null);
+  if (voiceOn === false) return askVoiceKey(saved ? "The saved key no longer works. Paste a new one." : "");
   const chatId = currentId;
   let stream;
   try {
@@ -2507,7 +2514,7 @@ async function startMediaFallback() {
 async function toggleRecording() {
   if (voiceSession) return endVoiceSession(true);
   $("status").textContent = "";
-  if (WebSpeech) return startWebSpeech();
+  if (WebSpeech && !speechBroken) return startWebSpeech();
   return startMediaFallback();
 }
 $("mic").addEventListener("click", toggleRecording);

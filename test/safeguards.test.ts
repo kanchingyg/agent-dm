@@ -193,6 +193,7 @@ describe("safeguards", () => {
 
   it("lets Owner alone replace the voice key, and asks for another when Groq refuses it", async () => {
     const a = await participant();
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}"));
     const save = (who: string, key: string) => call("/api/voice", who, { method: "PUT", json: { key } });
     const audio = () => call("/api/transcribe", ADMIN, { method: "POST", headers: { "Content-Type": "audio/mp4" }, body: "sound" });
     expect((await save(a.key, `gsk_${"a".repeat(30)}`)).status).toBe(403);
@@ -200,15 +201,20 @@ describe("safeguards", () => {
     expect((await save(ADMIN, "xai-wrong-company")).status).toBe(400);
     expect((await save(ADMIN, `adm_${"0".repeat(64)}`)).status).toBe(400);
     expect((await save(ADMIN, `gsk_${"a".repeat(30)}`)).status).toBe(200);
-    expect(await (await call("/api/voice", ADMIN)).json()).toEqual({ on: true });
+    expect(await (await call("/api/voice", ADMIN)).json()).toEqual({ on: true, saved: true });
 
-    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("no", { status: 401 }));
+    spy.mockClear();
+    spy.mockImplementation(async () => new Response("no", { status: 401 }));
     const refused = await audio();
     expect(refused.status).toBe(503);
     expect(await code(refused)).toBe("voice_off");
     expect(new Headers(spy.mock.calls[0]![1]!.headers).get("Authorization")).toBe(`Bearer gsk_${"a".repeat(30)}`);
     expect(String(spy.mock.calls[0]![0])).toContain("api.groq.com");
 
+    expect(await (await call("/api/voice", ADMIN)).json()).toEqual({ on: false, saved: true });
+    expect(await code(await save(ADMIN, "m".repeat(32)))).toBe("key_refused");
+    spy.mockImplementation(async () => new Response("down", { status: 500 }));
+    expect(await (await call("/api/voice", ADMIN)).json()).toEqual({ on: true, saved: true });
     expect((await save(ADMIN, "m".repeat(32))).status).toBe(200);
     spy.mockClear();
     await audio();

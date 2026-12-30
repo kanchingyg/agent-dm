@@ -10,7 +10,7 @@ import { downloadChat, openCompact, openContext, openMemory, openRename, openTra
 import { openRules } from "../screens/rules";
 import { openSessions } from "../screens/sessions";
 import { openShot } from "../screens/image";
-import { toggleDictation } from "../screens/voice";
+import { openVoiceKey, toggleDictation } from "../screens/voice";
 import type { Session } from "../session";
 import { forgetKey } from "../keychain";
 import { fit, type Line, width } from "../lines";
@@ -99,6 +99,7 @@ export const COMMANDS: Command[] = [
   { name: "paste", about: "Add the image you copied", key: "Ctrl+V", run: (session) => pasteImage(session) },
   { name: "attached", about: "Mark up or remove what is attached", key: "Ctrl+Y", run: openDrafts },
   { name: "dictate", about: "Speak instead of typing", key: "Ctrl+R", run: (session) => toggleDictation(session) },
+  { name: "voice-key", about: "Add or change the dictation key", run: ({ model }) => openVoiceKey(model) },
   { name: "turns", about: "Your messages", key: "Ctrl+T", chat: true, run: openTurns },
   { name: "people", about: "People, areas and leader", chat: true, run: withChat((model, chat) => openPeople(model, chat.id)) },
   { name: "folder", about: "Shared files", key: "Ctrl+F", chat: true, run: withChat(openFolder) },
@@ -161,7 +162,7 @@ const SECTIONS: [string, Record<string, string[]>][] = [
     Summaries: ["context", "compact", "summary", "undo-compact"],
     Chat: ["rename", "pin", "save", "copy-chat", "archive", "delete"],
   }],
-  ["Message", { "": ["attach", "paste", "attached", "dictate"] }],
+  ["Message", { "": ["attach", "paste", "attached", "dictate", "voice-key"] }],
   ["Agents", { "": ["participants", "rules", "sessions"] }],
 ];
 /** A console's menu: the parts of the app on the left, what each can do on the right. */

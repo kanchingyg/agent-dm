@@ -13,6 +13,7 @@ import { dictating, speak, toggleDictation } from "../src/mac/voice";
 import { Model } from "../src/model";
 import { openImage, openShot } from "../src/screens/image";
 import { loadPrefs, shotsDir } from "../src/store";
+import { askVoiceKey, checkKey } from "../src/screens/voice";
 import { ModelProvider } from "../src/ui/kit";
 
 const dir = mkdtempSync(join(tmpdir(), "agentdm-test-"));
@@ -258,4 +259,28 @@ test.skipIf(process.platform === "darwin")("dictation writes into the box, and t
   } finally {
     process.env.PATH = oldPath;
   }
+});
+
+test("the key box checks a paste, keeps it hidden, and goes on by itself", async () => {
+  expect(checkKey("xai-abc")!.text).toContain("Groq, with a q");
+  expect(checkKey("gsk_short")!.ok).toBe(false);
+  expect(checkKey(` gsk_${"a".repeat(30)} `)!.ok).toBe(true);
+  expect(checkKey("")).toBeNull();
+
+  const model = start();
+  let ran = 0;
+  askVoiceKey(model, { why: "Groq refused that key.", then: { label: "Save and start talking", run: () => ran++ } });
+  const view = render(createElement(ModelProvider, { value: model, children: model.screens.at(-1) }));
+  await Bun.sleep(300);
+  const key = `gsk_${"a".repeat(30)}`;
+  view.stdin.write(key);
+  await Bun.sleep(100);
+  expect(view.lastFrame()).toContain("✓ Groq key");
+  expect(view.lastFrame()).not.toContain(key);
+  view.stdin.write("\r");
+  await Bun.sleep(100);
+  expect(ran).toBe(1);
+  expect(model.screens.length).toBe(0);
+  view.unmount();
+  model.stop();
 });

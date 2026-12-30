@@ -65,7 +65,8 @@ export async function toggleDictation(session: Session): Promise<void> {
   starting = true;
   const { model } = session;
   try {
-    if (!(await model.api.voice())) return askVoiceKey(model);
+    const { on, saved } = await model.api.voice();
+    if (!on) return askVoiceKey(model, { why: saved ? "The saved key no longer works. Paste a new one." : "", then: { label: "Save and start talking", run: () => toggleDictation(session) } });
     if (!model.panes.includes(session)) return;
     const file = join(tempDir(), `${randomUUID()}.${mac ? "m4a" : "wav"}`);
     const go = `${file}.go`;
@@ -102,16 +103,28 @@ async function finish(mine: Live): Promise<void> {
     rmSync(file, { force: true });
     if (gone()) return model.say("");
     if ((mac && refused) || audio.length < 1000) throw new Notice(NO_SOUND);
+    await write(session, audio);
+  } catch (error) {
+    model.say(describe(error), true);
+  } finally {
+    rmSync(file, { force: true });
+    rmSync(go, { force: true });
+  }
+}
+
+/** Puts what was said into the box. A refused key asks for another and then uses the same recording. */
+async function write(session: Session, audio: Uint8Array): Promise<void> {
+  const { model } = session;
+  const gone = () => !model.panes.includes(session);
+  try {
+    model.say("Turning your speech into text…");
     const spoken = (await model.api.transcribe(audio, mac ? "audio/mp4" : "audio/wav")).trim();
     if (gone()) return model.say("");
     if (spoken) session.setBox(speak(session.box, spoken));
     model.say(spoken ? "" : "No words were heard.", !spoken);
   } catch (error) {
+    if (!(error instanceof ApiError && error.code === "voice_off")) return model.say(describe(error), true);
     model.say("");
-    if (error instanceof ApiError && error.code === "voice_off") askVoiceKey(model, error.message);
-    else model.say(describe(error), true);
-  } finally {
-    rmSync(file, { force: true });
-    rmSync(go, { force: true });
+    askVoiceKey(model, { why: `${error.message} What you said is kept.`, then: { label: "Save and write what I said", run: () => write(session, audio) } });
   }
 }

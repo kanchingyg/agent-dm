@@ -71,7 +71,7 @@ import { dropSession } from "./session";
 import { createServer } from "./mcp";
 import { failInput, finishInput, leaderInput, retryInput, taskAction, taskInput } from "./tasks";
 import { hookInput, record } from "./transcripts";
-import { transcribe } from "./transcribe";
+import { keyRefused, refusal, transcribe } from "./transcribe";
 
 export { Chat } from "./chat";
 export { Directory } from "./directory";
@@ -238,11 +238,15 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
   }
   if (route === "GET /api/voice") {
     ownerOnly(caller);
-    return json({ on: Boolean(await voiceKey()) });
+    // A key that no longer works counts as off, so the app asks for one before anybody talks.
+    const key = await voiceKey();
+    return json({ on: Boolean(key) && !(await keyRefused(key!)), saved: Boolean(key) });
   }
   if (route === "PUT /api/voice") {
     ownerOnly(caller);
-    await directory().setVoiceKey((await body(request, voiceInput)).key);
+    const { key } = await body(request, voiceInput);
+    if (await keyRefused(key)) throw new ApiError(400, "key_refused", refusal(key));
+    await directory().setVoiceKey(key);
     return json({ on: true });
   }
   if (url.pathname === "/api/rules" && (request.method === "GET" || request.method === "PUT")) {

@@ -117,7 +117,8 @@ export class Api {
   transcripts = async () => (await this.#json<{ sessions: Transcript[] }>("/api/transcripts")).sessions;
   transcript = async (session: string) => (await this.#json<{ entries: Entry[] }>(`/api/transcripts/${seg(session)}`)).entries;
   recorder = async () => (await this.#json<{ key: string }>("/api/recorder", { method: "POST" })).key;
-  voice = async () => (await this.#json<{ on: boolean }>("/api/voice")).on;
+  /** `on` means the key works; `saved` that there is one. */
+  voice = () => this.#json<{ on: boolean; saved?: boolean }>("/api/voice");
   setVoiceKey = (key: string) => this.#json("/api/voice", { method: "PUT", body: { key } });
   /** Throws with code `voice_off` when a speech key is missing or refused. */
   transcribe = async (audio: Uint8Array, type: "audio/mp4" | "audio/wav") =>

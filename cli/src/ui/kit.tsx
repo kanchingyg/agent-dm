@@ -275,13 +275,13 @@ export function List({ items, width: size, height, onPick, onKey, empty = "Nothi
 }
 
 export type Field =
-  | { id: string; label: string; type?: "text" | "secret"; value?: string; placeholder?: string; max?: number; hint?: string }
+  | { id: string; label: string; type?: "text" | "secret"; value?: string; placeholder?: string; max?: number; hint?: string; /** Said under the field as it is typed, instead of the hint. */ check?: (text: string) => { ok: boolean; text: string } | null }
   | { id: string; label: string; type: "long"; value?: string; placeholder?: string; max?: number; hint?: string; rows?: number }
   | { id: string; label: string; type: "toggle"; value?: string; hint?: string } // "1" or ""
   | { id: string; label: string; type: "choice"; value?: string; options: { value: string; label: string }[]; hint?: string };
 
 /** Fields and one button. Tab moves, Ctrl+S sends from anywhere. The answer to a failed `onSubmit` shows under the button. */
-export function Form({ fields, submit, onSubmit, width: size, active = true }: { fields: Field[]; submit: string; onSubmit: (values: Record<string, string>) => Promise<void> | void; width: number; active?: boolean }) {
+export function Form({ fields, submit, onSubmit, width: size, active = true, enterSends = false }: { /** Enter in a text field sends, for a form with one. */ enterSends?: boolean; fields: Field[]; submit: string; onSubmit: (values: Record<string, string>) => Promise<void> | void; width: number; active?: boolean }) {
   const { theme } = useModel();
   const [drawn, setValues] = useState<Record<string, Edit>>(() => Object.fromEntries(fields.map((field) => [field.id, edit(field.value ?? (field.type === "choice" ? field.options[0]!.value : ""))])));
   const [shown, setAt] = useState(0);
@@ -330,7 +330,7 @@ export function Form({ fields, submit, onSubmit, width: size, active = true }: {
       if (key.return) return move(1);
     } else {
       if (field.type === "long" && (key.return || (key.ctrl && input === "j") || input === "\n")) return change(field.id, newLine(value), field.max);
-      if (key.return) return move(1);
+      if (key.return) return enterSends ? void send() : move(1);
       if (field.type === "long" || !(key.upArrow || key.downArrow)) {
         const next = press(value, input.replace(/\n/g, field.type === "long" ? "\n" : " "), key, size - 5);
         if (next && !(key.upArrow && value.at === 0) && !(key.downArrow && value.at === value.text.length)) return change(field.id, next, field.max);
@@ -365,7 +365,9 @@ export function Form({ fields, submit, onSubmit, width: size, active = true }: {
         }
       }
     }
-    if (one.hint) lines.push(...wrap([{ t: one.hint, c: theme.muted }], size - 4).map((line): Line => [{ t: "  " }, ...line]));
+    const said = "check" in one ? one.check?.(value.text) : null;
+    if (said) lines.push(...wrap([{ t: `${said.ok ? "✓" : "✕"} ${said.text}`, c: said.ok ? theme.ok : theme.err }], size - 4).map((line): Line => [{ t: "  " }, ...line]));
+    else if (one.hint) lines.push(...wrap([{ t: one.hint, c: theme.muted }], size - 4).map((line): Line => [{ t: "  " }, ...line]));
     for (let line = start; line < lines.length; line++) owner[line] = i;
     lines.push([]);
   });
