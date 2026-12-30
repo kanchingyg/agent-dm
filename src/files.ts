@@ -2,6 +2,18 @@ export const FILES_MAX = 3;
 export const FILE_CHARS_MAX = 80_000;
 export const FILE_NAME = /^[\p{L}\p{N} ._()'-]{1,76}\.md$/iu;
 
+/** What an agent gets of a file without asking for it: the newest one in full up to the first limit, any other up to the second. */
+const NEWEST_FULL = 8_000;
+const PREVIEW = 2_000;
+const PREVIEW_END = 500;
+
+/** The start and end of a long file, with how to open all of it. */
+export function preview(text: string, fileId: number, newest: boolean): string {
+  if (text.length <= (newest ? NEWEST_FULL : PREVIEW)) return text;
+  const cut = text.length - PREVIEW;
+  return `${text.slice(0, PREVIEW - PREVIEW_END)}\n\n[… ${cut} of ${text.length} characters left out. Call read_file with file_id ${fileId} for the whole file.]\n\n${text.slice(-PREVIEW_END)}`;
+}
+
 export type Note = { name: string; text: string };
 
 export function folderProblem(name: string, text: string): { status: 400 | 413; code: "invalid_request" | "too_large"; message: string } | null {

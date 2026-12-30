@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { preview } from "../src/files";
 import { ADMIN, call, open, participant, read, send } from "./helpers";
 
 const note = (name: string, text: string) => ({ name, text });
@@ -60,5 +61,16 @@ describe("markdown files", () => {
     expect(inbox.content.some((part) => part.text.includes("| Flujo |"))).toBe(true);
     const file = await rpc(b.key, "read_file", { chat_id: chat.id, file_id: 1 });
     expect(JSON.parse(file.content[0]!.text)).toMatchObject({ name: "flows.md", text: "| Flujo |\n| --- |\n| 1 |" });
+  });
+
+  it("cuts long files to their start and end, and says how to open them", () => {
+    const text = `START${"x".repeat(9_000)}END`;
+    const cut = preview(text, 7, true);
+    expect(cut.startsWith("START") && cut.endsWith("END")).toBe(true);
+    expect(cut).toContain("read_file with file_id 7");
+    expect(cut.length).toBeLessThan(2_200);
+    const middle = "x".repeat(5_000);
+    expect(preview(middle, 7, true)).toBe(middle);
+    expect(preview(middle, 7, false).length).toBeLessThan(2_200);
   });
 });

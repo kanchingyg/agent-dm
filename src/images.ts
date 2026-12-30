@@ -1,6 +1,6 @@
 import { ApiError, type Caller, readFile, readImage } from "./actions";
 import type { Message } from "./chat";
-import { FILE_CHARS_MAX, FILES_MAX, type Note } from "./files";
+import { FILE_CHARS_MAX, FILES_MAX, type Note, preview } from "./files";
 
 export const IMAGES_MAX = 5;
 /** The page sends JPEGs of up to about 400 KB. A stored row may not pass 2 MB. */
@@ -77,15 +77,15 @@ export async function showImages(caller: Caller, chats: { id: string; messages: 
   return [...shown.flat(), { type: "text", text: left + again }];
 }
 
-/** Markdown files from what an agent just read, so it can read them without another call. */
+/** Markdown files from what an agent just read. Long ones are cut, because every new session reads them again. */
 export async function showFiles(caller: Caller, chats: { id: string; messages: Message[] }[]): Promise<Content[]> {
   const all = chats.flatMap(({ id, messages }) => messages.flatMap((m) => (m.files ?? []).map((file) => ({ chat: id, message: m.id, file }))));
   if (!all.length) return [];
   const shown = await Promise.all(
-    all.slice(-FILES_MAX).map(async ({ chat, message, file }): Promise<Content> => {
+    all.slice(-FILES_MAX).map(async ({ chat, message, file }, i, { length }): Promise<Content> => {
       try {
         const got = await readFile(caller, chat, file.id);
-        return { type: "text", text: `File ${file.id} ${got.name}, from message ${message} in chat ${chat}:\n${got.text}` };
+        return { type: "text", text: `File ${file.id} ${got.name}, from message ${message} in chat ${chat}:\n${preview(got.text, file.id, i === length - 1)}` };
       } catch (error) {
         console.error(error);
         return { type: "text", text: `File ${file.id} ${file.name}, from message ${message} in chat ${chat}, did not load.` };
