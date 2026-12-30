@@ -100,7 +100,7 @@ describe("markdown", () => {
 });
 
 test("the mask at 120, 80 and 50 columns", () => {
-  expect(mask(120, 1, true)).toMatchObject({ side: 30, split: false });
+  expect(mask(120, 1, true)).toMatchObject({ side: 26, split: false });
   expect(mask(120, 1, true).turns).toBeGreaterThan(0);
   expect(mask(80, 1, true)).toEqual({ side: 0, turns: 0, split: false });
   expect(mask(50, 2, true)).toEqual({ side: 0, turns: 0, split: false });

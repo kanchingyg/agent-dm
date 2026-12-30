@@ -178,7 +178,7 @@ function divider(session: Session, id: number, size: number): Line[] {
   const { model, marks, sections } = session;
   const { theme } = model;
   const out: Line[] = [];
-  const rule = (text: string, k?: string): Line[] => wrap([{ t: "── ", c: theme.line }, { t: text, c: k ? theme.link : theme.muted, k }], size);
+  const rule = (text: string, k?: string): Line[] => wrap([{ t: "━━ ", c: theme.ok }, { t: text, c: k ? theme.link : theme.muted, k }], size);
   const done = compactionAt(session, id);
   if (done) {
     const open = session.expanded.has(-id);
@@ -202,8 +202,9 @@ const blocksOf = kept((session, size): Omit<Layout, "height"> => {
   const lines: Line[] = [];
   const starts: Layout["starts"] = [];
   for (const message of session.messages) {
-    const block = [...draw(session, message, size, foot), ...divider(session, message.id, size)];
-    starts.push({ id: message.id, from: lines.length, to: lines.length + block.length });
+    const drawn = draw(session, message, size, foot);
+    const block = [...drawn, ...divider(session, message.id, size)];
+    starts.push({ id: message.id, from: lines.length, to: lines.length + block.length, rule: lines.length + drawn.length });
     lines.push(...block);
   }
   return { lines, starts };

@@ -1,8 +1,9 @@
-import { fit, type Line, lineWidth } from "../lines";
+import { Box } from "ink";
+import { fit, ground, type Line, lineWidth } from "../lines";
 import type { Session } from "../session";
 import { keyAt, type MouseEvent } from "../mouse";
 import { messageKey } from "./actions";
-import { Lines, useModel, Zone } from "./kit";
+import { type Item, Lines, List, useModel, Zone } from "./kit";
 import { layoutOf, turnsOf } from "./message";
 
 /** The open chat. It keeps its last layout on the session, where the keys read it to scroll. */
@@ -47,21 +48,31 @@ export function Thread({ session, width: size, height }: { session: Session; wid
   );
 }
 
-/** Owner's messages by title, for a wide window. The one being read is marked. */
+/** Owner's messages by title, to jump to one. The cursor starts at the one being read. */
+export function TurnList({ session, onPick, ...size }: { session: Session; width: number; height: number; bg?: string; active?: boolean; onPick?: () => void }) {
+  const steps = turnsOf(session);
+  const { lines, starts, height } = session.layout;
+  const line = session.offset + height / 3;
+  const now = session.offset >= lines.length - height ? steps.length - 1 : steps.findLastIndex((step) => (starts.find((block) => block.id === step.id)?.from ?? 0) <= line);
+  const older: Item[] = session.noOlder || !session.loaded ? [] : [{ id: "older", title: "Earlier…" }];
+  return (
+    <List {...size} start={Math.max(0, now) + older.length} empty="You have not written here yet."
+      items={[...older, ...steps.map((step) => ({ id: String(step.id), title: step.title }))]}
+      onPick={(item) => {
+        if (item.id === "older") return void session.older();
+        onPick?.();
+        void session.reveal(Number(item.id));
+      }} />
+  );
+}
+
+/** The same list as a panel at the right. Ctrl+T opens and closes it. */
 export function Turns({ session, width: size, height }: { session: Session; width: number; height: number }) {
   const { theme } = useModel();
-  const steps = turnsOf(session);
-  const { lines, starts } = session.layout;
-  const line = session.offset + height / 3;
-  const atEnd = session.offset >= lines.length - height;
-  const now = atEnd ? steps.length - 1 : steps.findLastIndex((step) => (starts.find((block) => block.id === step.id)?.from ?? 0) <= line);
-  const room = height - 2;
-  const first = Math.max(0, Math.min(now - (room >> 1), steps.length - room));
   return (
-    <Zone onMouse={({ kind, y }) => {
-      const step = steps[first + y - 2];
-      if (kind === "down" && y >= 2 && step) void session.reveal(step.id);
-    }}><Lines width={size} height={height} bg={theme.side}
-      lines={[[{ t: " Your messages", c: theme.muted, b: true }], [], ...steps.slice(first, first + room).map((step, i): Line => [{ t: first + i === now ? " ━ " : " ─ ", c: first + i === now ? theme.accent : theme.line }, { t: fit(step.title, size - 4), c: first + i === now ? theme.fg : theme.muted }])]} /></Zone>
+    <Box flexDirection="column" width={size} height={height} backgroundColor={ground(theme.side)}>
+      <Lines width={size} bg={theme.side} lines={[[{ t: " Your messages", c: theme.accent, b: true }], [{ t: "─".repeat(size), c: theme.line }]]} />
+      <TurnList session={session} width={size} height={height - 2} bg={theme.side} />
+    </Box>
   );
 }

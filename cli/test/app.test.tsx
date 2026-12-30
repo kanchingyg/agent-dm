@@ -52,7 +52,9 @@ function server() {
     if (pathname.endsWith("/compact")) return refuse ? Response.json({ error: { code: "nothing_to_compact", message: "Nothing to summarise." } }, { status: 409 }) : Response.json({ who: "Duet" }, { status: 201 });
     return Response.json({ ok: true });
   }) as unknown as typeof fetch;
-  return { calls, marks, fetcher, refuse: (on: boolean) => void (refuse = on) };
+  /** Someone writes, which answers the next read at once. */
+  const wake = () => void messages.push({ id: messages.length + 1, sender: "Duet", sender_kind: "agent", text: "FYI: ok", created_at: at(5) });
+  return { calls, marks, wake, fetcher, refuse: (on: boolean) => void (refuse = on) };
 }
 
 let dir = "";
@@ -304,4 +306,29 @@ test("the context is measured, compacted with a note, and a summary opens and is
   await type("\x1b[B", "\r");
   await settle();
   expect(backend.calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual(["/api/chats/c1/summary"]);
+});
+
+test("a summary shows while it is made and when it is done, and the panel of turns opens with its key", async () => {
+  await until("~1k tokens");
+  expect(Bun.stripANSI(frame)).not.toContain("Your messages");
+  await type("\x14");
+  await until("Your messages");
+  await type("\r");
+  await settle();
+  expect(model.session.selected).toBe(1);
+  expect(Bun.stripANSI(frame)).not.toContain("Your messages");
+
+  const { marks } = backend;
+  Object.assign(marks, { compacting: { upto_id: 2, at: new Date().toISOString(), who: "Duet" } });
+  model.session.marks = { ...model.session.marks, compacting: marks.compacting };
+  model.changed();
+  await until("Duet is summarising up to message 2");
+  Object.assign(marks, { compacting: null, compactions: [{ from_id: 1, upto_id: 2, by: "Duet", at: at(4) }] });
+  backend.wake();
+  model.session.pause();
+  void model.session.start();
+  await until("✓ Duet summarised messages 1 to 2.");
+  await mouse("✓ Duet summarised");
+  await until("Asked if it is ready.");
+  expect(Bun.stripANSI(frame)).not.toContain("✓ Duet summarised");
 });

@@ -4,8 +4,9 @@ import { useState } from "react";
 import { attach, pasteImage, pathsIn, removeShot } from "../mac/media";
 import type { Model } from "../model";
 import { openFolder } from "../screens/folder";
+import { openSize } from "../screens/context";
 import { openPeople } from "../screens/people";
-import { downloadChat, openCompact, openContext, openMemory, openRename, openSize, openTranscript } from "../screens/room";
+import { downloadChat, openCompact, openContext, openMemory, openRename, openTranscript } from "../screens/room";
 import { openRules } from "../screens/rules";
 import { openSessions } from "../screens/sessions";
 import { openShot } from "../screens/image";
@@ -21,7 +22,7 @@ import { confirm, Lines, List, Screen, useKeys, useModel, Zone } from "./kit";
 import { undoCompaction } from "./actions";
 import { openChats } from "./chats";
 import { openHelp } from "./help";
-import { turnsOf } from "./message";
+import { TurnList } from "./thread";
 
 export type Command = {
   name: string;
@@ -41,25 +42,12 @@ export function deleteChats(model: Model, chats: Chat[]): void {
 }
 export const setChat = (model: Model, chat: Chat, change: Partial<Pick<Chat, "pinned" | "archived">>): Promise<void> => model.change([chat.id], (id) => model.api.updateChat(id, change));
 
+/** The panel where it fits, else a screen. */
 function openTurns(session: Session): void {
-  session.model.push(<TurnList session={session} />);
-}
-function TurnList({ session }: { session: Session }) {
-  const model = useModel();
-  const steps = turnsOf(session);
-  return (
-    <Screen title="Your messages" keys="↑↓ Enter">
-      {(size) => (
-        <List {...size} empty="You have not written here yet."
-          items={[...(session.noOlder || !session.loaded ? [] : [{ id: "older", title: "Earlier…" }]), ...steps.map((step) => ({ id: String(step.id), title: step.title }))]}
-          onPick={(item) => {
-            if (item.id === "older") return void session.older();
-            model.pop();
-            void session.reveal(Number(item.id));
-          }} />
-      )}
-    </Screen>
-  );
+  const { model } = session;
+  if (!model.turnsFit) return model.push(<Screen title="Your messages" keys="↑↓ Enter">{(size) => <TurnList {...size} session={session} onPick={() => model.pop()} />}</Screen>);
+  model.focus = model.focus === "turns" ? "box" : "turns";
+  model.changed();
 }
 
 function openDrafts(session: Session): void {
@@ -111,12 +99,17 @@ export const COMMANDS: Command[] = [
   { name: "paste", about: "Add the image you copied", key: "Ctrl+V", run: (session) => pasteImage(session) },
   { name: "attached", about: "Mark up or remove what is attached", key: "Ctrl+B", run: openDrafts },
   { name: "dictate", about: "Speak instead of typing", key: "Ctrl+R", run: (session) => toggleDictation(session) },
-  { name: "turns", about: "Jump to one of your messages", key: "Ctrl+T", chat: true, run: openTurns },
+  { name: "turns", about: "Show your messages, to jump to one", key: "Ctrl+T", chat: true, run: openTurns },
   { name: "people", about: "Add people, set areas, choose a leader, invite a session", chat: true, run: withChat((model, chat) => openPeople(model, chat.id)) },
   { name: "folder", about: "This chat's shared Markdown files", key: "Ctrl+F", chat: true, run: withChat(openFolder) },
   { name: "memory", about: "Summary, decisions and facts", chat: true, run: withChat(openMemory) },
-  { name: "context", about: "How much a new session reads", chat: true, run: withChat(openSize) },
+  { name: "context", about: "Tokens a new session reads, and the next summary", key: "Ctrl+X", chat: true, run: openSize },
   { name: "compact", about: "Summarise older messages now", chat: true, run: openCompact },
+  { name: "summary", about: "Go to the last summary", chat: true, run: (session) => {
+    const last = session.marks.compactions.at(-1);
+    if (last) return session.showSummary(last);
+    session.model.say("There is no summary yet. /compact makes one.", true);
+  } },
   { name: "undo-compact", about: "Take back the last summary", chat: true, run: (session) => {
     const last = session.marks.compactions.at(-1);
     if (last) undoCompaction(session, last);

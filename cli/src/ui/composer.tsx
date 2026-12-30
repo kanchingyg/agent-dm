@@ -3,6 +3,8 @@ import { typedMention } from "../edit";
 import type { Model } from "../model";
 import type { Session } from "../session";
 import { snippet } from "../clean";
+import { openSize, tokens, toSummary } from "../screens/context";
+import { gauge } from "../motion";
 import { dictating } from "../screens/voice";
 import { type Command, commandsFor } from "./commands";
 import { rowOf, rows } from "../edit";
@@ -61,6 +63,13 @@ export function Composer({ session, width: size, height, focused, choices, chose
   const most = Math.max(1, Math.min(8, Math.floor(height * 0.35)));
   const text = boxLines(session.box, inner - 2, most, { focused: focused && !session.sending, placeholder: session.chatId ? "Message" : "Message your agents", theme });
   const label = session.sending ? " Sending… " : recording ? " ● Listening. Ctrl+R stops " : "";
+  // What a new agent session reads, always in sight. It drops its second half, then itself, as the window narrows.
+  const near = session.size ? toSummary(session.size) : 0;
+  const [on, off] = gauge(near, 8);
+  const count: Line = session.size ? [{ t: ` ${tokens(session.size.total)} `, c: theme.fg, k: "context" }] : [];
+  const next: Line = session.size ? [{ t: "· next summary ", c: theme.muted, k: "context" }, { t: on, c: near < 0.75 ? theme.ok : theme.warn, k: "context" }, { t: off, c: theme.line, k: "context" }, { t: ` ${Math.round(near * 100)}% `, c: theme.muted, k: "context" }] : [];
+  const space = size - 6 - lineWidth([{ t: label }]);
+  const meter: Line = lineWidth([...count, ...next]) <= space ? [...count, ...next] : lineWidth(count) <= space ? count : [];
   const from = Math.max(0, Math.min(chosen - 2, choices.length - 6));
   const roomy = size >= 44;
   const buttons: Line = roomy ? [{ t: " + Attach ", c: theme.muted, k: "Ctrl+B" }, { t: "─", ...edge }, { t: recording ? " ■ Stop " : " ● Dictate ", c: recording ? theme.err : theme.muted, k: "Ctrl+R" }] : [];
@@ -70,7 +79,7 @@ export function Composer({ session, width: size, height, focused, choices, chose
       const on = from + i === chosen;
       return [{ t: on ? " ▌ " : "   ", c: theme.mark, bg: on ? theme.hover : theme.panel }, { t: choice.label, b: on, c: choice.color, bg: on ? theme.hover : theme.panel }, { t: `  ${fit(choice.note, size - lineWidth([{ t: choice.label }]) - 7)}`, c: theme.muted, bg: on ? theme.hover : theme.panel }];
     }),
-    [{ t: "╭─", ...edge }, { t: label, c: recording ? theme.err : theme.muted, b: true }, { t: `${"─".repeat(Math.max(0, size - 3 - lineWidth([{ t: label }])))}╮`, ...edge }],
+    [{ t: "╭─", ...edge }, { t: label, c: recording ? theme.err : theme.muted, b: true }, { t: "─".repeat(Math.max(0, size - 4 - lineWidth([{ t: label }]) - lineWidth(meter))), ...edge }, ...meter, { t: "─╮", ...edge }],
     ...(session.reply ? [row([{ t: fit(`↳ Replying to ${session.reply.sender === "Owner" ? "yourself" : session.reply.sender}: ${snippet(session.reply.text)}`, inner - 2), c: theme.link }, { t: " ✕", c: theme.err, k: "unreply" }])] : []),
     ...(files.length ? [row([{ t: fit(files.join("  "), inner), c: theme.link, k: "Ctrl+B" }])] : []),
     ...text.map((line, i) => row([{ t: i ? "  " : "› ", c: theme.muted }, ...line.map((seg) => (session.sending ? { ...seg, c: theme.muted } : seg))])),
@@ -95,6 +104,7 @@ export function Composer({ session, width: size, height, focused, choices, chose
     model.changed();
     const key = keyAt(lines[y], x);
     if (key === "unreply") return session.setReply(null);
+    if (key === "context") return openSize(session);
     if (key) return model.mouse.press(key);
     const row = list[top + y - textFrom];
     if (y < textFrom || !row) return;

@@ -3,9 +3,11 @@ import { edit, type Edit } from "./edit";
 import type { Line } from "./lines";
 import type { Model } from "./model";
 import { type Draft, forgetShots, type Shot } from "./store";
-import type { Compaction, Emoji, Marks, Message, Note, Page, Section } from "./types";
+import type { Compaction, ContextSize, Emoji, Marks, Message, Note, Page, Section } from "./types";
 
 const PAGE = 100;
+/** Measuring makes the server search its memory, so new messages alone ask for it no more often than this. */
+const MEASURE_EVERY = 60_000;
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, ms);
@@ -13,7 +15,7 @@ const sleep = (ms: number, signal: AbortSignal) =>
   });
 
 /** Where every message sits on the screen, kept from the last drawing so keys can scroll by it. */
-export type Layout = { lines: Line[]; starts: { id: number; from: number; to: number }[]; height: number };
+export type Layout = { lines: Line[]; starts: { id: number; from: number; to: number; /** Where a summary's line goes, under the message. */ rule: number }[]; height: number };
 
 /** One chat on screen: its messages, live updates, scroll position and draft. `chatId` null is the start screen. */
 export class Session {
@@ -21,12 +23,16 @@ export class Session {
   marks: Marks = { seen: {}, reactions: {}, asks: [], approvals: {}, tasks: [], compactions: [], compacting: null };
   loaded = false;
   noOlder = false;
-  /** The first line shown, as a message and a line inside it, so a resize or an older page does not move it. Null follows the newest. */
+  /** The first line shown, as a message and a line inside it (-1: the summary under it), so a resize or an older page does not move it. Null follows the newest. */
   top: { id: number; line: number } | null = null;
   selected: number | null = null;
   /** Messages shown whole, and open summaries as minus the last message they cover. */
   expanded = new Set<number>();
   sections: Section[] = [];
+  /** What a new agent session reads here, as last measured. */
+  size: ContextSize | null = null;
+  /** A summary that arrived while this chat was open, until Owner writes or looks at it. `before` is the size it had. */
+  finished: { compaction: Compaction; before: number | null } | null = null;
   titles: Record<string, string> = {};
   layout: Layout = { lines: [], starts: [], height: 0 };
 
@@ -43,6 +49,7 @@ export class Session {
   #older: Promise<void> | null = null;
   #titlesAsked = new Set<number>();
   #closed = false;
+  #measuredAt = 0;
 
   constructor(readonly model: Model, readonly chatId: string | null) {
     const draft = model.prefs.drafts[chatId ?? ""];
@@ -82,10 +89,14 @@ export class Session {
         const page = await this.model.api.messages(id, this.loaded ? { after: this.#cursor, limit: PAGE, wait } : { limit: PAGE }, signal);
         if (signal.aborted) return;
         if (!this.loaded) this.noOlder = page.messages.length < PAGE;
-        const fresh = this.loaded && page.messages.some((message) => message.sender !== "Owner");
+        const opened = this.loaded;
+        const fresh = opened && page.messages.some((message) => message.sender !== "Owner");
         this.loaded = true;
         if (page.last_id) this.#cursor = page.last_id;
+        const before = page.compactions && opened ? this.marks.compactions : null;
         this.#take(page);
+        const summary = !!before && this.#compacted(before);
+        if (summary || page.messages.length || !this.size) void this.measure(summary).catch(() => {}); // the meter only stays as it was
         this.model.offline = false;
         this.model.changed();
         if (fresh) void this.model.refresh(); // whoever just read is no longer pinged
@@ -110,6 +121,34 @@ export class Session {
     if (added.length) this.messages = [...this.messages, ...added].sort((a, b) => a.id - b.id);
     if (page.seen) this.marks = { seen: page.seen, reactions: page.reactions ?? {}, asks: page.asks ?? [], approvals: page.approvals ?? {}, tasks: page.tasks ?? [], compactions: page.compactions ?? [], compacting: page.compacting ?? null };
   }
+
+  /** Notices that a summary came or was taken back. Returns whether one did. */
+  #compacted(before: Compaction[]): boolean {
+    const now = this.marks.compactions;
+    const fresh = now.filter((c) => !before.some((old) => old.at === c.at && old.from_id === c.from_id));
+    if (fresh.length) this.finished = { compaction: fresh.at(-1)!, before: this.finished?.before ?? this.size?.total ?? null };
+    else if (this.finished && !now.some((c) => c.at === this.finished!.compaction.at)) this.finished = null;
+    return fresh.length > 0 || now.length !== before.length;
+  }
+
+  /** Asks how much a new session reads here. `now` skips the wait between two measures. */
+  async measure(now = false): Promise<ContextSize | null> {
+    if (!this.chatId || (!now && Date.now() - this.#measuredAt < MEASURE_EVERY)) return this.size;
+    this.#measuredAt = Date.now();
+    this.size = await this.model.api.contextSize(this.chatId);
+    this.model.changed();
+    return this.size;
+  }
+
+  /** Goes to a summary's line in the chat and opens it. */
+  showSummary = async (compaction: Compaction): Promise<void> => {
+    this.finished = null;
+    await this.reveal(compaction.upto_id);
+    if (this.selected !== compaction.upto_id) return;
+    this.top = { id: compaction.upto_id, line: -1 };
+    if (!this.expanded.has(-compaction.upto_id)) await this.toggleCompaction(compaction);
+    this.model.changed();
+  };
 
   async older(): Promise<void> {
     const id = this.chatId;
@@ -170,6 +209,7 @@ export class Session {
     const last = Math.max(0, lines.length - height);
     if (!this.top) return last;
     const start = starts.find((block) => block.id === this.top!.id) ?? starts.find((block) => block.id > this.top!.id);
+    if (start && this.top.line < 0) return Math.min(last, Math.max(0, start.rule - 1));
     return start ? Math.min(last, Math.max(0, start.from + Math.min(this.top.line, start.to - start.from - 1))) : last;
   }
 
@@ -267,6 +307,7 @@ export class Session {
       session.keepDraft();
       session.#take({ messages: [message] });
       session.top = null;
+      session.finished = null;
       void this.model.refresh();
     } catch (error) {
       // Never sent again by itself: it may have arrived, and twice is worse than late.

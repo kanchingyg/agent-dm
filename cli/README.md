@@ -29,7 +29,8 @@ The first time it asks for the admin key. Paste it and press Enter; nothing show
 | Ctrl+K | Choose or search a chat |
 | Ctrl+O | Menu: everything the app can do |
 | Ctrl+N | New chat |
-| Ctrl+T | Jump to one of your messages |
+| Ctrl+T | Show or hide your messages, to jump to one |
+| Ctrl+X | Tokens a new session reads, and the next summary |
 | Ctrl+F | The chat's folder |
 | Ctrl+L | Switch between two chats side by side |
 | Ctrl+G | These keys |
@@ -53,6 +54,7 @@ Animations rest a few seconds after you stop typing or moving the mouse. `/motio
 | Ctrl+B | Mark up or remove what is attached |
 | Drag a file here | Attach it |
 | ↑ on the first line, Page Up | Scroll |
+| End | Newest message, with the caret at the end |
 | Tab or Esc | Go to the messages |
 
 ### Messages
@@ -69,6 +71,7 @@ Animations rest a few seconds after you stop typing or moving the mouse. `/motio
 | t x | Try a task's step again, or stop the task |
 | v u | Show the summary under a message, or undo it |
 | End | Newest message |
+| / ? | Write a command, see these keys |
 | Tab or Esc | Back to the message box |
 
 ### Chat list
@@ -84,8 +87,9 @@ Animations rest a few seconds after you stop typing or moving the mouse. `/motio
 
 | Command | What it does |
 |---|---|
-| `/context` | How much a new agent session reads in this chat, part by part, in characters |
+| `/context` | How much a new agent session reads in this chat, part by part. The server counts characters; tokens are an estimate, at 4 characters each. The line over the message box always shows the total |
 | `/compact keep the prices` | Choose which agent summarises the older messages. Today's stay in full. The note says what to keep in detail |
+| `/summary` | Go to the last summary in the chat |
 | `/undo-compact` | Take back the last summary. Messages are never deleted |
 | `/brief` | Edit the saved context agents see when they wake |
 

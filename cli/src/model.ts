@@ -7,7 +7,8 @@ import { forgetShots, type Prefs, mergePrefs } from "./store";
 import { defaultMode, faceOf, type Theme, THEMES } from "./theme";
 import type { Chat, Person } from "./types";
 
-export type Focus = "chats" | "thread" | "box";
+/** `turns` is the panel of Owner's own messages: it shows only while it has the keys. */
+export type Focus = "chats" | "thread" | "box" | "turns";
 /** Without focus reports from the terminal, this long without a key counts as gone. */
 const GONE_AFTER = 120_000;
 
@@ -19,6 +20,8 @@ export class Model {
   panes: Session[];
   active = 0;
   focus: Focus = "box";
+  /** Whether the window has room for that panel, set as it is drawn. */
+  turnsFit = false;
   /** Screens over the chat, the last on top. Only the top one gets keys. */
   screens: ReactNode[] = [];
   status: { text: string; bad: boolean } = { text: "", bad: false };

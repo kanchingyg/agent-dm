@@ -7,7 +7,7 @@ import { markdown } from "../markdown";
 import type { Model } from "../model";
 import { saveFile } from "../save";
 import type { Session } from "../session";
-import type { Chat, ContextSize, Fact, Memory } from "../types";
+import type { Chat, Fact, Memory } from "../types";
 import { sectionsMarkdown } from "../ui/message";
 import { Form, Screen, Scroll, useKeys, useLoad, useModel, Waiting } from "../ui/kit";
 
@@ -79,20 +79,6 @@ export function memoryMarkdown({ summary, facts, conflicts, total }: Memory): st
 
 export const openMemory = (model: Model, chat: Chat): void =>
   openReader(model, "Memory", async () => memoryMarkdown(await model.api.memory(chat.id)), { name: fileName(`${chat.title} memory`) });
-
-const PARTS: Record<string, string> = { messages: "Recent messages", files: "Attached files", summary: "Summary", memory: "Decisions and facts", rules: "Rules", saved_context: "Chat context", room: "Tasks and room details" };
-export function sizeMarkdown({ parts, total, messages, images, gathered, auto }: ContextSize): string {
-  const count = (n: number) => n.toLocaleString("en");
-  const shown = parts.filter((part) => part.chars).sort((a, b) => b.chars - a.chars);
-  return [
-    `A new agent session reads **${count(total)} characters** here before it starts.`,
-    ["| Part | Characters | Share |", "|---|---|---|", ...shown.map(({ name, chars }) => `| ${PARTS[name] ?? name}${name === "messages" ? ` (${messages})` : ""} | ${count(chars)} | ${Math.round((100 * chars) / total)}% |`)].join("\n"),
-    ...(images ? [`Plus ${images} image${images > 1 ? "s" : ""}.`] : []),
-    `Next automatic summary: ${count(gathered.messages)} of ${auto.messages} messages or ${count(gathered.chars)} of ${count(auto.chars)} characters. To do it now, write /compact and what to keep in detail.`,
-  ].join("\n\n");
-}
-export const openSize = (model: Model, chat: Chat): void =>
-  openReader(model, "Context", async () => sizeMarkdown(await model.api.contextSize(chat.id)), { name: fileName(`${chat.title} context`) });
 
 /** Who summarises and what to keep. Asked every time, because it wakes an agent. */
 export function openCompact(session: Session, note = ""): void {

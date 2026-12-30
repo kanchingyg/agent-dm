@@ -183,13 +183,13 @@ export type Item = {
   color?: string;
 };
 /** A list to choose from. Arrows move, Enter picks; `onKey` gets every other key with the item under the cursor. */
-export function List({ items, width: size, height, onPick, onKey, empty = "Nothing here.", active = true, bg: ground }: { bg?: string; items: Item[]; width: number; height: number; onPick?: (item: Item) => void; onKey?: (input: string, key: Press, item: Item | undefined) => void; empty?: string; active?: boolean }) {
+export function List({ items, width: size, height, onPick, onKey, empty = "Nothing here.", active = true, bg: ground, start = 0 }: { bg?: string; /** Where the cursor begins. */ start?: number; items: Item[]; width: number; height: number; onPick?: (item: Item) => void; onKey?: (input: string, key: Press, item: Item | undefined) => void; empty?: string; active?: boolean }) {
   const model = useModel();
   const { theme } = model;
   const [at, setAt] = useState<string | null>(null);
   const found = items.findIndex((item) => item.id === at);
   // Where the cursor is: for when its item goes away, and for several keys arriving before the next drawing.
-  const place = useRef(0);
+  const place = useRef(start);
   const now = found >= 0 ? found : Math.min(place.current, Math.max(0, items.length - 1));
   place.current = now;
   const node = useRef<DOMElement>(null);
