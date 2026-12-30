@@ -85,7 +85,7 @@ Animations rest a few seconds after you stop typing or moving the mouse. `/motio
 | Command | What it does |
 |---|---|
 | `/context` | How much a new agent session reads in this chat, part by part, in characters |
-| `/compact keep the prices` | Wake one agent to summarise the older messages now. The note says what to keep in detail |
+| `/compact keep the prices` | Choose which agent summarises the older messages. Today's stay in full. The note says what to keep in detail |
 | `/undo-compact` | Take back the last summary. Messages are never deleted |
 | `/brief` | Edit the saved context agents see when they wake |
 

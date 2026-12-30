@@ -87,7 +87,7 @@ export class Api {
   memory = (id: string) => this.#json<Memory>(`/api/chats/${seg(id)}/memory`);
   contextSize = (id: string) => this.#json<ContextSize>(`/api/chats/${seg(id)}/context`);
   /** Who was woken to summarise, or null when the next agent that answers will. */
-  compact = async (id: string, note: string) => (await this.#json<{ who: string | null }>(`/api/chats/${seg(id)}/compact`, { method: "POST", body: { note } })).who;
+  compact = async (id: string, body: { note: string; agent?: string; since: string }) => (await this.#json<{ who: string | null }>(`/api/chats/${seg(id)}/compact`, { method: "POST", body })).who;
   undoCompact = (id: string, from: number) => this.#json(`/api/chats/${seg(id)}/summary?from_id=${from}`, { method: "DELETE" });
   folder = async (id: string) => (await this.#json<{ files: FolderFile[] }>(`/api/chats/${seg(id)}/folder`)).files;
   folderFile = (id: string, file: number, version?: number) => this.#json<FolderDoc>(`/api/chats/${seg(id)}/folder/${file}${version ? `?version=${version}` : ""}`);

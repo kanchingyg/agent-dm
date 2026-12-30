@@ -249,7 +249,7 @@ export async function notifyOwner(kind: Notice = "reply", chatId?: string, messa
 
 type Sent = { message: Message; waiting_for?: Waiting[]; next?: string; compact_due?: CompactDue & { how: string } };
 const COMPACT =
-  "This chat is due for a summary and you were picked. Before you finish, read those messages again with read_messages if you do not have them all, save the prices, dates and results in them with save_fact, then call save_summary. If there is a `focus`, it is what Owner wants the summary to keep in detail; shorten the rest. Post nothing about it.";
+  "This chat is due for a summary and you were picked. Before you finish, read those messages again with read_messages if you do not have them all, save the prices, dates and results in them with save_fact, then call save_summary. If there is a `focus`, it is what Owner wants the summary to keep in detail; shorten the rest. Name every task still open and every recurring one, with its times, so nothing running is lost. Post nothing about it.";
 
 export async function sendMessage(
   caller: Caller,
@@ -512,25 +512,29 @@ export async function saveSummary(caller: Caller, chatId: string, input: z.outpu
   throw new ApiError(400, "invalid_request", failed.problem);
 }
 
-/** Owner wants a summary now. Wakes one agent for it: the leader, else whoever wrote last. If it cannot be woken, the next one that answers does it. */
-export async function compactNow(caller: Caller, chatId: string, { note }: z.output<typeof compactInput>): Promise<{ who: string | null }> {
+/** Owner wants a summary now. Wakes the agent Owner chose. Without one: the leader, else whoever wrote last, and if that fails, the next one that answers. */
+export async function compactNow(caller: Caller, chatId: string, { note, agent, since }: z.output<typeof compactInput>): Promise<{ who: string | null }> {
   const chat = await chatFor(caller, chatId);
   const names = await wakeable(chatId);
+  const chosen = agent && exactName(agent, names);
   const leader = (await directory().chat(chatId))?.leader;
   const { recent } = await chat.brief(50);
   let who: string | null = null;
-  for (const name of new Set([leader, ...recent.map((m) => m.sender).reverse(), ...names])) {
+  for (const name of new Set(chosen ? [chosen] : [leader, ...recent.map((m) => m.sender).reverse(), ...names])) {
     if (!name || !names.includes(name) || (await directory().rateLimited(name))) continue;
     who = name;
     break;
   }
-  const asked = await chat.askCompact(note);
-  if (asked === false) throw new ApiError(409, "nothing_to_compact", `Nothing to summarise: the newest ${KEEP_FULL} messages always stay in full, and the rest is summarised already.`);
+  const asleep = () => new ApiError(503, "not_woken", `${chosen} cannot be woken now, so choose another agent or try later.`);
+  if (chosen && !who) throw asleep();
+  const asked = await chat.askCompact(note, since ? Date.parse(since) : Date.now() - 24 * 60 * 60_000);
+  if (asked === false) throw new ApiError(409, "nothing_to_compact", `Nothing older to summarise: today's messages and the newest ${KEEP_FULL} stay in full, and the rest is summarised already.`);
   if (asked !== true) throw new ApiError(409, "conflict", `${asked} is already on it, so wait for that summary.`);
   const due = who && (await chat.compactDue(who, true));
   if (!who || !due) return { who: null };
   if (await directory().ringCompact(who, chatId, due)) return { who };
-  await chat.freeCompact(who);
+  await chat.freeCompact(who, !!chosen);
+  if (chosen) throw asleep();
   return { who: null };
 }
 

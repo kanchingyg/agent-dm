@@ -94,15 +94,21 @@ export function sizeMarkdown({ parts, total, messages, images, gathered, auto }:
 export const openSize = (model: Model, chat: Chat): void =>
   openReader(model, "Context", async () => sizeMarkdown(await model.api.contextSize(chat.id)), { name: fileName(`${chat.title} context`) });
 
-export function openCompact(session: Session): void {
-  const { model } = session;
+/** Who summarises and what to keep. Asked every time, because it wakes an agent. */
+export function openCompact(session: Session, note = ""): void {
+  const { model, chat } = session;
+  const names = (chat?.participants ?? []).filter((name) => model.people.get(name)?.kind === "agent" && model.people.get(name)?.wakes);
+  const first = names.includes(chat?.leader ?? "") ? chat!.leader : names[0];
   model.push(
     <Screen title="Compact now" keys="Ctrl+S start">
       {({ width }) => (
-        <Form width={width} submit="Compact now" fields={[{ id: "note", label: "What to keep in detail (optional)", max: 500, hint: "Wakes one agent, which uses its plan. Your messages stay." }]}
-          onSubmit={async ({ note }) => {
+        <Form width={width} submit="Compact now" fields={[
+          ...(names.length ? [{ id: "agent", label: "Who summarises", type: "choice" as const, value: first, options: names.map((name) => ({ value: name, label: name })) }] : []),
+          { id: "note", label: "What to keep in detail (optional)", value: note, max: 500, hint: "Summarises older messages. Today's stay in full, and none is deleted. It uses the agent's plan." },
+        ]}
+          onSubmit={async ({ note, agent }) => {
             const screen = model.screens.at(-1);
-            await session.compact(note!.trim());
+            await session.compact(note!.trim(), agent);
             if (model.screens.at(-1) === screen) model.pop();
           }} />
       )}

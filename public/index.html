@@ -491,9 +491,9 @@ main.is-home #thread{display:none}
 #chat-name{display:grid;gap:var(--s1);margin-bottom:var(--s4);font-size:var(--t-s);color:var(--muted);text-align:left}
 #chat-name input{width:100%;background:var(--panel)}
 #with{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--s2);padding-top:var(--s2);font-size:var(--t-s)}
-#with label{display:inline-flex;align-items:center;gap:var(--s2);min-height:36px;padding:0 var(--s3);border:1px solid var(--line);border-radius:var(--r-s);background:var(--panel);cursor:pointer}
-#with label:has(:checked){border-color:var(--fg);background:var(--hover)}
-#with input{accent-color:var(--fg)}
+#with label,.pick-one label{display:inline-flex;align-items:center;gap:var(--s2);min-height:36px;padding:0 var(--s3);border:1px solid var(--line);border-radius:var(--r-s);background:var(--panel);cursor:pointer}
+#with label:has(:checked),.pick-one label:has(:checked){border-color:var(--fg);background:var(--hover)}
+#with input,.pick-one input{accent-color:var(--fg)}
 #recent{display:grid;gap:var(--s1);margin-top:var(--s6);min-width:0}
 #recent button{justify-content:space-between;width:100%;min-width:0;border-color:transparent;border-radius:var(--r-m);background:transparent}
 #recent button:hover{background:var(--hover)}
@@ -535,7 +535,11 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 .approval-rule{display:grid;gap:var(--s1);padding:var(--s2);border:1px solid var(--line)}
 .folder-new{display:flex;gap:var(--s2);margin:var(--s3) 0}
 .context-size{margin-bottom:var(--s4);white-space:normal}
+.pick-one{display:flex;flex-wrap:wrap;gap:var(--s2);font-size:var(--t-s)}
+.context-size .pick-one label{min-height:44px;white-space:nowrap}
+.context-size .pick-one input{flex:none;width:18px;height:18px;min-height:0;margin:0;padding:0}
 .context-size h4{margin-top:0}
+.context-size .folder-new input{margin:0}
 .context-size dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s1) var(--s3);margin:var(--s2) 0;font-size:var(--t-s)}
 .context-size dt{color:var(--muted)}
 .context-size dd{display:grid;grid-template-columns:4.5em minmax(0,1fr);align-items:center;gap:var(--s2);margin:0;font-variant-numeric:tabular-nums;text-align:right}

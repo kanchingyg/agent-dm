@@ -571,10 +571,10 @@ export class Chat extends DurableObject<Env> {
     return this.sql.exec<{ id: number }>("SELECT id FROM messages ORDER BY id DESC LIMIT 1 OFFSET ?", KEEP_FULL).toArray()[0]?.id ?? 0;
   }
 
-  /** Messages a summary could cover now. */
-  private uncompacted(): { id: number; chars: number }[] {
+  /** Messages a summary could cover now, up to one of them. */
+  private uncompacted(upto = Number.MAX_SAFE_INTEGER): { id: number; chars: number }[] {
     return this.sql
-      .exec<{ id: number; chars: number }>("SELECT id, length(text) AS chars FROM messages WHERE id > ? AND id <= ? ORDER BY id", this.compacted(), this.beforeRecent())
+      .exec<{ id: number; chars: number }>("SELECT id, length(text) AS chars FROM messages WHERE id > ? AND id <= ? ORDER BY id", this.compacted(), Math.min(upto, this.beforeRecent()))
       .toArray();
   }
 
@@ -599,9 +599,10 @@ export class Chat extends DurableObject<Env> {
       .map((c) => ({ ...c, at: new Date(c.at).toISOString() }));
   }
 
-  /** Owner asks for a summary now, whatever has gathered. False means everything but the newest messages is summarised; a name is who is already on it. */
-  askCompact(note: string): boolean | string {
-    const upto = this.uncompacted().at(-1)?.id;
+  /** Owner asks for a summary now, whatever has gathered. Messages from `since` on stay in full. False means the rest is summarised already; a name is who is already on it. */
+  askCompact(note: string, since: number): boolean | string {
+    const old = this.sql.exec<{ id: number }>("SELECT COALESCE(min(id) - 1, ?) AS id FROM messages WHERE created_at >= ?", Number.MAX_SAFE_INTEGER, since).one().id;
+    const upto = this.uncompacted(old).at(-1)?.id;
     if (!upto) return false;
     const lease = this.lease();
     if (this.request() && lease && Date.now() - lease.at < COMPACT_LEASE_MS) return lease.who;
@@ -611,9 +612,10 @@ export class Chat extends DurableObject<Env> {
     return true;
   }
 
-  /** The agent could not be woken, so the next one that answers may do it. */
-  freeCompact(who: string): void {
+  /** The agent could not be woken, so the next one that answers may do it. `drop`: Owner chose that agent, so nobody else does. */
+  freeCompact(who: string, drop: boolean): void {
     this.sql.exec("DELETE FROM compacting WHERE who = ?", who);
+    if (drop) this.sql.exec("DELETE FROM compact_request");
     this.refresh();
   }
 
@@ -638,7 +640,7 @@ export class Chat extends DurableObject<Env> {
   compactDue(who: string, asked = false): CompactDue | null {
     const from = this.compacted();
     const request = this.request();
-    const rows = this.uncompacted();
+    const rows = this.uncompacted(request?.upto);
     if (!rows.length || (asked && !request)) return null;
     if (!request && rows.length < COMPACT_MESSAGES && rows.reduce((sum, r) => sum + r.chars, 0) < COMPACT_CHARS) return null;
     const claim = this.lease();
@@ -655,10 +657,12 @@ export class Chat extends DurableObject<Env> {
     const from = this.compacted();
     if (sections[0]!.from_id !== from + 1) return { stale: from };
     const newest = this.sql.exec<{ id: number }>("SELECT COALESCE(max(id), 0) AS id FROM messages").one().id;
+    const keep = this.request()?.upto ?? newest;
     let next = from + 1;
     for (const { title, from_id, to_id, owner_ids } of sections) {
       if (from_id !== next || to_id < from_id) return { problem: `"${title}" must start at message ${next} and end at or after it, so no message is skipped.` };
       if (to_id > newest) return { problem: `"${title}" ends after the newest message, ${newest}.` };
+      if (to_id > keep) return { problem: `"${title}" must end at message ${keep} or before: Owner wants the later ones in full.` };
       const wrong = owner_ids.find((id) => id < from_id || id > to_id || this.sender(id) !== "Owner");
       if (wrong !== undefined) return { problem: `Message ${wrong} is not one of Owner's inside "${title}".` };
       next = to_id + 1;

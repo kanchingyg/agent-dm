@@ -448,15 +448,21 @@ const count = (n) => n.toLocaleString("en");
 // What an agent reads before it starts, and a summary by hand.
 function contextBox(c, size) {
   const note = el("input", { type: "text", maxLength: 500, placeholder: "What to keep in detail (optional)", ariaLabel: "What the summary should keep in detail" });
-  const said = el("p", { className: "muted", role: "status", textContent: "Wakes one agent, which uses its plan. Next automatic summary: " + count(size.gathered.messages) + " of " + size.auto.messages + " messages or " + count(size.gathered.chars) + " of " + count(size.auto.chars) + " characters." });
-  const form = el("form", { className: "folder-new" }, note, el("button", { type: "submit", className: "primary", textContent: "Compact now" }));
+  const said = el("p", { className: "muted", role: "status", textContent: "Summarises older messages. Today's stay in full. It uses the agent's plan. Next automatic summary: " + count(size.gathered.messages) + " of " + size.auto.messages + " messages or " + count(size.gathered.chars) + " of " + count(size.auto.chars) + " characters." });
+  const names = c.participants.filter((name) => people.get(name)?.kind === "agent" && people.get(name).wakes);
+  const first = names.includes(c.leader) ? c.leader : names[0];
+  const who = el("div", { className: "pick-one", role: "radiogroup", ariaLabel: "Who summarises" },
+    ...names.map((name) => el("label", {}, el("input", { type: "radio", name: "who", value: name, checked: name === first }), name)));
+  const form = el("form", {}, ...(names.length ? [who] : []), el("div", { className: "folder-new" }, note, el("button", { type: "submit", className: "primary", textContent: "Compact now" })));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const button = form.querySelector("button");
     button.disabled = true;
     try {
-      const { who } = await api(chatUrl(c.id, "/compact"), { method: "POST", body: { note: note.value.trim() } });
-      said.textContent = who ? who + " is on it. The summary will show in the chat." : "No agent could be woken now, so the next one that answers will do it.";
+      const day = new Date();
+      day.setHours(0, 0, 0, 0);
+      const done = await api(chatUrl(c.id, "/compact"), { method: "POST", body: { note: note.value.trim(), agent: who.querySelector(":checked")?.value, since: day.toISOString() } });
+      said.textContent = done.who ? done.who + " is on it. The summary will show in the chat." : "No agent could be woken now, so the next one that answers will do it.";
       if (currentId === c.id) startPoll();
     } catch (err) {
       said.textContent = describe(err);

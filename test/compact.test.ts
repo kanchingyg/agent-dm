@@ -93,7 +93,8 @@ describe("autocompact", () => {
 
   describe("by hand", () => {
     type Marks = { compactions: { from_id: number; upto_id: number; by: string; at: string }[]; compacting: { upto_id: number; who?: string; focus?: string } | null };
-    const compact = (note = "", key = ADMIN) => call(`/api/chats/${chat.id}/compact`, key, { method: "POST", json: { note } });
+    const TOMORROW = new Date(Date.now() + 86_400_000).toISOString();
+    const compact = (note = "", key = ADMIN, more: object = {}) => call(`/api/chats/${chat.id}/compact`, key, { method: "POST", json: { note, since: TOMORROW, ...more } });
     const undo = (from: number, key = ADMIN) => call(`/api/chats/${chat.id}/summary?from_id=${from}`, key, { method: "DELETE" });
     const marks = async () => (await first(chat.id, ADMIN)) as unknown as Marks;
     const part = (from_id: number, to_id: number) => [{ title: "Part", from_id, to_id, text: "Went on." }];
@@ -132,6 +133,30 @@ describe("autocompact", () => {
       status = 500;
       expect(await (await compact("the dates")).json()).toEqual({ who: null });
       expect((await say(b, "ANSWER: hi")).compact_due).toMatchObject({ from_id: 1, focus: "the dates" });
+    });
+
+    it("wakes the agent Owner chose, and nobody else when it cannot be woken", async () => {
+      await fill(30);
+      await call(`/api/participants/${b.name}/webhook`, ADMIN, { method: "PUT", json: { url: "https://hooks.example.com/b", token: "t" } });
+      wakes = [];
+      status = 500;
+      expect(await code(await compact("", ADMIN, { agent: b.name }))).toBe("not_woken");
+      expect((await marks()).compacting).toBeNull();
+      expect((await say(a, "ANSWER: hi")).compact_due).toBeUndefined();
+      status = 200;
+      expect(await code(await compact("", ADMIN, { agent: "nobody" }))).toBe("unknown_participant");
+      expect(await (await compact("", ADMIN, { agent: a.name })).json()).toEqual({ who: a.name });
+    });
+
+    it("keeps today's messages in full", async () => {
+      await fill(60);
+      await runInDurableObject(env.CHAT.getByName(chat.id), (_, state) => void state.storage.sql.exec("UPDATE messages SET created_at = created_at - ? WHERE id <= 20", 3 * 86_400_000));
+      const since = new Date(Date.now() - 3_600_000).toISOString();
+      expect((await compact("", ADMIN, { since })).status).toBe(201);
+      expect(wakes[0]).toMatchObject({ compact: { from_id: 1, upto_id: 20 } });
+      expect((await save(chat.id, a.key, part(1, 30))).status).toBe(400);
+      expect((await save(chat.id, a.key, part(1, 20))).status).toBe(201);
+      expect(await code(await compact("", ADMIN, { since }))).toBe("nothing_to_compact");
     });
 
     it("hands a long backlog to the same agent in steps", async () => {

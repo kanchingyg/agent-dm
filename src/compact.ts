@@ -40,5 +40,10 @@ export type Compaction = { from_id: number; upto_id: number; by: string; at: str
 /** What Owner asked for and is not finished. Without `who`, the next agent that answers does it. */
 export type Compacting = { upto_id: number; at: string; focus?: string; who?: string };
 
-export const compactInput = z.object({ note: z.string().trim().max(500).default("") });
+/** `since` is when Owner's day began: from there on every message stays in full. */
+export const compactInput = z.object({
+  note: z.string().trim().max(500).default(""),
+  agent: z.string().trim().min(1).max(80).optional(),
+  since: z.iso.datetime({ offset: true }).optional(),
+});
 export const undoInput = z.object({ from_id: z.coerce.number().int().positive() });

@@ -275,20 +275,19 @@ test("the context is measured, compacted with a note, and a summary opens and is
   await type(ESC);
 
   const asked = () => backend.calls.filter((call) => call.path.endsWith("/compact"));
+  // It always asks who first, so a slip in the menu wakes nobody.
   backend.refuse(true);
   await type("/compact keep the prices", "\r");
+  await until("Who summarises");
+  expect(Bun.stripANSI(frame)).toContain("● Duet");
+  expect(asked()).toHaveLength(0);
+  await type("\x13");
   await until("Nothing to summarise.");
-  expect(model.session.box.text).toBe("/compact keep the prices");
   backend.refuse(false);
-  await type("\r");
+  await type("\x13");
   await until("Duet is on it.");
-  expect(asked().at(-1)!.body).toEqual({ note: "keep the prices" });
-
-  // Without a note it asks first, so a slip in the menu wakes nobody.
-  await type("/compact", "\r");
-  await until("What to keep in detail");
-  expect(asked()).toHaveLength(2);
-  await type(ESC);
+  expect(asked().at(-1)!.body).toMatchObject({ note: "keep the prices", agent: "Duet" });
+  expect(new Date((asked().at(-1)!.body as { since: string }).since).getHours()).toBe(0);
 
   await type("/undo-compact", "\r");
   await until("There is no summary to undo.");

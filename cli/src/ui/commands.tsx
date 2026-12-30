@@ -10,8 +10,6 @@ import { openRules } from "../screens/rules";
 import { openSessions } from "../screens/sessions";
 import { openShot } from "../screens/image";
 import { toggleDictation } from "../screens/voice";
-import { describe } from "../api";
-import { edit } from "../edit";
 import type { Session } from "../session";
 import { forgetKey } from "../keychain";
 import { fit, type Line, width } from "../lines";
@@ -118,10 +116,7 @@ export const COMMANDS: Command[] = [
   { name: "folder", about: "This chat's shared Markdown files", key: "Ctrl+F", chat: true, run: withChat(openFolder) },
   { name: "memory", about: "Summary, decisions and facts", chat: true, run: withChat(openMemory) },
   { name: "context", about: "How much a new session reads", chat: true, run: withChat(openSize) },
-  { name: "compact", about: "Summarise older messages now", chat: true, run: (session, note) => (note ? session.compact(note.slice(0, 500)).catch((error) => {
-    if (!session.box.text) session.setBox(edit(`/compact ${note}`)); // the note is not lost
-    session.model.say(describe(error), true);
-  }) : openCompact(session)) },
+  { name: "compact", about: "Summarise older messages now", chat: true, run: openCompact },
   { name: "undo-compact", about: "Take back the last summary", chat: true, run: (session) => {
     const last = session.marks.compactions.at(-1);
     if (last) undoCompaction(session, last);
