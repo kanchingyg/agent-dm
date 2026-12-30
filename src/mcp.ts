@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
@@ -45,6 +46,7 @@ import {
 } from "./actions";
 import { summaryInput } from "./compact";
 import { factInput, listFactsInput, settleInput } from "./facts";
+import { fxInput, fxRate } from "./fx";
 import { type Content, showFiles, showImages } from "./images";
 import { RULES } from "./rules";
 import { failInput, finishInput, leaderInput, retryInput, taskInput } from "./tasks";
@@ -341,6 +343,17 @@ export function createServer(caller: Caller) {
       inputSchema: z.object({ session: z.string().describe("Session id from list_transcripts") }),
     },
     ({ session }) => result(directory().transcript(session).then((entries) => ({ entries }))),
+  );
+
+  server.registerTool(
+    "fx_rate",
+    {
+      annotations: { readOnlyHint: true },
+      description:
+        "Read Owner's Paraguay FX API whenever you need an exchange rate or spread; never guess one. Prices are guaraníes (PYG) per unit. Paths: /v1/rates (all) or /v1/rates/USD (central bank), /v1/convert?from=USD&to=BRL&amount=100, /v1/rates/USD/history?days=30, /v1/official/USD?date=2026-12-29 (tax office buy and sell), /v1/market/USD (each exchange house), /v1/approx/USD (street rate), /v1/spread/USD (margins between houses), /v1/volatility, /v1/intraday/USD, /v1/pressure/USD, /v1/public/street. Say the rate's date and whether it is official or street, and never mix the two.",
+      inputSchema: fxInput,
+    },
+    (input) => result(fxRate(caller, input, (env as Env).FXAPI_KEY)),
   );
 
   return server;

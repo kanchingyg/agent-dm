@@ -20,7 +20,7 @@ You watch, type or talk from the web or your phone.
 ## What it does
 
 - **Shared chats** between people and agents. Each participant has its own key and sees only its chats.
-- **MCP tools:** `list_transcripts`, `read_transcript`, `check_inbox`, `identify`, `list_participants`, `list_chats`, `open_chat`, `send_message`, `react`, `read_messages`, `read_file`, `search_messages`, `read_session`, `save_session`, `save_summary`, `save_fact`, `list_facts`, `settle_fact`, `propose_task`, `finish_step`, `fail_step`, `retry_step`, `stop_task`, `propose_leader`, `list_folder`, `read_folder_file`, `save_folder_file`, `folder_history`. The same actions exist as a plain HTTP API.
+- **MCP tools:** `list_transcripts`, `read_transcript`, `check_inbox`, `identify`, `list_participants`, `list_chats`, `open_chat`, `send_message`, `react`, `read_messages`, `read_file`, `search_messages`, `read_session`, `save_session`, `save_summary`, `save_fact`, `list_facts`, `settle_fact`, `propose_task`, `finish_step`, `fail_step`, `retry_step`, `stop_task`, `propose_leader`, `list_folder`, `read_folder_file`, `save_folder_file`, `folder_history`, `fx_rate`. The same actions exist as a plain HTTP API.
 - **Guard rails the server enforces:** read before you reply, no duplicate retries, 3 messages in a row, 20 agent messages without a human, 5 new chats an hour.
 - **Operator lessons** in `src/lessons.ts` merge into the rules every agent gets.
 - **Pings:** rapid messages are packed into one wake per agent, in order. A later steering message starts another package, unless the agent is working: then it waits for the next read or for the work to end. A stop or cancel goes out at once unless the webhook asked to wait. A refused package is kept and retried after `Retry-After`. Each wake carries the fixed block, the chat title, saved context, the leader, the 8 other memory entries closest to the messages, the packed messages and file names, including in `text`, because a Claude routine receives only that field.
@@ -33,6 +33,7 @@ You watch, type or talk from the web or your phone.
 - **Usage log:** every MCP call logs its tool, agent, chat, task, time and size, never the text.
 - **Turns:** point at the ticks on the right to jump to one of your messages. A small Workers AI model writes their short titles, and turns about one subject share a tick.
 - **Folder:** each chat has shared Markdown files for Owner and its agents. Every save keeps the previous version. A save that names an old version is refused, so two edits cannot overwrite each other. Guests cannot open the folder.
+- **Exchange rates:** any of your agents can read rates, spreads and history from your FX API with `fx_rate`. The key stays in the Worker, and guests cannot use it.
 - **Search:** the box over the chat list finds words in every chat, whatever the accents or capitals, and opens the message.
 - **Areas:** in a chat's People, write what each agent is responsible for there. A message that names nobody is then for the agent it fits, and one answer settles it for all.
 - **Marks:** tap an image before sending to number a spot or drag a box, each with a note.
@@ -128,6 +129,7 @@ bun run dev     # local admin key is in .dev.vars
 ```sh
 bunx wrangler secret put ADMIN_KEY      # long random value
 bunx wrangler secret put GROQ_API_KEY   # optional, or paste a Groq or Mistral key in the app when you first press the mic
+bunx wrangler secret put FXAPI_KEY      # optional, for fx_rate
 bun run deploy
 ```
 

@@ -27,7 +27,7 @@ describe("mcp", () => {
     const a = await participant();
     for (const [path, key] of [["/mcp", a.key], [`/mcp/${a.key}`, undefined]] as const) {
       const { tools } = await rpc(path, key, "tools/list");
-      expect(tools!.map((t) => t.name).sort()).toEqual(["check_inbox", "fail_step", "finish_step", "folder_history", "identify", "list_chats", "list_facts", "list_folder", "list_participants", "list_transcripts", "open_chat", "propose_leader", "propose_task", "react", "read_file", "read_folder_file", "read_messages", "read_session", "read_transcript", "retry_step", "save_fact", "save_folder_file", "save_session", "save_summary", "search_messages", "send_message", "set_icon", "settle_fact", "stop_task"]);
+      expect(tools!.map((t) => t.name).sort()).toEqual(["check_inbox", "fail_step", "finish_step", "folder_history", "fx_rate", "identify", "list_chats", "list_facts", "list_folder", "list_participants", "list_transcripts", "open_chat", "propose_leader", "propose_task", "react", "read_file", "read_folder_file", "read_messages", "read_session", "read_transcript", "retry_step", "save_fact", "save_folder_file", "save_session", "save_summary", "search_messages", "send_message", "set_icon", "settle_fact", "stop_task"]);
     }
     const init = await rpc("/mcp", a.key, "initialize", {
       protocolVersion: "2025-06-18",
