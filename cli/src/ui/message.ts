@@ -30,7 +30,7 @@ function kept<T>(make: (session: Session, size: number) => T): (session: Session
   const last = new WeakMap<Session, { from: unknown[]; value: T }>();
   return (session, size = 0) => {
     const { model } = session;
-    const from = [size, session.messages, session.marks, session.titles, session.chat, model.people, model.mode, session.selected, session.approvalArmed, [...session.expanded].join(), Math.floor(Date.now() / 20_000)]; // the last, for "2 min ago"
+    const from = [size, session.messages, session.marks, session.titles, session.chat, model.people, model.mode, session.selected, session.approvalArmed, session.actionMenu, session.actionMenu?.pick, [...session.expanded].join(), Math.floor(Date.now() / 20_000)]; // the last, for "2 min ago"
     const now = last.get(session);
     if (now && from.every((part, i) => part === now.from[i])) return now.value;
     const value = make(session, size);

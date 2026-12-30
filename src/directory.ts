@@ -5,7 +5,7 @@ import { type Fact, type Fixed, inFixed, KNOWN, recall } from "./facts";
 import { readSession, sentNotes } from "./session";
 import { type Applied, currentStep, entryText, FAILURES_SHOWN, LESSON_MS, lessonHow, type Step, STEP_FAILS, STEP_MS, STEP_RINGS, type Task, type TaskPlan } from "./tasks";
 import { mentioned } from "./mentions";
-import { type AgentLoad, decayedTokens, pickTurnAgent, readDeadlineMs } from "./turn";
+import { type AgentLoad, decayedTokens, pickTurnAgent, READ_DEADLINE_MAX_MS, readDeadlineMs } from "./turn";
 import { newVapid, push } from "./push";
 
 export type Kind = "human" | "agent";
@@ -78,6 +78,10 @@ const PROPOSED_MS = 24 * 3_600_000;
 /** Every ring for an unread message has failed by now. */
 const UNREAD_MS = (MAX_TRIES + 1) * RETRY_MS;
 const ALARM_MS = 60_000;
+/** Turns whose agent has not read the message yet. */
+const OPEN_TURNS = `FROM turn_handoff h
+  JOIN wake_queue q ON q.chat_id = h.chat_id AND q.message_id = h.message_id AND q.participant = h.participant
+  WHERE EXISTS (SELECT 1 FROM asks a WHERE a.chat_id = h.chat_id AND a.message_id = h.message_id AND a.target = h.participant AND a.read_at IS NULL)`;
 const ASK_KEPT_MS = 7 * 24 * 3_600_000;
 /**
  * An answer someone is waiting for. waiting: not read yet. read: read, nothing said.
@@ -508,8 +512,9 @@ export class Directory extends DurableObject<Env> {
       .one().at;
     const asks = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM asks WHERE stalled = 0 OR (stalled = 1 AND told = 0)").one().n;
     const step = this.sql.exec<{ at: number | null }>("SELECT min(ring_at) AS at FROM steps WHERE status IN ('doing', 'held')").one().at;
-    if (batch === null && !asks && step === null) return null;
-    return Math.min(batch ?? now + ALARM_MS, step ?? now + ALARM_MS, now + ALARM_MS);
+    const turn = this.sql.exec<{ at: number | null }>(`SELECT min(h.deadline_at) AS at ${OPEN_TURNS}`).one().at;
+    if (batch === null && !asks && step === null && turn === null) return null;
+    return Math.min(batch ?? now + ALARM_MS, turn ?? now + ALARM_MS, step ?? now + ALARM_MS, now + ALARM_MS);
   }
 
   private async schedule(): Promise<void> {
@@ -522,12 +527,12 @@ export class Directory extends DurableObject<Env> {
     this.refreshGaps();
     // One ring per participant: a retry, a nudge and a stalled notice can all be due together.
     const rung = new Set<string>();
+    this.handoffTurns();
     await this.flushBatches(rung);
     await this.ringUnread(rung);
     await this.ringSteps(rung);
     await this.nudge(rung);
     await this.giveUp(rung);
-    await this.handoffTurns(rung);
     if (this.nextAlarm() !== null) await this.schedule();
   }
 
@@ -580,7 +585,6 @@ export class Directory extends DurableObject<Env> {
       if (half > 0) this.sql.exec("UPDATE participants SET gap_ms = ? WHERE name = ?", half < 60_000 ? 0 : half, hook.participant);
       this.sql.exec("UPDATE participants SET last_wake_at = ? WHERE name = ?", Date.now(), hook.participant);
       if (ping.usage_tokens) this.addUsage(hook.participant, ping.usage_tokens);
-      if (wake.chat_id) this.armTurnDeadline(wake.chat_id, hook.participant);
     } else this.refused(hook.participant, ping.retryAfterMs, ping.status);
     if (ping.session_url && wake.chat_id) this.sql.exec("UPDATE asks SET session_url = ? WHERE target = ? AND chat_id = ?", ping.session_url, hook.participant, wake.chat_id);
     this.lastRing.set(hook.participant, ping.status);
@@ -658,6 +662,7 @@ export class Directory extends DurableObject<Env> {
     if (!ping.ok) return;
     for (const row of rows) {
       this.sql.exec("UPDATE wake_queue SET delivered = 1 WHERE participant = ? AND chat_id = ? AND message_id = ?", participant, row.chat_id, row.message_id);
+      if (!unreadRetry) this.sql.exec("UPDATE turn_handoff SET deadline_at = ? WHERE participant = ? AND chat_id = ? AND message_id = ?", this.turnDeadline(participant), participant, row.chat_id, row.message_id);
     }
     this.sql.exec("UPDATE wake_batch SET failed = 0, retry_at = 0, sent_at = ?, tries = tries + 1, due_at = ? WHERE participant = ?", Date.now(), Date.now() + RETRY_MS, participant);
     const left = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ? AND delivered = 0", participant).one().n;
@@ -777,21 +782,16 @@ export class Directory extends DurableObject<Env> {
   /** The participant has now read up to these messages. Other chats keep their pending wakes. */
   read(name: string, chats: { id: string; last: number }[]): void {
     const now = Date.now();
+    // Every wake counts, also one read after its turn passed on. Otherwise a slow agent would never get a longer deadline.
+    const sent = this.sql.exec<{ sent_at: number }>("SELECT sent_at FROM wake_batch WHERE participant = ?", name).toArray()[0]?.sent_at ?? 0;
+    if (sent > 0) {
+      const ms = Math.min(READ_DEADLINE_MAX_MS, Math.max(1, now - sent));
+      this.sql.exec("UPDATE participants SET wake_read_ms = CASE WHEN wake_read_ms > 0 THEN (wake_read_ms * 3 + ?1) / 4 ELSE ?1 END WHERE name = ?2", ms, name);
+    }
     for (const { id, last } of chats) {
       this.sql.exec("DELETE FROM wake_queue WHERE participant = ? AND chat_id = ? AND message_id <= ?", name, id, last);
       this.sql.exec("UPDATE asks SET read_at = ? WHERE chat_id = ? AND target = ? AND message_id <= ? AND read_at IS NULL", now, id, name, last);
-      const handed = this.sql
-        .exec<{ message_id: number }>("SELECT message_id FROM turn_handoff WHERE chat_id = ? AND participant = ? AND message_id <= ?", id, name, last)
-        .toArray();
-      if (handed.length) {
-        const wakeAt = this.sql.exec<{ last_wake_at: number }>("SELECT last_wake_at FROM participants WHERE name = ?", name).toArray()[0]?.last_wake_at ?? 0;
-        if (wakeAt > 0) {
-          const ms = now - wakeAt;
-          const prev = this.sql.exec<{ wake_read_ms: number }>("SELECT wake_read_ms FROM participants WHERE name = ?", name).one().wake_read_ms;
-          this.sql.exec("UPDATE participants SET wake_read_ms = ? WHERE name = ?", prev > 0 ? Math.round((prev * 3 + ms) / 4) : ms, name);
-        }
-        for (const { message_id } of handed) this.sql.exec("DELETE FROM turn_handoff WHERE chat_id = ? AND message_id = ?", id, message_id);
-      }
+      this.sql.exec("DELETE FROM turn_handoff WHERE chat_id = ? AND participant = ? AND message_id <= ?", id, name, last);
     }
     if (!this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ?", name).one().n) {
       this.sql.exec("DELETE FROM wake_batch WHERE participant = ?", name);
@@ -1123,8 +1123,10 @@ export class Directory extends DurableObject<Env> {
     if (at >= 0 && sorted.length) this.set(`turn:${chatId}`, String((at + 1) % sorted.length));
   }
 
-  private pickTurn(chatId: string, messageId: number, text: string, sender: string): { pick: string | null; candidates: string[] } {
-    const agents = this.wakeableAgents(chatId, sender);
+  private pickTurn(chatId: string, messageId: number, text: string, sender: string): string | null {
+    const all = this.wakeableAgents(chatId, sender);
+    const free = all.filter((name) => !this.rateLimited(name));
+    const agents = free.length ? free : all;
     const { pick, candidates } = pickTurnAgent({
       mentionedAgents: [],
       stepOwner: this.activeStepOwner(chatId),
@@ -1138,118 +1140,45 @@ export class Directory extends DurableObject<Env> {
     if (pick) {
       this.bumpRotation(chatId, pick, agents);
       this.sql.exec(
-        "INSERT OR REPLACE INTO turn_handoff(chat_id, message_id, participant, candidates, idx, deadline_at) VALUES (?, ?, ?, ?, 0, 0)",
+        "INSERT OR REPLACE INTO turn_handoff(chat_id, message_id, participant, candidates, idx, deadline_at) VALUES (?, ?, ?, ?, 0, ?)",
         chatId,
         messageId,
         pick,
         JSON.stringify(candidates),
+        this.turnDeadline(pick),
       );
     }
-    return { pick, candidates };
+    return pick;
   }
 
-  private armTurnDeadline(chatId: string, participant: string): void {
-    const row = this.sql
-      .exec<{ message_id: number }>("SELECT message_id FROM turn_handoff WHERE chat_id = ? AND participant = ? AND deadline_at = 0", chatId, participant)
-      .toArray()[0];
-    if (!row) return;
-    const wakeRead = this.sql.exec<{ wake_read_ms: number }>("SELECT wake_read_ms FROM participants WHERE name = ?", participant).one().wake_read_ms;
-    this.sql.exec("UPDATE turn_handoff SET deadline_at = ? WHERE chat_id = ? AND message_id = ?", Date.now() + readDeadlineMs(wakeRead), chatId, row.message_id);
+  /** Counts from the message, so an agent that is busy or cannot be rung also loses its turn, and again from its wake. */
+  private turnDeadline(name: string): number {
+    const { wake_read_ms } = this.sql.exec<{ wake_read_ms: number }>("SELECT wake_read_ms FROM participants WHERE name = ?", name).one();
+    return Date.now() + readDeadlineMs(wake_read_ms);
   }
 
-  private queueWake(chatId: string, participant: string, sender: string, message: { id: number; text: string; at: number }, owner: boolean): void {
-    this.sql.exec(
-      "INSERT OR IGNORE INTO wake_queue(participant, chat_id, message_id, sender, text, at, delivered) VALUES (?, ?, ?, ?, ?, ?, 0)",
-      participant,
-      chatId,
-      message.id,
-      sender,
-      message.text,
-      message.at,
-    );
-    const now = Date.now();
-    const urgent = /\b(?:stop|cancel|halt)\b/i.test(message.text);
-    const busy =
-      this.sql.exec<{ n: number }>(
-        `SELECT count(*) AS n FROM wake_queue q
-         WHERE q.participant = ? AND q.delivered = 0
-           AND NOT EXISTS (SELECT 1 FROM asks a WHERE a.chat_id = q.chat_id AND a.target = q.participant AND a.working = 1 AND a.stalled = 0)`,
-        participant,
-      ).one().n === 0;
-    const retryAt = this.retryAt(participant);
-    const limited = retryAt > now;
-    const gap = this.gapMs(participant);
-    const lastWake = this.sql.exec<{ last_wake_at: number }>("SELECT last_wake_at FROM participants WHERE name = ?", participant).toArray()[0]?.last_wake_at ?? 0;
-    const gapUntil = gap > 0 && lastWake > 0 ? lastWake + gap : 0;
-    if (gap > 0 && !owner && !urgent && this.find(sender)?.kind === "agent" && /^\s*FYI:/i.test(message.text)) return;
-    const first =
-      this.sql.exec<{ first: number | null }>("SELECT min(at) AS first FROM wake_queue q WHERE q.participant = ? AND q.delivered = 0", participant).one().first ?? message.at;
-    let dueAt = limited ? retryAt : urgent ? now : busy ? now + 24 * 3_600_000 : Math.min(first + BATCH_MAX_MS, now + BATCH_MS);
-    if (!limited && !urgent && !owner && gapUntil > now) dueAt = Math.max(dueAt, gapUntil);
-    const pending = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ? AND delivered = 0", participant).one().n;
-    const batchId = pending > 1 ? "" : crypto.randomUUID();
-    this.sql.exec(
-      `INSERT INTO wake_batch(participant, due_at, retry_at, tries, failed, sent_at, batch_id) VALUES (?, ?, ?, 0, 0, 0, ?)
-       ON CONFLICT(participant) DO UPDATE SET due_at = excluded.due_at,
-         retry_at = excluded.retry_at,
-         tries = CASE WHEN excluded.batch_id = '' THEN wake_batch.tries ELSE 0 END,
-         sent_at = CASE WHEN excluded.batch_id = '' THEN wake_batch.sent_at ELSE 0 END,
-         failed = CASE WHEN excluded.batch_id = '' THEN wake_batch.failed ELSE 0 END,
-         batch_id = CASE WHEN excluded.batch_id = '' THEN wake_batch.batch_id ELSE excluded.batch_id END`,
-      participant,
-      dueAt,
-      limited ? retryAt : 0,
-      batchId,
-    );
-  }
-
-  private async handoffTurns(rung: Set<string>): Promise<void> {
-    const now = Date.now();
+  /** Passes each unread turn to the next agent, and drops the wake of the one that lost it so both do not answer. */
+  private handoffTurns(): void {
     const due = this.sql
       .exec<{ chat_id: string; message_id: number; participant: string; candidates: string; idx: number; sender: string; text: string; at: number }>(
-        `SELECT h.chat_id, h.message_id, h.participant, h.candidates, h.idx, q.sender, q.text, q.at
-         FROM turn_handoff h
-         JOIN wake_queue q ON q.chat_id = h.chat_id AND q.message_id = h.message_id
-         WHERE h.deadline_at > 0 AND h.deadline_at <= ?
-           AND EXISTS (SELECT 1 FROM asks a WHERE a.chat_id = h.chat_id AND a.message_id = h.message_id AND a.target = h.participant AND a.read_at IS NULL)`,
-        now,
+        `SELECT h.chat_id, h.message_id, h.participant, h.candidates, h.idx, q.sender, q.text, q.at ${OPEN_TURNS} AND h.deadline_at <= ?`,
+        Date.now(),
       )
       .toArray();
     for (const row of due) {
+      const { chat_id, message_id, participant } = row;
       const candidates = JSON.parse(row.candidates) as string[];
-      const nextIdx = row.idx + 1;
-      const next = candidates[nextIdx];
-      this.sql.exec("DELETE FROM turn_handoff WHERE chat_id = ? AND message_id = ?", row.chat_id, row.message_id);
-      if (!next) continue;
-      this.sql.exec("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND target = ?", row.chat_id, row.message_id, row.participant);
-      this.sql.exec(
-        "INSERT OR IGNORE INTO asks(chat_id, message_id, target, asker, at, shared) VALUES (?, ?, ?, ?, ?, 1)",
-        row.chat_id,
-        row.message_id,
-        next,
-        row.sender,
-        row.at,
-      );
-      this.sql.exec(
-        "INSERT OR REPLACE INTO turn_handoff(chat_id, message_id, participant, candidates, idx, deadline_at) VALUES (?, ?, ?, ?, ?, 0)",
-        row.chat_id,
-        row.message_id,
-        next,
-        row.candidates,
-        nextIdx,
-      );
-      this.queueWake(row.chat_id, next, row.sender, { id: row.message_id, text: row.text, at: row.at }, row.sender.toLowerCase() === "owner");
-      if (!this.claim(rung, next)) continue;
-      const hook = this.webhook(next)[0];
-      if (hook && !this.rateLimited(next) && !this.wakeGapOn(next)) {
-        try {
-          await this.sendBatch(next, false, rung);
-        } catch (error) {
-          console.error(JSON.stringify({ event: "turn_handoff_failed", participant: next, error: String(error) }));
-        }
-      }
+      const able = (name: string) => this.canAccess(chat_id, name) && this.webhook(name).length > 0 && !this.rateLimited(name);
+      const idx = candidates.findIndex((name, i) => i > row.idx && able(name));
+      const next = candidates[idx];
+      this.sql.exec("DELETE FROM turn_handoff WHERE chat_id = ? AND message_id = ?", chat_id, message_id);
+      if (!next) continue; // nobody else can: it stays with this agent, which is rung again as usual
+      this.sql.exec("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND target = ?", chat_id, message_id, participant);
+      this.sql.exec("DELETE FROM wake_queue WHERE chat_id = ? AND message_id = ? AND participant = ?", chat_id, message_id, participant);
+      this.sql.exec("INSERT OR IGNORE INTO asks(chat_id, message_id, target, asker, at, shared) VALUES (?, ?, ?, ?, ?, 1)", chat_id, message_id, next, row.sender, Date.now());
+      this.sql.exec("INSERT INTO turn_handoff(chat_id, message_id, participant, candidates, idx, deadline_at) VALUES (?, ?, ?, ?, ?, ?)", chat_id, message_id, next, row.candidates, idx, this.turnDeadline(next));
+      this.doorbells(chat_id, row.sender, [next], false, { id: message_id, text: row.text, at: row.at });
     }
-    if (due.length) void this.schedule();
   }
 
   /** Every open ask in a chat. */
@@ -1288,14 +1217,17 @@ export class Directory extends DurableObject<Env> {
       // Only the message it replies to, or the newest it owed: an earlier one may fit another agent.
       const settled = replyTo ?? answered.at(-1)?.message_id ?? 0;
       const others = this.sql.exec<{ target: string }>("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND shared = 1 RETURNING target", chatId, settled).toArray();
-      for (const { target } of others) this.release(target);
+      for (const { target } of others) {
+        this.sql.exec("DELETE FROM wake_queue WHERE chat_id = ? AND message_id = ? AND participant = ? AND delivered = 0", chatId, settled, target);
+        this.release(target);
+      }
     }
     const askers = answered.map((a) => a.asker);
     // An agent's update asks for nothing back, nor does its answer unless it also asks a question. Otherwise two agents would owe each other forever.
     const asksBack = fromPerson || !/^\s*(FYI|ANSWER|DONE)\b/i.test(text) || (/^\s*ANSWER\b/i.test(text) && /\?(\s|$)/.test(text));
     if (guest || !asksBack) return askers;
 
-    const asked = named.length || !fromPerson ? named : turnAsk ? [turnAsk] : members;
+    const asked = named.length || !fromPerson ? named : members;
     const shared =
       turnAsk || (asked === members && this.sql.exec("SELECT 1 FROM areas WHERE chat_id = ? LIMIT 1", chatId).toArray().length > 0) ? 1 : 0;
     for (const target of asked) {
@@ -1593,20 +1525,13 @@ export class Directory extends DurableObject<Env> {
     // Owner's yes to a plan or a leader: the server acts on it, so nobody is woken or asked.
     if (quiet) return;
     const members = this.sql.exec<{ participant: string }>("SELECT participant FROM members WHERE chat_id = ?", chatId).toArray().map((m) => m.participant);
-    const agents = members.filter((name) => this.find(name)?.kind === "agent");
-    const agentNamed = mentioned(text, agents);
-    const noAgentMention = fromPerson && agentNamed.length === 0;
-    let named = [...agentNamed];
-    if (!noAgentMention && fromPerson && !named.length) {
-      const leader = this.leaderToWake(chatId, sender);
-      if (leader) named.push(leader);
-    }
+    const named = mentioned(text, [...members, "Owner"]);
     if (replied && replied !== sender && members.includes(replied) && !named.includes(replied)) named.push(replied);
-    const turnAsk = noAgentMention ? this.pickTurn(chatId, messageId, text, sender).pick : null;
+    // Naming an agent, or replying to one, says who it is for. Otherwise one agent gets the turn.
+    const turnAsk = fromPerson && !named.some((name) => this.find(name)?.kind === "agent") ? this.pickTurn(chatId, messageId, text, sender) : null;
+    if (turnAsk) named.push(turnAsk);
     const askers = this.track(sent, members, named, turnAsk);
     if (guest) return;
-    const wakeNamed = noAgentMention && turnAsk ? [turnAsk] : named;
-    const everyone = fromPerson && !wakeNamed.length && !turnAsk;
-    this.doorbells(chatId, sender, [...new Set([...wakeNamed, ...askers])], everyone, { id: messageId, text, at });
+    this.doorbells(chatId, sender, [...named, ...askers], fromPerson && !named.length, { id: messageId, text, at });
   }
 }

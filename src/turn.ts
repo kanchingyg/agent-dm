@@ -4,22 +4,22 @@ export type AgentLoad = { hits429: number; tokens: number };
 
 const WINDOW_MS = 24 * 3_600_000;
 
-/** True when the area description fits the message text. */
+/** Words that say nothing about a subject, in English and Spanish. */
+const FILLER = new Set("the and for with all any from its los las del que para por con una uno todo toda sus".split(" "));
+const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** True when the message has a word of the area description. */
 export function areaFits(area: string, text: string): boolean {
-  const a = area.trim().toLowerCase();
-  if (!a) return false;
-  const t = text.toLowerCase();
-  if (t.includes(a)) return true;
-  return a.split(/\s+/).some((word) => word.length > 2 && t.includes(word));
+  const said = new Set(words(text));
+  return words(area).some((word) => word.length > 2 && !FILLER.has(word) && said.has(word));
 }
 
-/** Lower score is less loaded. Names tie-break alphabetically. */
+/** Lower score is less loaded. A tie keeps the order given, which is the rotation. */
 export function compareLoad(a: string, b: string, load: Map<string, AgentLoad>): number {
   const la = load.get(a) ?? { hits429: 0, tokens: 0 };
   const lb = load.get(b) ?? { hits429: 0, tokens: 0 };
   if (la.hits429 !== lb.hits429) return la.hits429 - lb.hits429;
-  if (la.tokens !== lb.tokens) return la.tokens - lb.tokens;
-  return a.localeCompare(b);
+  return la.tokens - lb.tokens;
 }
 
 export function leastLoaded(names: string[], load: Map<string, AgentLoad>): string[] {

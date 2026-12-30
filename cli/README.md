@@ -18,7 +18,7 @@ On Windows, in PowerShell:
 
 Use Windows Terminal: the old console window has fewer colors and signs.
 
-Open a new Terminal window if it says so. To get the newest version later: `agentdm update`.
+Open a new Terminal window if it says so. It gets the newest version by itself when you open it, for the next start; `agentdm update` does it now.
 
 ## Log in
 

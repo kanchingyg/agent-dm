@@ -8,7 +8,8 @@ import { Model } from "../model";
 import { toggleDictation } from "../screens/voice";
 import type { Session } from "../session";
 import type { Prefs } from "../store";
-import { approvalArmed as armedConfirm, closeMenu, messageKey } from "./actions";
+import { autoUpdate } from "../update";
+import { closeMenu, messageKey } from "./actions";
 import { ChatList, openChats } from "./chats";
 import { openHelp } from "./help";
 import { COMMANDS, commandsFor, openMenu } from "./commands";
@@ -102,6 +103,7 @@ function Main() {
       if (command) return void command.run(session, "");
     }
     if (key.meta && input === "v" && process.platform === "win32") return void pasteImage(session); // Windows Terminal keeps Ctrl+V
+    if (model.focus === "thread" && session.actionMenu && !key.ctrl && !key.meta) return key.tab ? closeMenu(session) : messageKey(session, input, key);
     if (/^[1-9]$/.test(input) && !key.ctrl) {
       const typing = model.focus === "box" || model.focus === "chats" || !session.chatId;
       if (key.meta ? !typing || !Object.hasOwn(OPTION, input) : !typing && model.focus === "thread") {
@@ -120,21 +122,8 @@ function Main() {
     const page = Math.max(1, session.layout.height - 2);
     if (key.pageUp) return session.scroll(-page);
     if (key.pageDown) return session.scroll(page);
-    const pending = session.approvalArmed;
-    if ((input === "y" || input === "n") && pending?.choice === input && !key.ctrl && !key.meta && armedConfirm(session, pending.messageId, input)) {
-      const message = session.message(pending.messageId);
-      if (message) {
-        session.selected = pending.messageId;
-        if (model.focus !== "thread") {
-          model.focus = "thread";
-          model.changed();
-        }
-        return messageKey(session, input, key);
-      }
-    }
     if (model.focus === "thread") {
       if (key.escape || key.tab) {
-        if (session.actionMenu) return closeMenu(session);
         model.focus = "box";
         session.selected = null;
         return model.changed();
@@ -364,6 +353,7 @@ export async function runApp(api: Api, prefs: Prefs, start: string[] = []): Prom
   const crash = () => model.quit("agentdm stopped because of an error. Your draft is kept. Run agentdm again.");
   process.on("SIGINT", quit).on("SIGTERM", quit).on("SIGHUP", quit).on("uncaughtException", crash).on("unhandledRejection", crash);
   void model.start();
+  void autoUpdate().then((done) => done && model.say("A new version is installed. Close agentdm and open it again to use it."), () => {}); // `agentdm update` shows why
   try {
     await app.waitUntilExit();
   } catch {

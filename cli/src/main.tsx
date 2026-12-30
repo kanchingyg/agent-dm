@@ -4,10 +4,8 @@ import pkg from "../package.json";
 import { Api, describe, Notice } from "./api";
 import { loadKey } from "./keychain";
 import { connect, currentUrl, login, logout, saveUrl, Usage } from "./login";
-import { powershell } from "./mac/windows";
 import { loadPrefs, MOST_PANES } from "./store";
 
-const INSTALL = "https://raw.githubusercontent.com/kanchingyg/agent-dm/main/cli/install";
 const HELP = `agentdm ${pkg.version}: agent DM in the terminal
 
   agentdm                     open the app
@@ -52,19 +50,10 @@ function whole(text: string | undefined, most: number, problem: string): number 
 
 async function openApp(wanted: string[] = []): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Usage("The app needs a terminal.");
-  const { ensureDraftDirs, syncOutbox } = await import("./outbox");
-  const { startupUpdate } = await import("./update");
-  ensureDraftDirs();
   const url = currentUrl(loadPrefs());
   const key = loadKey();
   const api = url && key ? new Api(url, key) : await login().then((made) => new Api(made.url, made.key));
   const prefs = loadPrefs();
-  try {
-    await syncOutbox(api, prefs);
-  } catch (error) {
-    console.error(`agentdm: ${describe(error)}`);
-  }
-  void startupUpdate();
   const { findChat } = await import("./plain");
   const chats = wanted.length ? await api.chats() : [];
   const start = wanted.map((one) => findChat(chats, one).id);
@@ -161,11 +150,8 @@ async function run([command, ...args]: string[]): Promise<number> {
     }
     case "update": {
       parse(args, {}, 0, "update");
-      const command = process.platform === "win32"
-        ? powershell(`[Net.ServicePointManager]::SecurityProtocol = "Tls12"; Invoke-RestMethod -UseBasicParsing ${INSTALL}.ps1 | Invoke-Expression`)
-        : { cmd: ["/bin/bash", "-c", `set -o pipefail; curl -fsSL ${INSTALL}.sh | bash`] };
-      const done = await Bun.spawn({ ...command, stdio: ["ignore", "inherit", "inherit"] }).exited;
-      if (done) throw new Notice("The update did not finish. The version you had still works.");
+      const { install } = await import("./update");
+      if (!(await install("inherit"))) throw new Notice("The update did not finish. The version you had still works.");
       return 0;
     }
     default:

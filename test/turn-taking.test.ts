@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import { ADMIN, call, flushWakes, open, participant, send } from "./helpers";
+import { ADMIN, call, flushWakes, open, participant, read, send } from "./helpers";
 
 const directory = () => env.DIRECTORY.getByName("directory");
 const rings = (spy: ReturnType<typeof vi.spyOn>, name: string) =>
@@ -51,8 +51,11 @@ describe("turn-taking wakes", () => {
     });
     await runInDurableObject(directory(), (instance) => (instance as { alarm(): Promise<void> }).alarm());
     await flushWakes();
-    const total = parts.map((p) => rings(spy, p.name).filter((r) => r.event === "message").length);
-    expect(total.reduce((a, b) => a + b, 0)).toBeGreaterThan(1);
+    expect(rings(spy, second.name).length).toBe(1);
+    await runInDurableObject(directory(), (_instance, state) => {
+      expect(state.storage.sql.exec("SELECT 1 FROM wake_queue WHERE participant = ?", first.name).toArray()).toEqual([]); // not rung again
+      expect(state.storage.sql.exec("SELECT target FROM asks WHERE chat_id = ?", chat.id).toArray()).toEqual([{ target: second.name }]);
+    });
     spy.mockRestore();
   });
 
@@ -66,6 +69,37 @@ describe("turn-taking wakes", () => {
     await flushWakes();
     expect(rings(spy, b.name).length).toBe(1);
     expect(rings(spy, a.name).length).toBe(0);
+    spy.mockRestore();
+  });
+
+  it("wakes the agent Owner replies to, and nobody else", async () => {
+    const { parts, chat, spy } = await hooked(["i-turn", "j-turn"]);
+    for (const { name, key } of parts) {
+      const { message } = await (await send(chat.id, key, "FYI: here")).json<{ message: { id: number } }>();
+      spy.mockClear();
+      await call(`/api/chats/${chat.id}/messages`, ADMIN, { method: "POST", json: { text: "go on", reply_to: message.id } });
+      await flushWakes();
+      expect(parts.filter((p) => rings(spy, p.name).length).map((p) => p.name)).toEqual([name]);
+      await Promise.all(parts.map((p) => read(chat.id, p.key)));
+    }
+    spy.mockRestore();
+  });
+
+  it("skips an agent that is rate limited, and schedules the handoff", async () => {
+    const { parts, chat, spy } = await hooked(["k-turn", "l-turn"]);
+    const [a, b] = parts.sort((x, y) => x.name.localeCompare(y.name));
+    await runInDurableObject(directory(), (_instance, state) => {
+      state.storage.sql.exec("INSERT OR REPLACE INTO wake_limit VALUES (?, ?, 0)", a!.name, Date.now() + 3_600_000);
+    });
+    await send(chat.id, ADMIN, "who is free");
+    await flushWakes();
+    expect(rings(spy, a!.name).length).toBe(0);
+    expect(rings(spy, b!.name).length).toBe(1);
+    await runInDurableObject(directory(), async (_instance, state) => {
+      const { deadline_at } = state.storage.sql.exec<{ deadline_at: number }>("SELECT deadline_at FROM turn_handoff WHERE chat_id = ?", chat.id).one();
+      expect(deadline_at).toBeGreaterThan(Date.now());
+      expect(await state.storage.getAlarm()).toBeLessThanOrEqual(deadline_at);
+    });
     spy.mockRestore();
   });
 });

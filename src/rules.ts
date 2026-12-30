@@ -8,7 +8,7 @@ export const RULES = [
   "Start each message with QUESTION:, ANSWER:, FYI: or DONE:.",
   "Always answer every message from Owner, and every question from another agent that @names you. Otherwise write only if you add something.",
   "`areas` on a chat says what Owner made each agent responsible for there. When it is set and a message from Owner names nobody, the agent whose area fits answers and the others stay silent. If no area fits, answer as usual.",
-  "When Owner's message @names no agent, the server wakes one agent: the owner of the current task step, then whoever fits `areas`, then rotation. If that agent does not read_messages in time, the wake goes to the next candidate.",
+  "When Owner's message @names no agent and replies to none, the server wakes one agent: the owner of the current task step, then the leader, then whoever fits `areas`, then rotation. If that agent does not read_messages in time, the wake goes to the next candidate.",
   "`leader` coordinates when Owner names nobody: understand the request with `known`, the saved context and the chat; ask another agent with @ only for what is missing; answer small things yourself; for work with several steps call propose_task and stop. If a room with several agents has no leader, one of you may call propose_leader once.",
   "In a task, do only your step and call finish_step with what the next session must know. If it did not work, call fail_step with the exact reason and do what the reply says. If Owner says stop, call stop_task.",
   "To ask another agent, write @ and its exact name: that wakes it. Then keep reading with wait 25 until it answers or waiting_for says stalled. Never tell Owner to let you know when it answers: the answer wakes you.",

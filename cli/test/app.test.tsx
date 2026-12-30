@@ -131,7 +131,7 @@ test("a card takes selecting it and the same key twice", async () => {
   await type(ESC);
   await settle(80);
   expect(model.session.selected).toBe(3);
-  await type("y", "r", ESC);
+  await type("y", "e", ESC);
   await settle(80);
   await type("y", "n");
   expect(answers()).toEqual([]);
@@ -265,11 +265,45 @@ test("armed No survives switching panes", async () => {
   await until("Push abc to main");
   await settle(80);
   expect(model.session.approvalArmed?.choice).toBe("n");
-  await type(ESC);
-  await settle(80);
   await type("n");
   await settle(120);
   expect(answers()).toEqual([{ method: "PUT", path: "/api/chats/c1/messages/3/approval", body: { yes: false } }]);
+});
+
+test("a half given Yes is not sent by typing in the box, nor from another message", async () => {
+  await type(ESC, "y", "\t", "y");
+  expect(model.session.box.text).toBe("y");
+  await type(ESC, "\x1b[A", "\x1b[A", "y");
+  expect(model.session.selected).not.toBe(3);
+  expect(answers()).toEqual([]);
+});
+
+test("Enter opens the menu under the message, arrows move in it, and r replies", async () => {
+  await type(ESC, "\r");
+  await until("▸ Reply");
+  expect(stripANSI(frame)).toContain("QUESTION: Push it?");
+  await type("\x1b[B");
+  await until("▸ React");
+  expect(model.session.selected).toBe(3);
+  await type("\r");
+  await until("▸ 👍");
+  await type("\r");
+  expect(model.session.actionMenu).toBeNull();
+  expect(backend.calls.some((call) => call.path.endsWith("/messages/3/reaction") || JSON.stringify(call.body ?? "").includes("👍"))).toBe(true);
+  await type("\r", ESC);
+  expect(model.session.actionMenu).toBeNull();
+  expect(model.focus).toBe("thread");
+  await type("r");
+  expect(model.session.reply?.id).toBe(3);
+  expect(model.focus).toBe("box");
+});
+
+test("the menu is on screen in a small window, and an item can be clicked", async () => {
+  await resize(80, 16);
+  await type(ESC, "\r");
+  await until("▸ Reply");
+  await mouse("React");
+  await until("▸ 👍");
 });
 
 test("a card takes two separate clicks on Yes, and a double click is not a yes", async () => {

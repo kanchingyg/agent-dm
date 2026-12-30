@@ -76,6 +76,7 @@ describe("turn.areaFits", () => {
   it("matches area words in the message", () => {
     expect(areaFits("review", "please review the patch")).toBe(true);
     expect(areaFits("billing", "hello")).toBe(false);
+    expect(areaFits("server and tests", "fix the android app and ship")).toBe(false);
   });
 });
 

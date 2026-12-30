@@ -2,7 +2,7 @@ import { Box } from "ink";
 import { fit, ground, type Line, lineWidth } from "../lines";
 import type { Session } from "../session";
 import { keyAt, type MouseEvent } from "../mouse";
-import { approvalArmed, messageKey } from "./actions";
+import { approvalArmed, closeMenu, menuActions, messageKey } from "./actions";
 import { type Item, Lines, List, useModel, Zone } from "./kit";
 import { layoutOf, turnsOf } from "./message";
 
@@ -15,7 +15,11 @@ export function Thread({ session, width: size, height }: { session: Session; wid
     const text = session.loaded ? "No messages yet. Write one, then ask each agent to check its inbox." : "Loading…";
     return <Lines lines={[[], [{ t: `  ${fit(text, size - 3)}`, c: theme.muted }]]} width={size} height={height} />;
   }
-  const offset = session.offset;
+  // An open menu is drawn under its message, so the view moves down to the line under its cursor.
+  const menu = session.actionMenu;
+  const under = menu && session.layout.starts.find((start) => start.id === menu.messageId);
+  const cursor = under ? under.to - 2 - menuActions(session).length + menu.pick : 0;
+  const offset = under ? Math.min(Math.max(session.offset, under.to - height), Math.max(0, cursor - 1)) : session.offset;
   const last = Math.max(0, lines.length - height);
   const thumb = last ? Math.max(1, Math.round((height * height) / lines.length)) : 0;
   const from = last ? Math.round((offset / last) * (height - thumb)) : 0;
@@ -37,6 +41,7 @@ export function Thread({ session, width: size, height }: { session: Session; wid
     const pending = session.approvalArmed;
     const armedHere = (key === "y" || key === "n") && pending?.messageId === block.id && pending.choice === key && approvalArmed(session, block.id, key);
     if ((key === "y" || key === "n") && quick && (!armedHere || Date.now() - pending!.at < 400)) return; // a double click is not a yes
+    if (session.actionMenu && (!key || session.actionMenu.messageId !== block.id)) return closeMenu(session);
     if (key) messageKey(session, key, {});
     else if (again) messageKey(session, "", { return: true });
   };

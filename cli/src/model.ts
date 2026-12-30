@@ -179,8 +179,13 @@ export class Model {
   get session(): Session {
     return this.panes[this.active]!;
   }
-  #touchArmed(pane: Session): void {
-    if (pane.approvalArmed) pane.approvalArmed = { ...pane.approvalArmed, at: Date.now() };
+  /** Coming back to a chat with a Yes or No half given goes back to its card, never to the box, where the key is text. */
+  #backToCard(): void {
+    const { session } = this;
+    if (!session.approvalArmed) return;
+    session.approvalArmed = { ...session.approvalArmed, at: Date.now() };
+    session.selected = session.approvalArmed.messageId;
+    this.focus = "thread";
   }
   open(chatId: string | null): Session {
     for (const pane of this.panes) pane.actionMenu = null;
@@ -188,7 +193,7 @@ export class Model {
     this.focus = "box";
     if (shown >= 0) {
       this.active = shown;
-      this.#touchArmed(this.panes[shown]!);
+      this.#backToCard();
     }
     else {
       this.session.close();
@@ -221,7 +226,6 @@ export class Model {
     this.panes = [...this.panes, new Session(this, chatId)];
     this.active = this.panes.length - 1;
     this.focus = "box";
-    this.#touchArmed(this.session);
     void this.session.start();
     this.#rememberPlace();
   }
@@ -234,7 +238,7 @@ export class Model {
   }
   switchPane(): void {
     this.active = (this.active + 1) % this.panes.length;
-    this.#touchArmed(this.session);
+    this.#backToCard();
     this.changed();
   }
   #rememberPlace(): void {

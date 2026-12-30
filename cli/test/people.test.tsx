@@ -20,13 +20,13 @@ const KEY = "made-up-key";
 const source = readFileSync(join(import.meta.dir, "../../public/app.js"), "utf8");
 const part = (from: string, to: string) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
 let shown: Row[] = [];
-const web = new Function("location", "showRows", "matchMedia", "confirm", "guard", "$", "api", `
+const web = new Function("location", "showRows", "matchMedia", "ask", "guard", "$", "api", `
   ${part("const setupText", "// Only the steps")}
   ${part("function showKey(", "function showRows(")}
   ${part("function invitePrompt(", "function createInvite(")}
   ${part("const installHooks", "/* ---------- wiring")}
   return { setupText, showKey, invitePrompt, setUpRecording };`)(
-  { origin: ORIGIN }, (_: string, rows: Row[]) => (shown = rows), () => ({ matches: true }), () => true, (_: unknown, __: string, run: () => Promise<void>) => run(), () => null, async () => ({ key: KEY }));
+  { origin: ORIGIN }, (_: string, rows: Row[]) => (shown = rows), () => ({ matches: true }), async () => true, (_: unknown, __: string, run: () => Promise<void>) => run(), () => null, async () => ({ key: KEY }));
 
 test("setup texts are the web app's", async () => {
   expect(setupText("Ana")).toBe(web.setupText("Ana"));

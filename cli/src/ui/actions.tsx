@@ -1,10 +1,11 @@
 import { copy, openLink } from "../mac/system";
 import type { Press } from "../edit";
+import { fit, type Line } from "../lines";
 import { openImage } from "../screens/image";
 import { openFile, openReader } from "../screens/room";
 import type { Session } from "../session";
 import { type Compaction, type Emoji, type Message, REACTIONS } from "../types";
-import { confirm, useModel } from "./kit";
+import { confirm } from "./kit";
 import { approvalOf, canResend, canRetry, cardState, compactionAt, footers, isLong, taskOf } from "./message";
 
 export type Action = { id: string; title: string; run: () => unknown };
@@ -55,7 +56,7 @@ export const menuActions = (session: Session): Action[] => {
 };
 
 const reply = (session: Session, message: Message) => {
-  closeMenu(session);
+  session.approvalArmed = null;
   session.setReply(message);
   session.model.focus = "box";
   session.model.changed();
@@ -63,7 +64,6 @@ const reply = (session: Session, message: Message) => {
 const copyText = (session: Session, message: Message) => {
   copy(message.text);
   session.model.say("Copied.");
-  closeMenu(session);
 };
 const stalled = (session: Session, id: number) => (footers(session).get(id)?.asks ?? []).filter((ask) => ask.state === "stalled");
 
@@ -82,6 +82,7 @@ export function approvalArmed(session: Session, messageId: number, choice: "y" |
   return !!armed && armed.messageId === messageId && armed.choice === choice && Date.now() - armed.at < 6_000;
 }
 
+/** Yes or No counts once and cannot be taken back, so the same key must come twice in a row. */
 function tryApproval(session: Session, message: Message, input: "y" | "n"): void {
   const card = approvalOf(session, message);
   const task = taskOf(session, message.id);
@@ -125,10 +126,7 @@ export function reactActions(session: Session, message: Message): Action[] {
   return REACTIONS.map((emoji: Emoji) => ({
     id: emoji,
     title: `${emoji}${mine === emoji ? "  take it back" : ""}`,
-    run: () => {
-      closeMenu(session);
-      void session.react(message.id, emoji);
-    },
+    run: () => session.react(message.id, emoji),
   }));
 }
 
@@ -139,8 +137,9 @@ export function messageKey(session: Session, input: string, key: Press): void {
   if (!message || key.ctrl || key.meta) return;
 
   if (session.actionMenu) {
-    if (key.escape) return closeMenu(session);
     const actions = menuActions(session);
+    if (key.escape || !actions.length || session.actionMenu.messageId !== message.id) return closeMenu(session);
+    const clicked = /^#(\d+)$/.exec(input)?.[1];
     if (key.upArrow || input === "k") {
       session.actionMenu.pick = (session.actionMenu.pick + actions.length - 1) % actions.length;
       return model.changed();
@@ -149,18 +148,26 @@ export function messageKey(session: Session, input: string, key: Press): void {
       session.actionMenu.pick = (session.actionMenu.pick + 1) % actions.length;
       return model.changed();
     }
-    if (key.return) {
-      session.actionMenu.pick = Math.min(session.actionMenu.pick, actions.length - 1);
-      actions[session.actionMenu.pick]!.run();
-      return;
+    if (key.return || clicked) {
+      const action = actions[Math.min(Number(clicked ?? session.actionMenu.pick), actions.length - 1)]!;
+      closeMenu(session); // first, because React opens its own
+      return void action.run();
     }
-    if (input === "r" && session.actionMenu.mode === "main") return openReactMenu(session, message.id);
+    if (session.actionMenu.mode === "main" && input === "r") {
+      closeMenu(session);
+      return reply(session, message);
+    }
+    if (session.actionMenu.mode === "main" && input === "e") return openReactMenu(session, message.id);
     if (input === "y" || input === "n") return tryApproval(session, message, input);
     return;
   }
 
-  if (key.return) return openActionMenu(session, message.id);
-  if (input === "r") return openReactMenu(session, message.id);
+  if (key.return) {
+    session.approvalArmed = null;
+    return openActionMenu(session, message.id);
+  }
+  if (input === "r") return reply(session, message);
+  if (input === "e") return openReactMenu(session, message.id);
   if (input === "c" && message.text) return copyText(session, message);
   if (input === " " && isLong(message.text)) return toggleLong(session, message.id);
   const compaction = compactionAt(session, message.id);
@@ -180,17 +187,17 @@ export function messageKey(session: Session, input: string, key: Press): void {
 }
 
 /** Drawn under a selected message. */
-export function menuLines(session: Session, message: Message, inner: number): import("../lines").Line[] {
+export function menuLines(session: Session, message: Message, inner: number): Line[] {
   if (!session.actionMenu || session.actionMenu.messageId !== message.id) return [];
   const { theme } = session.model;
   const actions = menuActions(session);
   const title = session.actionMenu.mode === "react" ? "React" : "Actions";
   const pick = Math.min(session.actionMenu.pick, Math.max(0, actions.length - 1));
-  const rows: import("../lines").Line[] = [[{ t: `  ${title}`, c: theme.accent, b: true }]];
+  const rows: Line[] = [[{ t: `  ${title}`, c: theme.accent, b: true }]];
   actions.forEach((action, i) => {
     const on = i === pick;
-    rows.push([{ t: on ? "▸ " : "  ", c: theme.link }, { t: action.title.slice(0, inner - 2), c: on ? theme.fg : theme.muted, b: on }]);
+    rows.push([{ t: on ? "▸ " : "  ", c: theme.link, k: `#${i}` }, { t: fit(action.title, inner - 4), c: on ? theme.fg : theme.muted, b: on, k: `#${i}` }]);
   });
-  rows.push([{ t: "  Esc close · Enter run", c: theme.muted }]);
+  rows.push([{ t: "  ↑↓ choose · Enter run · Esc close", c: theme.muted }]);
   return rows;
 }

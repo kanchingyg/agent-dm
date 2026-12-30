@@ -322,10 +322,6 @@ export class Session {
       void this.model.refresh();
     } catch (error) {
       // Never sent again by itself: it may have arrived, and twice is worse than late.
-      if (this.chatId && error instanceof ApiError && error.status === 0) {
-        const { stashFailedSend } = await import("./outbox");
-        stashFailedSend(this.chatId, { text: this.box.text, notes: this.notes, shots: this.shots, reply: this.reply });
-      }
       this.model.say(`${describe(error)} Your message is still here. Press Enter to try again.`, true);
     } finally {
       this.sending = false;
