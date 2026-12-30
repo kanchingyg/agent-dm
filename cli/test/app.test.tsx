@@ -143,6 +143,20 @@ test("a replaced card cannot be answered, and a refused one can be sent again", 
   expect([cardState(card), cardState({ ...card, answer: "no" }), cardState({ ...card, replaced_by: 9 })].map(canResend)).toEqual([false, true, false]);
 });
 
+test("a step that waits for a lesson says so, and can be tried again", async () => {
+  const step = { n: 1, title: "Build", done_when: "tests pass", who: "Duet", status: "held", failed: 3, recurred: 1, failures: [{ by: "Duet", reason: "disk full", at: "2026-01-01T00:00:00Z" }] };
+  Object.assign(model.session.marks, { tasks: [{ id: 7, message_id: 3, by: "Duet", goal: "g", done_when: "d", status: "active", steps: [step] }] });
+  model.session.selected = 3;
+  model.focus = "thread";
+  model.changed();
+  await until("Waiting for a lesson");
+  expect(frame).toContain("failed 3×");
+  expect(frame).toContain("1 after a lesson");
+  expect(frame).toContain("Step 1 of 1");
+  await type("t");
+  expect(backend.calls).toContainEqual({ method: "POST", path: "/api/chats/c1/tasks/7", body: { action: "retry" } });
+});
+
 for (const columns of [120, 80, 50]) {
   test(`at ${columns} columns the chat list is one key away and nothing is wider than the window`, async () => {
     await type("my draft");

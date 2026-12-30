@@ -201,6 +201,7 @@ describe("autocompact", () => {
       await read(chat.id, a.key, "?after=0&limit=200");
       expect((await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "FYI: here", files: [{ name: "report.md", text }] } })).status).toBe(201);
       await call(`/api/chats/${chat.id}`, ADMIN, { method: "PATCH", json: { context: "Sell shoes" } });
+      for (const kind of ["lesson", "fact"]) await call(`/api/chats/${chat.id}/facts`, a.key, { method: "POST", json: { kind, claim: "Shoes", value: kind } });
       const before = (await marks()) as unknown as { seen: object };
       const size = await (await call(`/api/chats/${chat.id}/context`, ADMIN)).json<ContextSize>();
       expect(((await marks()) as unknown as { seen: object }).seen).toEqual(before.seen);
@@ -209,6 +210,8 @@ describe("autocompact", () => {
       expect(chars.messages).toBe(JSON.stringify(got.messages).length);
       expect(chars.summary).toBe(JSON.stringify(got.summary).length);
       expect(chars.saved_context).toBe(JSON.stringify("Sell shoes").length);
+      expect(chars.fixed).toBe(JSON.stringify(got.fixed).length);
+      expect(chars.memory).toBe(JSON.stringify(got.ledger).length);
       expect(chars.files).toBeGreaterThan(text.length);
       expect(chars.files).toBeLessThan(text.length + 300);
       expect(chars.rules).toBe((await (await call("/api/inbox", b.key)).json<{ rules: string }>()).rules.length);

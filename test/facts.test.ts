@@ -1,6 +1,8 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ADMIN, call, open, participant, read, send } from "./helpers";
+import { runInDurableObject } from "cloudflare:test";
+import { FIXED_CHARS, type Fixed } from "../src/facts";
+import { ADMIN, call, flushWakes, open, participant, read, send } from "./helpers";
 
 type Fact = { id: number; claim: string; value: string; status: string; replaced_by?: number };
 type Saved = { fact: Fact; alike?: { fact: Fact; looks_like: string }[] };
@@ -85,6 +87,70 @@ describe("facts", () => {
     await saved({ claim: "Launch date", value: "March" });
     expect((await list()).conflicts).toHaveLength(1);
     expect((await list("?about=price")).facts.at(-1)!.claim).toBe("Launch date");
+  });
+
+  describe("in the fixed block", () => {
+    const first = async (key = a.key) => (await read(chat.id, key)) as unknown as { fixed?: Fixed; ledger?: Ledger; summary?: object };
+    /** Straight into storage, since saving hundreds one by one only tests the save. */
+    const fill = (rows: { kind: string; claim: string; value?: string }[]) =>
+      runInDurableObject(env.CHAT.getByName(chat.id), (_, state) => rows.forEach((r) => void state.storage.sql.exec("INSERT INTO facts(kind, claim, value, by, created_at) VALUES (?, ?, ?, 'x', 1)", r.kind, r.claim, r.value ?? "v")));
+    const conflict = (x: number, y: number) => runInDurableObject(env.CHAT.getByName(chat.id), (_, state) => void state.storage.sql.exec("INSERT INTO conflicts(a, b) VALUES (?, ?)", x, y));
+
+    it("come first, every decision, and only once", async () => {
+      await send(chat.id, ADMIN, "price?");
+      await fill([...Array.from({ length: 20 }, (_, i) => ({ kind: "decision", claim: `D${i}` })), { kind: "lesson", claim: "L" }, ...Array.from({ length: 12 }, (_, i) => ({ kind: "fact", claim: `F${i}` }))]);
+      await conflict(1, 22);
+      const page = await first();
+      expect(Object.keys(page)[0]).toBe("fixed");
+      expect(page.fixed!.decisions).toHaveLength(20);
+      expect(page.fixed).toMatchObject({ lessons: [{ id: 21 }], conflicts: [[1, 22]], disputed: [{ id: 22, claim: "F0" }] });
+      expect(page.fixed!.left_out).toBeUndefined();
+      const ids = page.ledger!.facts.map((f) => f.id);
+      expect(ids).toHaveLength(8);
+      expect(ids.filter((id) => id <= 22)).toEqual([]);
+      expect(page.ledger).not.toHaveProperty("conflicts");
+      expect((await read(chat.id, a.key, "?after=0"))).not.toHaveProperty("fixed");
+    });
+
+    it("say what did not fit, and list_facts gives exactly that", async () => {
+      await send(chat.id, ADMIN, "hi");
+      await fill([...Array.from({ length: 250 }, (_, i) => ({ kind: "decision", claim: `D${i}`, value: "x".repeat(200) })), { kind: "lesson", claim: "L", value: "x".repeat(300) }]);
+      await conflict(1, 2);
+      const { fixed } = await first();
+      expect(JSON.stringify(fixed).length).toBeLessThan(FIXED_CHARS + 1_000);
+      const seen = fixed!.decisions!.map((d) => d.id);
+      expect(fixed!.left_out).toHaveLength(3);
+      const [, count, before] = /^Decisions left out for size: (\d+)\. .*kind decision, before (\d+)\./.exec(fixed!.left_out![0]!)!;
+      expect(Number(count)).toBe(250 - seen.length);
+      for (let next = Number(before); ; ) {
+        const { facts } = await list(`?kind=decision&before=${next}`);
+        if (!facts.length) break;
+        seen.push(...facts.map((f) => f.id));
+        next = facts.at(-1)!.id;
+      }
+      expect(seen).toEqual(Array.from({ length: 250 }, (_, i) => 250 - i));
+      expect((await list("?before=3")).conflicts).toHaveLength(1);
+    });
+
+    it("reach a wake, but no guest", async () => {
+      const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+      const guest = await (await call(`/api/chats/${chat.id}/invites`, ADMIN, { method: "POST", json: { name: `g-${crypto.randomUUID().slice(0, 8)}`, role: "guest" } })).json<{ key: string }>();
+      await send(chat.id, ADMIN, "Only blue");
+      await saved({ kind: "decision", claim: "Color", value: "blue", message_id: 1 });
+      await call(`/api/participants/${a.name}/webhook`, ADMIN, { method: "PUT", json: { url: `https://hooks.example.com/${a.name}`, token: "t" } });
+      await send(chat.id, ADMIN, `@${a.name} go`);
+      await flushWakes();
+      const wake = String(spy.mock.calls.filter(([url]) => String(url).endsWith(a.name)).at(-1)![1]!.body);
+      const { text, fixed, known } = JSON.parse(wake) as { text: string; fixed: Fixed; known?: Fact[] };
+      spy.mockRestore();
+      expect(fixed.decisions).toMatchObject([{ claim: "Color", message_id: 1 }]);
+      expect(known).toBeUndefined();
+      expect(text.split("Color: blue")).toHaveLength(2);
+      expect(text.indexOf("fixed block (")).toBeLessThan(text.indexOf("title:"));
+      const page = await first(guest.key);
+      expect(page).not.toHaveProperty("fixed");
+      expect(JSON.stringify(page)).not.toContain('"Color"');
+    });
   });
 
   it("come with a new session's first read, but never reach a guest", async () => {

@@ -5,7 +5,7 @@ import { openFile, openReader } from "../screens/room";
 import type { Session } from "../session";
 import { type Compaction, type Emoji, type Message, REACTIONS } from "../types";
 import { confirm, type Item, List, Screen, useModel } from "./kit";
-import { approvalOf, canResend, cardState, compactionAt, footers, isLong, taskOf } from "./message";
+import { approvalOf, canResend, canRetry, cardState, compactionAt, footers, isLong, taskOf } from "./message";
 
 type Action = { id: string; title: string; run: () => unknown };
 const LINK = /https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}]/g;
@@ -19,6 +19,7 @@ function attachments(session: Session, message: Message): Action[] {
     ...(message.files ?? []).map((file) => ({ id: `file${file.id}`, title: `Open ${file.name}`, run: () => openFile(model, session.chatId!, file) })),
     ...[...new Set(sessions)].map((url) => ({ id: url, title: "Open session", run: () => openLink(url) })),
     ...[...new Set(message.text.match(LINK) ?? [])].map((url) => ({ id: url, title: `Open ${url}`, run: () => openLink(url) })),
+    ...(task?.steps ?? []).filter((step) => step.failures).map((step) => ({ id: `failed${step.n}`, title: `Why step ${step.n} failed`, run: () => openReader(model, `Step ${step.n}`, async () => `**${step.title}**\n\n${step.failures!.map((f) => `- ${f.by}${f.after_lesson ? `, after lesson #${f.after_lesson}` : ""}: ${f.reason}`).join("\n")}`) })),
     ...(task?.steps ?? []).filter((step) => step.result).map((step) => ({ id: `result${step.n}`, title: `Result of step ${step.n}`, run: () => openReader(model, `Step ${step.n}`, async () => `**${step.title}**\n\nDone when: ${step.done_when}\n\n${step.result}`) })),
   ];
 }
@@ -72,7 +73,7 @@ export function messageKey(session: Session, input: string, key: Press): void {
   if (input === "a" && card && canResend(cardState(card, taskOf(session, message.id)))) return void session.resend(message.id);
   if (input === "a") return stalled(session, message.id).forEach((ask) => void session.askAgain(ask.target));
   const task = taskOf(session, message.id);
-  if (task?.status === "active" && (input === "x" || (input === "t" && task.steps.some((step) => step.status === "stalled")))) return void session.changeTask(task.id, input === "x" ? "stop" : "retry");
+  if (task?.status === "active" && (input === "x" || (input === "t" && canRetry(task)))) return void session.changeTask(task.id, input === "x" ? "stop" : "retry");
   if ((input === "y" || input === "n") && card && cardState(card, task) === "open") {
     const mark = `${session.chatId} ${message.id} ${input}`;
     if (before?.key === mark && Date.now() - before.at < 6_000) {
@@ -119,7 +120,7 @@ function Actions({ session, message }: { session: Session; message: Message }) {
         ...(approval?.replaced_by ? [{ id: "newer", title: "Go to the newer card", run: () => session.reveal(approval.replaced_by!) }] : []),
         ...(approval && canResend(cardState(approval, task)) ? [{ id: "resend", title: "Ask again: send this card again", run: () => session.resend(message.id) }] : []),
         ...stalled(session, message.id).map((ask) => ({ id: `ask${ask.target}`, title: `Ask ${ask.target} again`, run: () => session.askAgain(ask.target) })),
-        ...(task?.status === "active" && task.steps.some((step) => step.status === "stalled") ? [{ id: "retry", title: "Try the step again", run: () => session.changeTask(task.id, "retry") }] : []),
+        ...(task?.status === "active" && canRetry(task) ? [{ id: "retry", title: "Try the step again", run: () => session.changeTask(task.id, "retry") }] : []),
         ...(task?.status === "active" ? [{ id: "stop", title: "Stop the task", run: () => session.changeTask(task.id, "stop") }] : []),
       ]} />
   );

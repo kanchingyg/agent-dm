@@ -19,9 +19,9 @@ export function tokens(chars: number): string {
 /** How near the next automatic summary is, from 0 to 1. */
 export const toSummary = ({ gathered, auto }: ContextSize): number => Math.min(1, Math.max(gathered.messages / auto.messages, gathered.chars / auto.chars));
 
-const PARTS: Record<string, [string, keyof Theme & ("link" | "warn" | "ok" | "err" | "accent" | "muted" | "mark")]> = {
-  messages: ["Recent messages", "link"], files: ["Attached files", "warn"], summary: ["Summary", "ok"], memory: ["Decisions and facts", "err"],
-  rules: ["Rules", "mark"], saved_context: ["Chat context", "accent"], room: ["Tasks and room details", "muted"],
+const PARTS: Record<string, [string, keyof Theme & ("fg" | "link" | "warn" | "ok" | "err" | "accent" | "muted" | "mark")]> = {
+  fixed: ["Decisions, tasks, lessons", "fg"], messages: ["Recent messages", "link"], files: ["Attached files", "warn"], summary: ["Summary", "ok"], memory: ["Closest facts", "err"],
+  rules: ["Rules", "mark"], saved_context: ["Chat context", "accent"], room: ["Room details", "muted"],
 };
 
 /** What a new session reads, drawn. `grown` goes from 0 to 1 as the bars fill. */

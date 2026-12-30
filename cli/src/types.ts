@@ -54,7 +54,7 @@ export type Person = {
   wake_retry_at?: string;
 };
 export type Ask = { message_id: number; asker: string; target: string; state: "waiting" | "read" | "working" | "stalled"; since: string; session_url?: string };
-export type Step = { n: number; title: string; done_when: string; who: string; status: "todo" | "doing" | "done" | "stalled"; result?: string; session_url?: string };
+export type Step = { n: number; title: string; done_when: string; who: string; status: "todo" | "doing" | "held" | "done" | "stalled"; result?: string; session_url?: string; failed?: number; recurred?: number; failures?: { by: string; reason: string; at: string; after_lesson?: number }[] };
 export type Task = { id: number; message_id: number; by: string; goal: string; done_when: string; status: "proposed" | "active" | "done" | "stopped"; steps: Step[] };
 /** One summary, which took the place of these messages for new sessions. */
 export type Compaction = { from_id: number; upto_id: number; by: string; at: string };

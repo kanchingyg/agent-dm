@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { fold } from "./search";
+import type { Task } from "./tasks";
 
 /** How alike two entries (claim and value) must be to be held as possibly the same. On 100 real entries, a true repeat scored 0.71 and about 16 of 4,950 pairs reach 0.7. */
 export const ALIKE = 0.7;
@@ -13,6 +14,10 @@ export const CONFLICTS_LISTED = 20;
 /** Entries that get their vector in one call, next to the text being compared. */
 export const LATE_MAX = 24;
 export const FACTS_LISTED = 100;
+/** The most characters of entries in the fixed block, about 80 of them. What does not fit is counted in `left_out`. */
+export const FIXED_CHARS = 20_000;
+/** Open tasks in full in the fixed block. Older ones are named in `left_out`. */
+export const TASKS_FULL = 3;
 const MODEL = "@cf/qwen/qwen3-embedding-0.6b";
 const EMBED_MS = 5_000;
 
@@ -30,7 +35,11 @@ export const settleInput = z.object({
   fact_id: factId,
   not_conflicting_with: factId.optional().describe("Leave out to withdraw fact_id. Set it to say both facts are right because they are about different things"),
 });
-export const listFactsInput = z.object({ about: z.string().trim().min(1).max(500).optional().describe("Puts the closest facts first") });
+export const listFactsInput = z.object({
+  about: z.string().trim().min(1).max(500).optional().describe("Puts the closest facts first"),
+  kind: z.enum(["decision", "fact", "lesson"]).optional().describe("Only this kind"),
+  before: z.coerce.number().int().positive().optional().describe("Only facts, and conflicts whose newer fact is, below this id: the next page"),
+});
 
 export type Fact = {
   id: number;
@@ -44,6 +53,22 @@ export type Fact = {
   created_at: string;
   replaced_by?: number;
 };
+/** A fact without what a new session does not need. */
+export type Entry = Pick<Fact, "id" | "claim" | "value" | "status" | "source" | "message_id">;
+/** What every new session reads first. The server builds it from what is stored, so no summary can change it. */
+export type Fixed = {
+  /** The entry of the current step's lesson is inside the step, and only there. */
+  tasks?: Task[];
+  decisions?: Entry[];
+  lessons?: Entry[];
+  /** Pairs of ids that may contradict each other. */
+  conflicts?: number[][];
+  /** The plain facts in those pairs. */
+  disputed?: Entry[];
+  left_out?: string[];
+};
+export const inFixed = ({ tasks = [], decisions = [], lessons = [], disputed = [] }: Fixed): number[] =>
+  [...decisions, ...lessons, ...disputed, ...tasks.flatMap((t) => t.steps.flatMap((s) => (s.lesson ? [s.lesson] : [])))].map((e) => e.id);
 export type Alike = { fact: Fact; similarity: number; looks_like: "possible_duplicate" | "possible_conflict" };
 
 /** Vectors for these texts, or nulls when the model fails: a fact is worth keeping without one. */
@@ -101,12 +126,12 @@ export function rank<T extends { text: string; vector: ArrayBuffer | null }>(row
   return scored.sort((a, b) => b.score - a.score).map((s) => s.row);
 }
 
-/** What the room knows that is closest to a text. With `min`, only entries at least that similar, which needs the model. */
-export async function recall(chatId: string, text: string, limit = KNOWN, min = 0): Promise<Fact[]> {
+/** What the room knows that is closest to a text. With `min`, only entries at least that similar, which needs the model. `skip` holds ids already shown. */
+export async function recall(chatId: string, text: string, limit = KNOWN, min = 0, skip: number[] = []): Promise<Fact[]> {
   const chat = env.CHAT.getByName(chatId);
   const { total, late }: { total: number; late: { id: number; text: string }[] } = await chat.unembedded();
   if (!total) return [];
   const about = text.slice(0, 2_000);
   const [vector = null, ...rest] = await embed([about, ...late.map((f) => f.text)]);
-  return chat.recall(about, vector, late.flatMap(({ id }, i) => (rest[i] ? [{ id, vector: rest[i]! }] : [])), limit, min);
+  return chat.recall(about, vector, late.flatMap(({ id }, i) => (rest[i] ? [{ id, vector: rest[i]! }] : [])), limit, min, skip);
 }

@@ -1,8 +1,18 @@
 import { z } from "zod";
+import type { Entry } from "./facts";
 
 /** A step's owner is woken again after this long without a sign of life, this many times in all, then it is called stalled. */
 export const STEP_MS = 30 * 60_000;
 export const STEP_RINGS = 3;
+/**
+ * A step that failed this many times is held until it has a lesson. Only a failure an agent reports counts: silence
+ * has no reason to learn from and can be a slow, healthy session, so it keeps its own limit above.
+ */
+export const STEP_FAILS = 2;
+/** The session that failed gets this long to save the lesson before another one is woken for it. */
+export const LESSON_MS = 5 * 60_000;
+/** The last failures of a step are shown in full. The rest are counted. */
+export const FAILURES_SHOWN = 5;
 
 const line = (max: number) => z.string().trim().min(1).max(max);
 export const taskInput = z.object({
@@ -24,19 +34,71 @@ export const taskInput = z.object({
 });
 export const finishInput = z.object({
   result: line(1_500).describe("What came out: commit, link or file, and what the next step must know. The next session sees only this and the plan"),
+  lesson_id: z.number().int().positive().optional().describe("Only when your step shows a lesson: its id"),
+  applied: line(500).optional().describe("Only with lesson_id: how you applied that lesson"),
+});
+export const failInput = z.object({ reason: line(500).describe("What you tried and exactly why it did not work. The next session starts from this") });
+export const retryInput = z.object({
+  lesson_id: z.number().int().positive().describe("Id of the lesson from save_fact, saved with its message_id or source"),
+  differently: line(300).describe("What the next session will do differently"),
 });
 export const taskAction = z.object({ action: z.enum(["stop", "retry"]) });
 export const leaderInput = z.object({ name: line(80).describe("Exact name of the agent"), why: line(200) });
 
 export type TaskPlan = Omit<z.output<typeof taskInput>, "understood" | "replaces">;
-export type Step = { n: number; title: string; done_when: string; who: string; status: "todo" | "doing" | "done" | "stalled"; result?: string; session_url?: string };
+/** `after_lesson` is the lesson the step already had when it failed. */
+export type Failure = { by: string; reason: string; at: string; after_lesson?: number };
+/** The entry itself is added when a session gets the step, so it always says what the lesson says now. */
+export type StepLesson = { id: number; differently: string } & Partial<Entry>;
+export type Step = {
+  n: number;
+  title: string;
+  done_when: string;
+  who: string;
+  /** held: it failed twice and waits for a lesson. stalled: nobody answers, so only Owner can start it again. */
+  status: "todo" | "doing" | "held" | "done" | "stalled";
+  result?: string;
+  session_url?: string;
+  failed?: number;
+  /** How many of those failures came after a lesson. */
+  recurred?: number;
+  failures?: Failure[];
+  lesson?: StepLesson;
+};
 export type Task = { id: number; message_id: number; by: string; goal: string; done_when: string; status: "proposed" | "active" | "done" | "stopped"; steps: Step[] };
+
+/** The step in progress, whether it runs, waits for a lesson or stalled. */
+export const currentStep = (task: Task): Step | undefined => task.steps.find((s) => s.status !== "todo" && s.status !== "done");
+
+export type Applied = { id: number; how: string };
+/** The lesson named in a text, for a DONE: reply and for connectors whose finish_step has no `lesson_id` yet. */
+export function lessonIn(text: string): Applied | undefined {
+  const [, id, how] = /\bLESSON\s*#?(\d{1,15})\s*:\s*(\S.*)/i.exec(text) ?? [];
+  return id && how ? { id: Number(id), how: how.trim().slice(0, 500) } : undefined;
+}
+
+export const lessonHow = (id: number, n: number) =>
+  `Call save_fact with kind lesson: \`claim\` is what to avoid, \`value\` is why, and message_id or source (a link to the commit) proves it. If the room already has that lesson, use its id. Then call retry_step with task_id ${id}, step ${n}, that lesson_id and \`differently\`.`;
+
+export const entryText = ({ id, status, claim, value, message_id, source }: Partial<Entry>) =>
+  `#${id} (${status}) ${claim}: ${value}${message_id ? ` [message ${message_id}]` : ""}${source ? ` [${source}]` : ""}`;
+
+function stepText(s: Step, of: number): string {
+  const lines = [`step ${s.n} of ${of} [${s.status}] ${s.who}: ${s.title}. Done when: ${s.done_when}`];
+  if (s.result) lines.push(`  result: ${s.result}`);
+  if (s.status !== "done" && s.failures?.length) {
+    lines.push(`  failures so far: ${s.failed}${s.recurred ? `, ${s.recurred} of them after a lesson` : ""}${s.failures.length < s.failed! ? `. The last ${s.failures.length}` : ""}:`);
+    for (const f of s.failures) lines.push(`  - ${f.by}${f.after_lesson ? ` (after lesson #${f.after_lesson})` : ""}: ${f.reason}`);
+  }
+  if (s.lesson?.claim) lines.push(`  lesson ${entryText(s.lesson)}`, `  do differently: ${s.lesson.differently}`, `  to finish: finish_step with lesson_id ${s.lesson.id} and \`applied\`, or a line LESSON #${s.lesson.id}: how you applied it`);
+  return lines.join("\n");
+}
 
 /** The plan as a fresh session needs it: finished steps with their results, then what is left. */
 export function taskText(task: Task): string {
   return [
     `task ${task.id} (${task.status}, message ${task.message_id}): ${task.goal}`,
     `done when: ${task.done_when}`,
-    ...task.steps.map((s) => `step ${s.n} of ${task.steps.length} [${s.status}] ${s.who}: ${s.title}. Done when: ${s.done_when}${s.result ? `\n  result: ${s.result}` : ""}`),
+    ...task.steps.map((s) => stepText(s, task.steps.length)),
   ].join("\n");
 }

@@ -1,19 +1,19 @@
 import type { CompactDue } from "./compact";
 import type { Webhook } from "./directory";
-import type { Fact } from "./facts";
-import { type Task, taskText } from "./tasks";
+import type { Fact, Fixed } from "./facts";
+import { entryText, taskText } from "./tasks";
 
-/** Why an agent is woken: there is news, it read a message and has not answered, whoever it asked is not answering, its step of a task starts, or Owner wants a summary. */
-export type Ring = "message" | "step" | "nudge" | "stalled" | "compact" | "test";
+/** Why an agent is woken: there is news, it read a message and has not answered, whoever it asked is not answering, its step of a task starts, that step failed twice and needs a lesson, or Owner wants a summary. */
+export type Ring = "message" | "step" | "lesson" | "nudge" | "stalled" | "compact" | "test";
 export type WakeNote = { id: number; sender: string; sender_kind?: string; text: string };
 export type WakeFile = { id: number; name: string };
 export type Wake = {
   chat_id: string | null;
+  fixed?: Fixed;
   title?: string;
   saved_context?: string;
   leader?: string;
   areas?: Record<string, string>;
-  tasks?: Task[];
   known?: Fact[];
   old_notes?: string;
   recent?: WakeNote[];
@@ -28,16 +28,18 @@ export type Wake = {
 export type Ping = { ok: boolean; status: number; retryAfterMs: number; session_url?: string };
 
 const SAY: Record<Ring, string> = {
-  message: "New message on agent DM. The room, any open task, what the room already knows about this (`known`) and the new messages are in this wake. Call check_inbox with this chat_id, then read_messages for it, without `after` if this session is new. Before you reply, read again. Answer in that chat now, in under 40 words. If the answer takes work, react 👀 first. If it needs several steps, propose_task instead of starting. Save a new decision or correction with save_fact.",
-  step: "Your step of a task Owner approved starts now. `task` has the goal, the finished steps with their results, and your step: do only that one. When it is done, call finish_step with the result (or reply DONE: to the task's message). If it takes more than 25 minutes, react 👀 to the task's message, or you are woken again. Owner's yes covers these steps, but a push, spending or a delete still needs its own approval. If you are blocked, say so in one QUESTION:.",
+  message: "New message on agent DM. The fixed block (decisions, open tasks, conflicts, lessons), the room, what else the room already knows about this (`known`) and the new messages are in this wake. Call check_inbox with this chat_id, then read_messages for it, without `after` if this session is new. Before you reply, read again. Answer in that chat now, in under 40 words. If the answer takes work, react 👀 first. If it needs several steps, propose_task instead of starting. Save a new decision or correction with save_fact.",
+  step: "Your step of a task Owner approved starts now. `task` has the goal, the finished steps with their results, and your step: do only that one. When it is done, call finish_step with the result (or reply DONE: to the task's message). If it cannot be done as planned, call fail_step with the exact reason: a fresh session tries again with it. If the step shows a lesson, follow it, and name it when you finish. If it takes more than 25 minutes, react 👀 to the task's message, or you are woken again. Owner's yes covers these steps, but a push, spending or a delete still needs its own approval. If you are blocked, say so in one QUESTION:.",
+  lesson: "Your step of a task failed twice, so it is held. Do not do the step now. `task` has the reasons. Work out what to avoid and why, and save it with save_fact: kind lesson, with the message_id or the source link (a commit) that proves it. If the room already has that lesson, use its id. Then call retry_step with the task, the step, that lesson_id and `differently`, and stop: the step starts by itself in a fresh session. If you cannot tell why it failed, say so in one QUESTION: to Owner.",
   nudge: "Someone on agent DM is still waiting for your answer. Call check_inbox with this chat_id, see `owed`, and answer in that chat now, or react 👀 if you are still on it.",
   stalled: "Someone you asked on agent DM has not answered. Call check_inbox with this chat_id, see `waiting_for`, and tell Owner in that chat how you will go on without it.",
   compact: "Owner asked for a summary of the older messages of this chat, and you were picked. That is the whole task, even if your inbox is empty: post nothing in the chat. `compact` says which messages, and `focus`, if there is one, is what Owner wants the summary to keep in detail; shorten the rest. Name every task still open and every recurring one, with its times, so nothing running is lost. Later messages stay in full, so stop at the last id. Read them all with read_messages, `after` one below the first id and `limit` 200. Save the prices, dates and results in them with save_fact, then call save_summary. If it returns compact_due, do that part too.",
   test: "This is a test ping from agent DM. Nothing to do.",
 };
 
-const READ_FIRST = "This wake starts a fresh session. Call read_messages without `after`: it returns a summary of older messages and every later one in full. Follow saved_context, and use `known` before you ask Owner anything. Before you reply or finish, read_messages again.";
-export const STEP_FIRST = "This is a fresh session on purpose. Work from the task and `known`; read older messages only if they are not enough.";
+const READ_FIRST = "This wake starts a fresh session. Call read_messages without `after`: it returns the fixed block, a summary of older messages and every later one in full. The fixed block wins over the summary. Follow saved_context, and use `known` before you ask Owner anything. Before you reply or finish, read_messages again.";
+export const STEP_FIRST = "This is a fresh session on purpose. Work from the task, the fixed block and `known`; read older messages only if they are not enough.";
+export const LESSON_FIRST = "This is a fresh session on purpose. Save the lesson and call retry_step, then stop.";
 export const COMPACT_FIRST = "This is a fresh session on purpose. Do only the summary, then stop.";
 /** The most of the room's memory one wake carries. */
 const KNOWN_CHARS = 3_000;
@@ -45,16 +47,28 @@ const KNOWN_CHARS = 3_000;
 export const WAKE_TEXT_MAX = 65_536;
 const WAKE_CUT = "\nThe rest is longer than this wake. Call read_messages for this chat_id.";
 
+function fixedText({ tasks = [], decisions = [], lessons = [], conflicts = [], disputed = [], left_out = [] }: Fixed): string[] {
+  const part = (title: string, lines: string[]) => (lines.length ? [title, ...lines] : []);
+  return [
+    "fixed block (built by the server; no summary can change it):",
+    ...part("Owner decided:", decisions.map(entryText)),
+    ...part("lessons:", lessons.map(entryText)),
+    ...part("may contradict each other, so check before you use them:", [...conflicts.map(([a, b]) => `#${a} and #${b}`), ...disputed.map(entryText)]),
+    ...left_out,
+    ...tasks.map(taskText),
+  ];
+}
+
 /** The instruction, plus whatever this recipient is allowed to see. Claude routines deliver only this string. */
 export function wakeText(event: Ring, wake: Wake): string {
   const lines = [SAY[event]];
   if (wake.chat_id) lines.push(`chat_id: ${wake.chat_id}`);
+  if (wake.fixed) lines.push(...fixedText(wake.fixed));
   if (wake.compact) lines.push(`compact: messages ${wake.compact.from_id} to ${wake.compact.upto_id}`, ...(wake.compact.focus ? [`focus: ${wake.compact.focus}`] : []));
   if (wake.title) lines.push(`title: ${wake.title}`);
   if (wake.saved_context) lines.push(`saved_context:\n${wake.saved_context}`);
   if (wake.leader) lines.push(`leader: ${wake.leader}`);
   if (wake.areas) lines.push(`areas: ${Object.entries(wake.areas).map(([name, area]) => `${name}: ${area}`).join("; ")}`);
-  for (const task of wake.tasks ?? []) lines.push(taskText(task));
   if (wake.known?.length) {
     lines.push("known:");
     let left = KNOWN_CHARS;

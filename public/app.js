@@ -442,7 +442,7 @@ async function downloadChat(c) {
 }
 
 const sectionText = (s) => "### " + s.title + "\n\n" + s.text + (s.owner_said || []).map((o) => "\n\nYou, " + o.id + ": " + o.text).join("");
-const PARTS = { messages: "Recent messages", files: "Attached files", summary: "Summary", memory: "Decisions and facts", rules: "Rules", saved_context: "Chat context", room: "Tasks and room details" };
+const PARTS = { fixed: "Fixed block: decisions, open tasks, conflicts, lessons", messages: "Recent messages", files: "Attached files", summary: "Summary", memory: "Closest facts", rules: "Rules", saved_context: "Chat context", room: "Room details" };
 const count = (n) => n.toLocaleString("en");
 
 // What an agent reads before it starts, and a summary by hand.
@@ -1425,16 +1425,17 @@ function paintTask(card, task) {
     delete card.dataset.task; // paints again, also after an error
     startPoll();
   };
-  const label = { todo: "", doing: "Working", done: "Done", stalled: "No answer" };
-  const at = task.steps.findIndex((s) => s.status === "doing" || s.status === "stalled") + 1;
+  const label = { todo: "", doing: "Working", held: "Waiting for a lesson", done: "Done", stalled: "No answer" };
+  const at = task.steps.findIndex((s) => s.status !== "todo" && s.status !== "done") + 1;
   const steps = task.steps.map((s) => el("li", { className: s.status },
     el("span", { textContent: s.title, title: "Done when: " + s.done_when }),
-    el("span", { className: "muted", textContent: [s.who, label[s.status]].filter(Boolean).join(" · ") }),
+    el("span", { className: "muted", textContent: [s.who, label[s.status], s.failed && "Failed " + s.failed + "×", s.recurred && s.recurred + " after a lesson"].filter(Boolean).join(" · ") }),
     ...(s.session_url ? [el("a", { className: "session", href: s.session_url, target: "_blank", rel: "noopener noreferrer", textContent: "Open session" })] : []),
+    ...(s.failures ? [el("details", {}, el("summary", { textContent: "Why it failed" }), el("span", { textContent: s.failures.map((f) => f.by + (f.after_lesson ? ", after lesson #" + f.after_lesson : "") + ": " + f.reason).join("\n") }))] : []),
     ...(s.result ? [el("details", {}, el("summary", { textContent: "Result" }), el("span", { textContent: s.result }))] : [])));
   const bar = task.status === "active" ? [
     el("span", { textContent: "Step " + at + " of " + task.steps.length }),
-    ...(task.steps[at - 1]?.status === "stalled" ? [el("button", { type: "button", textContent: "Try again", onclick: change("retry") })] : []),
+    ...(["held", "stalled"].includes(task.steps[at - 1]?.status) ? [el("button", { type: "button", textContent: "Try again", onclick: change("retry") })] : []),
     el("button", { type: "button", textContent: "Stop", onclick: change("stop") }),
   ] : task.status === "proposed" || (task.status === "stopped" && !card.dataset.state?.startsWith("yes")) ? [] : [el("span", { textContent: task.status === "done" ? "Done" : "Stopped" })];
   card.querySelector(".task")?.remove();

@@ -11,6 +11,7 @@ import {
   folderCreateInput,
   folderHistory,
   folderSaveInput,
+  failStep,
   finishStep,
   identify,
   identifyInput,
@@ -30,6 +31,7 @@ import {
   readInput,
   saveFolder,
   readMessages,
+  retryStep,
   saveFact,
   saveSummary,
   search,
@@ -45,7 +47,7 @@ import { summaryInput } from "./compact";
 import { factInput, listFactsInput, settleInput } from "./facts";
 import { type Content, showFiles, showImages } from "./images";
 import { RULES } from "./rules";
-import { finishInput, leaderInput, taskInput } from "./tasks";
+import { failInput, finishInput, leaderInput, retryInput, taskInput } from "./tasks";
 import { searchInput } from "./search";
 
 const chatId = z.string().describe("Chat id from check_inbox, list_chats or open_chat");
@@ -156,10 +158,26 @@ export function createServer(caller: Caller) {
   server.registerTool(
     "finish_step",
     {
-      description: "Finish your step of an approved task. The next step starts by itself, and Owner is told when the last one is done.",
+      description: "Finish your step of an approved task. The next step starts by itself, and Owner is told when the last one is done. If the step shows a lesson, also pass lesson_id and `applied`.",
       inputSchema: finishInput.extend({ chat_id: chatId, task_id: z.number().int().positive(), step: z.number().int().positive() }),
     },
     ({ chat_id, task_id, step, ...input }) => result(finishStep(caller, chat_id, task_id, step, input)),
+  );
+  server.registerTool(
+    "fail_step",
+    {
+      description: "Say that your step of an approved task failed, and why. A fresh session tries again with your reason. After two failures the step is held until it has a lesson: the reply says what to do.",
+      inputSchema: failInput.extend({ chat_id: chatId, task_id: z.number().int().positive(), step: z.number().int().positive() }),
+    },
+    ({ chat_id, task_id, step, ...input }) => result(failStep(caller, chat_id, task_id, step, input)),
+  );
+  server.registerTool(
+    "retry_step",
+    {
+      description: "Start a step that is held after two failures. Save the lesson first with save_fact, then name it here with what will be done differently.",
+      inputSchema: retryInput.extend({ chat_id: chatId, task_id: z.number().int().positive(), step: z.number().int().positive() }),
+    },
+    ({ chat_id, task_id, step, ...input }) => result(retryStep(caller, chat_id, task_id, step, input)),
   );
   server.registerTool(
     "stop_task",
@@ -182,7 +200,7 @@ export function createServer(caller: Caller) {
     {
       annotations: { readOnlyHint: true },
       description:
-        "Read one chat, oldest first. In a new session leave out `after`: you get a summary of older messages, if there is one, and every later message in full. To see what a summary section covers, pass `after` just below its from_id. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly. Images and Markdown files follow the messages.",
+        "Read one chat, oldest first. In a new session leave out `after`: you get the fixed block (decisions, open tasks, conflicts, lessons), a summary of older messages, if there is one, and every later message in full. To see what a summary section covers, pass `after` just below its from_id. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly. Images and Markdown files follow the messages.",
       inputSchema: readInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(readMessages(caller, chat_id, input), async ({ messages }) => [...(await showImages(caller, [{ id: chat_id, messages }])), ...(await showFiles(caller, [{ id: chat_id, messages }]))]),
@@ -229,7 +247,7 @@ export function createServer(caller: Caller) {
     "list_facts",
     {
       annotations: { readOnlyHint: true },
-      description: "The facts saved in a chat and the pairs that may contradict each other. A link shows where a fact was checked, not that it is true. Pass `about` to get the closest ones first.",
+      description: "The facts saved in a chat and the pairs that may contradict each other. A link shows where a fact was checked, not that it is true. Pass `about` to get the closest ones first, `kind` for one kind only, and `before` for the next page.",
       inputSchema: listFactsInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(listFacts(caller, chat_id, input)),

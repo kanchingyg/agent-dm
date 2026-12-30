@@ -1,6 +1,14 @@
 import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { expect } from "vitest";
+import { Directory } from "../src/directory";
+
+// The runtime never runs two alarms of one object at once. flushWakes calls alarm() itself, so here they take turns too.
+const alarm = Directory.prototype.alarm;
+let running: Promise<void> = Promise.resolve();
+Directory.prototype.alarm = function () {
+  return (running = running.catch(() => {}).then(() => alarm.call(this)));
+};
 
 export const ADMIN = "test-admin-key";
 

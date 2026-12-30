@@ -1,8 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { COMPACT_CHARS, COMPACT_LEASE_MS, COMPACT_MESSAGES, COMPACT_STEP, COMPACT_STEP_CHARS, type Compacting, type Compaction, type CompactDue, KEEP_FULL, QUOTE_MAX, type Section, type SectionInput, type Summary } from "./compact";
 import type { Untitled } from "./titles";
-import { ALIKE, type Alike, CONFLICTS_LISTED, type Fact, FACTS_LISTED, LATE_MAX, rank, sameValue, similarity } from "./facts";
+import { ALIKE, type Alike, CONFLICTS_LISTED, type Entry, type Fact, FACTS_LISTED, type Fixed, FIXED_CHARS, LATE_MAX, rank, sameValue, similarity, TASKS_FULL } from "./facts";
 import type { Kind } from "./directory";
+import type { Task } from "./tasks";
 import { mentioned } from "./mentions";
 import { type Hit, HITS_PER_CHAT, snippet } from "./search";
 
@@ -59,6 +60,7 @@ const toFact = ({ source, message_id, created_at, withdrawn, replaced_by, ...row
   created_at: new Date(created_at).toISOString(),
   ...(replaced_by && { replaced_by }),
 });
+const toEntry = ({ id, claim, value, status, source, message_id }: Fact): Entry => ({ id, claim, value, status, ...(source && { source }), ...(message_id && { message_id }) });
 type MessageRow = Pick<Message, "id" | "sender" | "sender_kind" | "text"> & { created_at: number; reply_to: number | null; mentions: string | null };
 /** What changes after a message is sent: the newest one each participant has read, and reactions and approvals by message. */
 export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions>; approvals: Record<number, Approval>; compactions: Compaction[]; compacting: Compacting | null };
@@ -466,7 +468,7 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** The active entries closest to a text, closest first. */
-  recall(text: string, vector: ArrayBuffer | null, late: { id: number; vector: ArrayBuffer }[], limit: number, min = 0): Fact[] {
+  recall(text: string, vector: ArrayBuffer | null, late: { id: number; vector: ArrayBuffer }[], limit: number, min = 0, skip: number[] = []): Fact[] {
     this.fillVectors(late);
     const rows = this.sql
       .exec<FactRow & { vector: ArrayBuffer | null }>(`SELECT ${FACT}, vector FROM facts WHERE withdrawn = 0 ORDER BY id DESC`)
@@ -474,7 +476,7 @@ export class Chat extends DurableObject<Env> {
       .map((row) => ({ row, text: `${row.claim} ${row.value}`, vector: row.vector }));
     const ranked = rank(rows, text, vector);
     const picked = min ? ranked.filter((r) => r.similarity >= min).sort((a, b) => b.similarity - a.similarity) : ranked;
-    return picked.slice(0, limit).map(({ row: { vector: _, ...row } }) => toFact(row));
+    return picked.filter((r) => !skip.includes(r.row.id)).slice(0, limit).map(({ row: { vector: _, ...row } }) => toFact(row));
   }
 
   /** An entry like one already here is held until it replaces it or says why both stay. `late` holds vectors for older facts. */
@@ -546,19 +548,80 @@ export class Chat extends DurableObject<Env> {
     return this.sql.exec("UPDATE conflicts SET settled = 1 WHERE a = ? AND b = ? RETURNING a", Math.min(id, other), Math.max(id, other)).toArray().length > 0;
   }
 
-  /** Active facts, newest or closest first, and every pair still in conflict. */
-  facts(limit = FACTS_LISTED, about: ArrayBuffer | null = null): { facts: Fact[]; conflicts: Fact[][]; total: number } {
-    const newest = this.sql.exec<FactRow>(`SELECT ${FACT} FROM facts WHERE withdrawn = 0 ORDER BY id DESC`).toArray();
-    const near = about ? this.closest(about).map((c) => c.row) : [];
-    const listed = new Set(near.map((row) => row.id));
-    const conflicts = this.sql
-      .exec<{ a: number; b: number }>(
-        "SELECT a, b FROM conflicts WHERE settled = 0 AND (SELECT count(*) FROM facts WHERE id IN (a, b) AND withdrawn = 0) = 2 ORDER BY b DESC LIMIT ?",
-        CONFLICTS_LISTED,
-      )
-      .toArray()
-      .map(({ a, b }) => [this.fact(a)!, this.fact(b)!]);
-    return { facts: [...near, ...newest.filter((row) => !listed.has(row.id))].slice(0, limit).map(toFact), conflicts, total: newest.length };
+  private active(): FactRow[] {
+    return this.sql.exec<FactRow>(`SELECT ${FACT} FROM facts WHERE withdrawn = 0 ORDER BY id DESC`).toArray();
+  }
+
+  /** Every pair still in conflict, newest first. */
+  private conflicts(): { a: number; b: number }[] {
+    return this.sql.exec<{ a: number; b: number }>("SELECT a, b FROM conflicts WHERE settled = 0 AND (SELECT count(*) FROM facts WHERE id IN (a, b) AND withdrawn = 0) = 2 ORDER BY b DESC, a DESC").toArray();
+  }
+
+  /** Active facts and pairs still in conflict, newest first. `total` counts every active fact. */
+  facts(kind?: Fact["kind"], before = Number.MAX_SAFE_INTEGER): { facts: Fact[]; conflicts: Fact[][]; total: number } {
+    const all = this.active();
+    const facts = all.filter((row) => row.id < before && (!kind || row.kind === kind)).slice(0, FACTS_LISTED).map(toFact);
+    const conflicts = this.conflicts().filter(({ b }) => b < before).slice(0, CONFLICTS_LISTED).map(({ a, b }) => [this.fact(a)!, this.fact(b)!]);
+    return { facts, conflicts, total: all.length };
+  }
+
+  /** A lesson as it stands now: if it was corrected, the one that took its place. Null if it was withdrawn or is not a lesson of this chat. */
+  lesson(id: number): Fact | null {
+    let found = this.fact(id);
+    while (found?.replaced_by) found = this.fact(found.replaced_by);
+    return found?.kind === "lesson" && found.status !== "withdrawn" ? found : null;
+  }
+
+  /** The fixed block for these open tasks. Decisions come before conflicts and lessons when not everything fits. */
+  fixed(open: Task[]): Fixed {
+    const tasks = open.slice(0, TASKS_FULL).map((task) => ({
+      ...task,
+      steps: task.steps.map(({ lesson, ...step }) => {
+        const now = lesson && step.status !== "done" ? this.lesson(lesson.id) : null;
+        return now ? { ...step, lesson: { ...lesson!, ...toEntry(now) } } : step;
+      }),
+    }));
+    const inSteps = new Set(tasks.flatMap((t) => t.steps.flatMap((s) => ("lesson" in s ? [s.lesson.id] : []))));
+    const rows = new Map(this.active().map((row) => [row.id, toFact(row)]));
+    const kept = new Map<number, Entry>();
+    let left = FIXED_CHARS;
+    /** Keeps these entries together, or none of them. */
+    const take = (ids: number[]): boolean => {
+      const fresh = ids.filter((id) => !kept.has(id) && !inSteps.has(id)).map((id) => toEntry(rows.get(id)!));
+      const chars = JSON.stringify(fresh).length;
+      if (chars > left) return false;
+      left -= chars;
+      for (const entry of fresh) kept.set(entry.id, entry);
+      return true;
+    };
+    // Each list stops at the first one that does not fit, so `before` its id gives the rest.
+    const fill = (all: number[][]) => {
+      const cut = all.findIndex((ids) => !take(ids));
+      return cut < 0 ? { in: all, out: [] } : { in: all.slice(0, cut), out: all.slice(cut) };
+    };
+    const of = (kind: Fact["kind"]) => [...rows.values()].filter((row) => row.kind === kind).map((row) => [row.id]);
+    const decided = fill(of("decision"));
+    const disputes = fill(this.conflicts().map(({ a, b }) => [a, b]));
+    const learned = fill(of("lesson"));
+    const unseen = (ids: number[][]) => ids.filter(([id]) => !kept.has(id!) && !inSteps.has(id!));
+    const more = (what: string, kind: string, out: number[][]) => (out.length ? [`${what} left out for size: ${out.length}. Get them with list_facts, ${kind}before ${Math.max(...out[0]!) + 1}.`] : []);
+    const left_out = [
+      ...more("Decisions", "kind decision, ", unseen(decided.out)),
+      ...more("Conflicts", "", disputes.out),
+      ...more("Lessons", "kind lesson, ", unseen(learned.out)),
+      ...open.slice(TASKS_FULL).map((t) => `Another open task, ${t.id} (${t.status}), is on its card in message ${t.message_id}: ${t.goal}`),
+    ];
+    const conflicts = disputes.in;
+    const shown = (kind: Fact["kind"]) => [...kept.values()].filter((e) => rows.get(e.id)!.kind === kind);
+    const [decisions, lessons, disputed] = [shown("decision"), shown("lesson"), shown("fact")];
+    return {
+      ...(tasks.length && { tasks }),
+      ...(decisions.length && { decisions }),
+      ...(lessons.length && { lessons }),
+      ...(conflicts.length && { conflicts }),
+      ...(disputed.length && { disputed }),
+      ...(left_out.length && { left_out }),
+    };
   }
 
   /** The last message covered by a summary. */

@@ -9,6 +9,7 @@ import {
   ApiError,
   type Caller,
   captionInput,
+  failStep,
   finishStep,
   inboxInput,
   proposeLeader,
@@ -44,6 +45,7 @@ import {
   readInput,
   readMessages,
   readParticipantIcon,
+  retryStep,
   uploadIcon,
   sessionInput,
   sessionStore,
@@ -67,7 +69,7 @@ import { isIconForm, readIconForm } from "./icons";
 import { searchInput } from "./search";
 import { dropSession } from "./session";
 import { createServer } from "./mcp";
-import { finishInput, leaderInput, taskAction, taskInput } from "./tasks";
+import { failInput, finishInput, leaderInput, retryInput, taskAction, taskInput } from "./tasks";
 import { hookInput, record } from "./transcripts";
 import { transcribe } from "./transcribe";
 
@@ -374,9 +376,11 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     if (!facts[2] && request.method === "POST") return json(await saveFact(caller, id, await body(request, factInput)), 201);
     if (!facts[2] && request.method === "GET") return json(await listFacts(caller, id, parse(listFactsInput, Object.fromEntries(url.searchParams))));
   }
-  const task = /^\/api\/chats\/([^/]+)\/tasks(?:\/(\d{1,15})(?:\/steps\/(\d))?)?$/.exec(url.pathname);
+  const task = /^\/api\/chats\/([^/]+)\/tasks(?:\/(\d{1,15})(?:\/steps\/(\d)(?:\/(fail|retry))?)?)?$/.exec(url.pathname);
   if (task && request.method === "POST") {
     const id = decode(task[1]!);
+    if (task[4] === "fail") return json(await failStep(caller, id, Number(task[2]), Number(task[3]), await body(request, failInput)));
+    if (task[4]) return json(await retryStep(caller, id, Number(task[2]), Number(task[3]), await body(request, retryInput)));
     if (task[3]) return json(await finishStep(caller, id, Number(task[2]), Number(task[3]), await body(request, finishInput)));
     if (task[2]) return json(await changeTask(caller, id, Number(task[2]), await body(request, taskAction)));
     return json(await proposeTask(caller, id, await body(request, taskInput)), 201);

@@ -1,9 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import type { CompactDue } from "./compact";
-import { COMPACT_FIRST, type Ping, ring, type Ring, STEP_FIRST, type Wake } from "./doorbell";
-import { recall } from "./facts";
+import { COMPACT_FIRST, LESSON_FIRST, type Ping, ring, type Ring, STEP_FIRST, type Wake } from "./doorbell";
+import { type Fact, type Fixed, inFixed, KNOWN, recall } from "./facts";
 import { readSession, sentNotes } from "./session";
-import { type Step, STEP_MS, STEP_RINGS, type Task, type TaskPlan } from "./tasks";
+import { type Applied, currentStep, entryText, FAILURES_SHOWN, LESSON_MS, lessonHow, type Step, STEP_FAILS, STEP_MS, STEP_RINGS, type Task, type TaskPlan } from "./tasks";
 import { mentioned } from "./mentions";
 import { newVapid, push } from "./push";
 
@@ -93,7 +93,7 @@ export type Rules = { readOnly: boolean; extra: string };
 export const CHATS_PER_HOUR = 5;
 
 type TaskRow = Omit<Task, "steps"> & { chat_id: string; created_at: number };
-type StepRow = Omit<Step, "result" | "session_url"> & { result: string | null; session_url: string | null };
+type StepRow = Pick<Step, "n" | "title" | "done_when" | "who" | "status"> & { result: string | null; session_url: string | null; lesson: number | null; differently: string | null };
 
 const SELECT_CHAT = `SELECT c.*,
   (SELECT json_group_array(participant) FROM members WHERE chat_id = c.id) AS participants,
@@ -145,6 +145,8 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS areas(chat_id TEXT NOT NULL, participant TEXT NOT NULL COLLATE NOCASE, area TEXT NOT NULL, PRIMARY KEY(chat_id, participant)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, by TEXT NOT NULL COLLATE NOCASE, goal TEXT NOT NULL, done_when TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'proposed', created_at INTEGER NOT NULL, UNIQUE(chat_id, message_id));
       CREATE TABLE IF NOT EXISTS steps(task_id INTEGER NOT NULL, n INTEGER NOT NULL, title TEXT NOT NULL, done_when TEXT NOT NULL, who TEXT NOT NULL COLLATE NOCASE, status TEXT NOT NULL DEFAULT 'todo', result TEXT, session_url TEXT, ring_at INTEGER NOT NULL DEFAULT 0, rings INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(task_id, n)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS failures(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, n INTEGER NOT NULL, by TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL, lesson INTEGER);
+      CREATE INDEX IF NOT EXISTS failures_step ON failures(task_id, n);
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS approval_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, enabled INTEGER NOT NULL, chat_id TEXT NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, branch TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
@@ -159,6 +161,9 @@ export class Directory extends DurableObject<Env> {
     if (!askCols.some((c) => c.name === "told_at")) this.sql.exec("ALTER TABLE asks ADD COLUMN told_at INTEGER NOT NULL DEFAULT 0");
     if (!askCols.some((c) => c.name === "shared")) this.sql.exec("ALTER TABLE asks ADD COLUMN shared INTEGER NOT NULL DEFAULT 0");
     if (!askCols.some((c) => c.name === "session_url")) this.sql.exec("ALTER TABLE asks ADD COLUMN session_url TEXT");
+    const stepCols = this.sql.exec<{ name: string }>("PRAGMA table_info(steps)").toArray();
+    if (!stepCols.some((c) => c.name === "lesson")) this.sql.exec("ALTER TABLE steps ADD COLUMN lesson INTEGER");
+    if (!stepCols.some((c) => c.name === "differently")) this.sql.exec("ALTER TABLE steps ADD COLUMN differently TEXT");
     const wakeCols = this.sql.exec<{ name: string }>("PRAGMA table_info(waking)").toArray();
     if (!wakeCols.some((c) => c.name === "retry_at")) this.sql.exec("ALTER TABLE waking ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0");
     const batchCols = this.sql.exec<{ name: string }>("PRAGMA table_info(wake_batch)").toArray();
@@ -446,7 +451,7 @@ export class Directory extends DurableObject<Env> {
       )
       .one().at;
     const asks = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM asks WHERE stalled = 0 OR (stalled = 1 AND told = 0)").one().n;
-    const step = this.sql.exec<{ at: number | null }>("SELECT min(ring_at) AS at FROM steps WHERE status = 'doing'").one().at;
+    const step = this.sql.exec<{ at: number | null }>("SELECT min(ring_at) AS at FROM steps WHERE status IN ('doing', 'held')").one().at;
     if (batch === null && !asks && step === null) return null;
     return Math.min(batch ?? now + ALARM_MS, step ?? now + ALARM_MS, now + ALARM_MS);
   }
@@ -480,26 +485,27 @@ export class Directory extends DurableObject<Env> {
     return this.seat(name);
   }
 
-  /** The room: title, saved context, leader, open tasks, recent lines and files, and what it knows that is closest to `about`. */
+  /** The room: the fixed block, title, saved context, leader, recent lines and files, and what else it knows that is closest to `about`. */
   private async briefWake(chatId: string | null, participant: string, about = "", task?: Task): Promise<Wake> {
     if (!chatId) return { chat_id: null };
     if (this.seat(participant)?.role === "guest") return { chat_id: chatId };
     const chat = this.chat(chatId);
-    const brief = await this.env.CHAT.getByName(chatId).brief();
+    const room = this.env.CHAT.getByName(chatId);
+    const brief = await room.brief();
+    const fixed: Fixed = await room.fixed(task ? [task] : this.tasks(chatId, true));
     const session = await readSession(participant, chatId);
-    const tasks = task ? [task] : this.tasks(chatId, true);
     // A wake without memory is better than no wake.
-    const known = await recall(chatId, about || (brief.recent.findLast((m) => m.sender_kind === "human") ?? brief.recent.at(-1))?.text || "").catch((error) => {
+    const known = await recall(chatId, about || (brief.recent.findLast((m) => m.sender_kind === "human") ?? brief.recent.at(-1))?.text || "", KNOWN, 0, inFixed(fixed)).catch((error) => {
       console.error(JSON.stringify({ event: "recall_failed", chat_id: chatId, error: String(error).slice(0, 200) }));
       return [];
     });
     return {
       chat_id: chatId,
+      ...(Object.keys(fixed).length && { fixed }),
       title: chat?.title,
       ...(chat?.context && { saved_context: chat.context }),
       ...(chat?.leader && { leader: chat.leader }),
       ...(chat && Object.keys(chat.areas).length && { areas: chat.areas }),
-      ...(tasks.length && { tasks }),
       ...(known.length && { known }),
       recent: brief.recent,
       files: brief.files,
@@ -732,18 +738,36 @@ export class Directory extends DurableObject<Env> {
 
   /** Whoever does a step showed a sign of life, so it is not started again yet. */
   private alive(chatId: string, name: string): void {
-    this.sql.exec("UPDATE steps SET ring_at = ? WHERE status = 'doing' AND rings > 0 AND who = ? AND task_id IN (SELECT id FROM tasks WHERE chat_id = ?)", Date.now() + STEP_MS, name, chatId);
+    this.sql.exec("UPDATE steps SET ring_at = ? WHERE status IN ('doing', 'held') AND rings > 0 AND who = ? AND task_id IN (SELECT id FROM tasks WHERE chat_id = ?)", Date.now() + STEP_MS, name, chatId);
   }
 
   private toTask({ chat_id: _, created_at: __, ...row }: TaskRow): Task {
-    const steps = this.sql.exec<StepRow>("SELECT n, title, done_when, who, status, result, session_url FROM steps WHERE task_id = ? ORDER BY n", row.id).toArray();
-    return { ...row, steps: steps.map(({ result, session_url, ...step }) => ({ ...step, ...(result && { result }), ...(session_url && { session_url }) })) };
+    const steps = this.sql.exec<StepRow>("SELECT n, title, done_when, who, status, result, session_url, lesson, differently FROM steps WHERE task_id = ? ORDER BY n", row.id).toArray();
+    const failures = this.sql.exec<{ n: number; by: string; reason: string; at: number; lesson: number | null }>("SELECT n, by, reason, at, lesson FROM failures WHERE task_id = ? ORDER BY id", row.id).toArray();
+    return {
+      ...row,
+      steps: steps.map(({ result, session_url, lesson, differently, ...step }) => {
+        const failed = failures.filter((f) => f.n === step.n);
+        const recurred = failed.filter((f) => f.lesson).length;
+        return {
+          ...step,
+          ...(result && { result }),
+          ...(session_url && { session_url }),
+          ...(failed.length && {
+            failed: failed.length,
+            ...(recurred && { recurred }),
+            failures: failed.slice(-FAILURES_SHOWN).map((f) => ({ by: f.by, reason: f.reason, at: new Date(f.at).toISOString(), ...(f.lesson && { after_lesson: f.lesson }) })),
+          }),
+          ...(lesson && { lesson: { id: lesson, differently: differently ?? "" } }),
+        };
+      }),
+    };
   }
 
   /** Newest first. `open` leaves out finished, stopped and expired plans. */
   tasks(chatId: string, open = false): Task[] {
     const only = open ? `AND (status = 'active' OR (status = 'proposed' AND created_at > ${Date.now() - PROPOSED_MS}))` : "";
-    return this.sql.exec<TaskRow>(`SELECT * FROM tasks WHERE chat_id = ? ${only} ORDER BY id DESC LIMIT ?`, chatId, open ? 3 : 50).toArray().map((row) => this.toTask(row));
+    return this.sql.exec<TaskRow>(`SELECT * FROM tasks WHERE chat_id = ? ${only} ORDER BY id DESC LIMIT 50`, chatId).toArray().map((row) => this.toTask(row));
   }
 
   taskOf(chatId: string, messageId: number): Task | null {
@@ -767,8 +791,13 @@ export class Directory extends DurableObject<Env> {
     return this.taskOf(chatId, messageId)!;
   }
 
-  private startStep(taskId: number, n: number): void {
-    this.sql.exec("UPDATE steps SET status = 'doing', ring_at = ?, rings = 0, session_url = NULL WHERE task_id = ? AND n = ?", Date.now(), taskId, n);
+  /**
+   * The only way a step starts. One that failed STEP_FAILS times and has no lesson is held instead: its agent is woken
+   * to write the lesson, not to do the step. `grace` is how long the session that just failed gets to write it itself.
+   */
+  private startStep(taskId: number, n: number, grace = 0): void {
+    const held = this.sql.exec("SELECT 1 FROM steps WHERE task_id = ?1 AND n = ?2 AND lesson IS NULL AND (SELECT count(*) FROM failures WHERE task_id = ?1 AND n = ?2) >= ?3", taskId, n, STEP_FAILS).toArray().length > 0;
+    this.sql.exec("UPDATE steps SET status = ?, ring_at = ?, rings = 0, session_url = NULL WHERE task_id = ? AND n = ?", held ? "held" : "doing", Date.now() + (held ? grace : 0), taskId, n);
     void this.schedule();
   }
 
@@ -779,57 +808,145 @@ export class Directory extends DurableObject<Env> {
     return true;
   }
 
-  /** Saves the result of the current step and starts the next one in a fresh session. Only its owner or the leader can finish it. */
-  finishStep(chatId: string, id: number, n: number, who: string, result: string): { task: Task; finished: boolean } | { problem: string } | null {
+  /** The step in progress, if `who` may finish or fail it: its owner or the leader. Null means no such task. */
+  private current(chatId: string, id: number, n: number, who: string): { task: Task; step: Step } | { problem: string } | null {
     const task = this.task(chatId, id);
     if (!task) return null;
-    if (task.status !== "active") return { problem: `Task ${id} is ${task.status}, so there is no step to finish.` };
-    const current = task.steps.find((s) => s.status === "doing" || s.status === "stalled")!;
-    if (current.n !== n) return { problem: `Step ${n} is not the current one: it is step ${current.n}, for ${current.who}. If another session of yours already finished step ${n}, stop here.` };
+    if (task.status !== "active") return { problem: `Task ${id} is ${task.status}, so no step of it is in progress.` };
+    const step = currentStep(task)!;
+    if (step.n !== n) return { problem: `Step ${n} is not the current one: it is step ${step.n}, for ${step.who}. If another session of yours already finished step ${n}, stop here.` };
     const same = (name = "") => name.toLowerCase() === who.toLowerCase();
-    if (!same(current.who) && !same(this.chat(chatId)?.leader)) return { problem: `Step ${n} belongs to ${current.who}, so only ${current.who} or the leader can finish it.` };
-    this.sql.exec("UPDATE steps SET status = 'done', result = ? WHERE task_id = ? AND n = ?", result, id, n);
-    const finished = n === task.steps.length;
+    if (!same(step.who) && !same(this.chat(chatId)?.leader)) return { problem: `Step ${n} belongs to ${step.who}, so only ${step.who} or the leader can finish or fail it.` };
+    return { task, step };
+  }
+
+  /** What the step's lesson says now. Null: it needs one and has none, or it was withdrawn. Undefined: it needs none. */
+  private async lessonOf(chatId: string, step: Step): Promise<Fact | null | undefined> {
+    if ((step.failed ?? 0) < STEP_FAILS) return undefined;
+    return step.lesson ? await this.env.CHAT.getByName(chatId).lesson(step.lesson.id) : null;
+  }
+
+  /** Why this step cannot be finished yet, or null. One that needed a lesson must name it and say how it was applied. */
+  async finishProblem(chatId: string, id: number, n: number, who: string, applied?: Applied): Promise<string | null> {
+    const found = this.current(chatId, id, n, who);
+    if (!found) return null;
+    if ("problem" in found) return found.problem;
+    const lesson = await this.lessonOf(chatId, found.step);
+    if (lesson === undefined || (lesson && lesson.id === applied?.id && applied.how)) return null;
+    if (!lesson) return `Step ${n} failed ${found.step.failed} times and has no lesson in force, so it cannot be finished yet. ${lessonHow(id, n)}`;
+    return `${applied && applied.id !== lesson.id ? `Lesson ${applied.id} is not the lesson of step ${n}. ` : ""}Step ${n} failed ${found.step.failed} times, so to finish it say how you applied its lesson, ${entryText(lesson)}. Call finish_step with lesson_id ${lesson.id} and \`applied\`, or add this line to the result or to your DONE: reply: LESSON #${lesson.id}: how you applied it.`;
+  }
+
+  /** Saves the result of the current step and starts the next one in a fresh session. */
+  async finishStep(chatId: string, id: number, n: number, who: string, result: string, applied?: Applied): Promise<{ task: Task; finished: boolean } | { problem: string } | null> {
+    const before = this.current(chatId, id, n, who);
+    const problem = await this.finishProblem(chatId, id, n, who, applied);
+    if (problem) return { problem };
+    // The step may have moved while its lesson was read.
+    const found = this.current(chatId, id, n, who);
+    if (!found || "problem" in found) return found;
+    if (!before || "problem" in before || before.step.failed !== found.step.failed || before.step.lesson?.id !== found.step.lesson?.id) return { problem: `Step ${n} changed while you finished it, so read the task again.` };
+    const used = (found.step.failed ?? 0) >= STEP_FAILS && applied && !result.includes(applied.how) ? `\nLESSON #${applied.id}: ${applied.how}` : "";
+    this.sql.exec("UPDATE steps SET status = 'done', result = ? WHERE task_id = ? AND n = ?", result + used, id, n);
+    const finished = n === found.task.steps.length;
     if (finished) this.sql.exec("UPDATE tasks SET status = 'done' WHERE id = ?", id);
     else this.startStep(id, n + 1);
     return { task: this.task(chatId, id)!, finished };
   }
 
+  /** Records why the current step failed and starts it again, or holds it for a lesson. A lesson it had did not help, so it needs another. */
+  failStep(chatId: string, id: number, n: number, who: string, reason: string): { task: Task; held: boolean } | { problem: string } | null {
+    const found = this.current(chatId, id, n, who);
+    if (!found || "problem" in found) return found;
+    const { step } = found;
+    if ((step.failed ?? 0) >= STEP_FAILS && !step.lesson) return { problem: `Step ${n} already failed ${step.failed} times and is held. ${lessonHow(id, n)}` };
+    const { rings } = this.sql.exec<{ rings: number }>("SELECT rings FROM steps WHERE task_id = ? AND n = ?", id, n).one();
+    // The same report sent twice must not count twice.
+    if (step.failed && step.status === "doing" && !rings) return { problem: `Step ${n} has not started again since its last failure, which is recorded. Stop here: it starts by itself in a fresh session.` };
+    this.sql.exec("INSERT INTO failures(task_id, n, by, reason, at, lesson) VALUES (?, ?, ?, ?, ?, ?)", id, n, who, reason, Date.now(), step.lesson?.id ?? null);
+    this.sql.exec("UPDATE steps SET lesson = NULL, differently = NULL WHERE task_id = ? AND n = ?", id, n);
+    this.startStep(id, n, LESSON_MS);
+    const task = this.task(chatId, id)!;
+    const held = currentStep(task)!.status === "held";
+    if (held) this.ctx.waitUntil(this.tellOwner(chatId, task.message_id));
+    return { task, held };
+  }
+
+  /** Gives a held step its lesson and starts it. */
+  async retryWithLesson(chatId: string, id: number, n: number, who: string, lessonId: number, differently: string): Promise<{ task: Task } | { problem: string } | null> {
+    const before = this.current(chatId, id, n, who);
+    if (!before || "problem" in before) return before;
+    const now = await this.lessonOf(chatId, before.step);
+    if (now === undefined) return { problem: `Step ${n} needs no lesson: that is only after ${STEP_FAILS} failures. Nothing changed.` };
+    if (now) return { problem: `Step ${n} already has lesson ${now.id}, so nothing changed. Stop here unless you are doing the step.` };
+    const lesson: Fact | null = await this.env.CHAT.getByName(chatId).lesson(lessonId);
+    if (lesson?.id !== lessonId) return { problem: `${lessonId} is not an active lesson of this chat, so the step stays held. ${lessonHow(id, n)}` };
+    if (!lesson.message_id && !lesson.source) return { problem: `Lesson ${lessonId} does not say what proves it, so the step stays held. Save it again with \`replaces\` ${lessonId} and message_id or source, then call retry_step with the new id.` };
+    if (this.sql.exec("SELECT 1 FROM failures WHERE task_id = ? AND n = ? AND lesson = ?", id, n, lessonId).toArray().length) {
+      return { problem: `Step ${n} failed again with lesson ${lessonId}, so that lesson is not enough. Save what it misses with \`replaces\` ${lessonId}, or a new lesson, then call retry_step with the new id.` };
+    }
+    // The step may have moved while the lesson was read.
+    const found = this.current(chatId, id, n, who);
+    if (!found || "problem" in found) return found;
+    if (found.step.failed !== before.step.failed || found.step.lesson?.id !== before.step.lesson?.id) return { problem: `Step ${n} changed meanwhile, so read the task again.` };
+    this.sql.exec("UPDATE steps SET lesson = ?, differently = ? WHERE task_id = ? AND n = ?", lessonId, differently, id, n);
+    // A session that lost its lesson halfway goes on: a second one would do the same work.
+    if (found.step.status !== "doing") this.startStep(id, n);
+    return { task: this.task(chatId, id)! };
+  }
+
   /** False means it is not open. */
   stopTask(chatId: string, id: number): boolean {
     const stopped = this.sql.exec("UPDATE tasks SET status = 'stopped' WHERE id = ? AND chat_id = ? AND status IN ('proposed', 'active') RETURNING id", id, chatId).toArray().length > 0;
-    if (stopped) this.sql.exec("UPDATE steps SET status = 'todo' WHERE task_id = ? AND status IN ('doing', 'stalled')", id);
+    if (stopped) this.sql.exec("UPDATE steps SET status = 'todo' WHERE task_id = ? AND status IN ('doing', 'held', 'stalled')", id);
     return stopped;
   }
 
-  /** Starts a stalled step again. False means there is none. */
+  /** Owner starts a stalled step again. Without the lesson it needs, this only wakes its agent for the lesson. False means there is none. */
   retryStep(chatId: string, id: number): boolean {
-    const step = this.task(chatId, id)?.steps.find((s) => s.status === "stalled");
+    const step = this.task(chatId, id)?.steps.find((s) => s.status === "stalled" || s.status === "held");
     if (step) this.startStep(id, step.n);
     return !!step;
   }
 
-  /** Starts each due step in a fresh session, again if it went quiet, and calls it stalled in the end. */
+  /** Starts each due step in a fresh session, again if it went quiet, and calls it stalled in the end. A held step wakes its agent the same way, but only for the lesson. */
   private async ringSteps(rung: Set<string>): Promise<void> {
     const due = this.sql
-      .exec<{ task_id: number; n: number; who: string; rings: number; chat_id: string }>("SELECT s.task_id, s.n, s.who, s.rings, t.chat_id FROM steps s JOIN tasks t ON t.id = s.task_id WHERE s.status = 'doing' AND s.ring_at <= ?", Date.now())
+      .exec<{ task_id: number; n: number; who: string; rings: number; chat_id: string }>("SELECT s.task_id, s.n, s.who, s.rings, t.chat_id FROM steps s JOIN tasks t ON t.id = s.task_id WHERE s.status IN ('doing', 'held') AND s.ring_at <= ?", Date.now())
       .toArray();
     for (const { task_id, n, who, rings, chat_id } of due) {
       const hook = this.webhook(who)[0];
-      const task = this.task(chat_id, task_id)!;
-      const step = task.steps[n - 1]!;
+      const task = this.task(chat_id, task_id);
+      const step = task?.steps[n - 1];
+      // An earlier step in this list took a while, and this one was finished or stopped meanwhile.
+      if (!task || !step || (step.status !== "doing" && step.status !== "held")) continue;
       if (!hook || rings >= STEP_RINGS) {
         this.sql.exec("UPDATE steps SET status = 'stalled' WHERE task_id = ? AND n = ?", task_id, n);
         await this.tellOwner(chat_id, task.message_id);
       } else {
         // Set before any await, so a second alarm cannot start the step twice.
-        this.sql.exec("UPDATE steps SET ring_at = ? WHERE task_id = ? AND n = ?", Math.max(Date.now() + ALARM_MS, this.retryAt(who)), task_id, n);
+        const at = Math.max(Date.now() + ALARM_MS, this.retryAt(who));
+        this.sql.exec("UPDATE steps SET ring_at = ? WHERE task_id = ? AND n = ?", at, task_id, n);
         if (this.rateLimited(who) || !this.claim(rung, who)) continue;
-        const ping = await this.deliver(hook, "step", { ...(await this.briefWake(chat_id, who, `${step.title} ${task.goal}`, task)), read_first: STEP_FIRST });
-        // The step may have been finished or stopped while it rang.
-        const now = "WHERE task_id = ? AND n = ? AND status = 'doing'";
-        if (ping.ok) this.sql.exec(`UPDATE steps SET rings = rings + 1, ring_at = ?, session_url = COALESCE(?, session_url) ${now}`, Date.now() + STEP_MS, ping.session_url ?? null, task_id, n);
-        else this.sql.exec(`UPDATE steps SET ring_at = ? ${now}`, Math.max(Date.now() + ALARM_MS, this.retryAt(who)), task_id, n);
+        const { status } = step;
+        const lesson = await this.lessonOf(chat_id, step);
+        const wake = await this.briefWake(chat_id, who, `${step.title} ${task.goal}`, task);
+        // While the wake was built the step may have finished or stopped, got a lesson, or moved its next ring: it failed, Owner retried it, or its agent showed life.
+        if (!this.sql.exec("SELECT 1 FROM steps WHERE task_id = ? AND n = ? AND status = ? AND ring_at = ? AND lesson IS ?", task_id, n, status, at, step.lesson?.id ?? null).toArray().length) continue;
+        if (status === "doing" && lesson === null) {
+          this.sql.exec("UPDATE steps SET lesson = NULL, differently = NULL WHERE task_id = ? AND n = ?", task_id, n);
+          this.startStep(task_id, n);
+          await this.tellOwner(chat_id, task.message_id);
+        } else {
+          // A corrected lesson counts as the one this session got.
+          if (lesson) this.sql.exec("UPDATE steps SET lesson = ? WHERE task_id = ? AND n = ?", lesson.id, task_id, n);
+          const ping = status === "held" ? await this.deliver(hook, "lesson", { ...wake, read_first: LESSON_FIRST }) : await this.deliver(hook, "step", { ...wake, read_first: STEP_FIRST });
+          // The step may have been finished, failed or stopped while it rang.
+          const same = "WHERE task_id = ?1 AND n = ?2 AND status = ?3 AND (SELECT count(*) FROM failures WHERE task_id = ?1 AND n = ?2) = ?4";
+          const key = [task_id, n, status, step.failed ?? 0];
+          if (ping.ok) this.sql.exec(`UPDATE steps SET rings = rings + 1, ring_at = ?5, session_url = COALESCE(?6, session_url) ${same}`, ...key, Date.now() + STEP_MS, ping.session_url ?? null);
+          else this.sql.exec(`UPDATE steps SET ring_at = ?5 ${same}`, ...key, Math.max(Date.now() + ALARM_MS, this.retryAt(who)));
+        }
       }
       await this.env.CHAT.getByName(chat_id).refresh();
     }
@@ -1111,7 +1228,7 @@ export class Directory extends DurableObject<Env> {
     for (const table of ["archived", "pinned", "areas"]) this.sql.exec(`DELETE FROM ${table} WHERE chat_id = ?`, chatId);
     this.sql.exec("DELETE FROM asks WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM wake_queue WHERE chat_id = ?", chatId);
-    this.sql.exec("DELETE FROM steps WHERE task_id IN (SELECT id FROM tasks WHERE chat_id = ?)", chatId);
+    for (const table of ["steps", "failures"]) this.sql.exec(`DELETE FROM ${table} WHERE task_id IN (SELECT id FROM tasks WHERE chat_id = ?)`, chatId);
     this.sql.exec("DELETE FROM tasks WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM chats WHERE id = ?", chatId);
     return true;

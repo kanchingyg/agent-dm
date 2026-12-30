@@ -76,7 +76,9 @@ function askText(model: Model, { target, state, since }: Waiting): string {
   return person?.wakes ? "wake pending" : "must be told to check its inbox";
 }
 
-const STEP = { todo: "", doing: "Working", done: "Done", stalled: "No answer" };
+/** Owner can start it again: it stalled, or it waits for a lesson. */
+export const canRetry = (task: Task): boolean => task.steps.some((step) => step.status === "stalled" || step.status === "held");
+const STEP = { todo: "", doing: "Working", held: "Waiting for a lesson", done: "Done", stalled: "No answer" };
 
 function card(session: Session, message: Message, size: number, selected: boolean): Line[] {
   const { theme } = session.model;
@@ -90,12 +92,12 @@ function card(session: Session, message: Message, size: number, selected: boolea
   if (!task) body.push(...wrap([{ t: approval.target }], inner));
   for (const text of [approval.undo && `Undo: ${approval.undo}`, detail]) if (text) body.push(...wrap([{ t: text, c: theme.muted }], inner));
   if (task) {
-    const at = task.steps.findIndex((step) => step.status === "doing" || step.status === "stalled") + 1;
+    const at = task.steps.findIndex((step) => step.status !== "todo" && step.status !== "done") + 1;
     for (const step of task.steps) {
-      const mark = { todo: "○", doing: "◐", done: "●", stalled: "!" }[step.status];
-      body.push(...wrap([{ t: `${mark} ${step.n}. ${step.title}`, c: step.status === "stalled" ? theme.err : undefined }, { t: `  ${[step.who, STEP[step.status], step.result && "has a result"].filter(Boolean).join(" · ")}`, c: theme.muted }], inner, [{ t: "     " }]));
+      const mark = { todo: "○", doing: "◐", held: "!", done: "●", stalled: "!" }[step.status];
+      body.push(...wrap([{ t: `${mark} ${step.n}. ${step.title}`, c: mark === "!" ? theme.err : undefined }, { t: `  ${[step.who, STEP[step.status], step.failed && `failed ${step.failed}×`, step.recurred && `${step.recurred} after a lesson`, step.result && "has a result"].filter(Boolean).join(" · ")}`, c: theme.muted }], inner, [{ t: "     " }]));
     }
-    if (task.status === "active") body.push([{ t: `Step ${at} of ${task.steps.length}`, c: theme.muted }, ...(selected ? [{ t: `   ${task.steps[at - 1]?.status === "stalled" ? "t try again" : ""}`, c: theme.link, k: "t" }, { t: "  " }, { t: "x stop", c: theme.link, k: "x" }] : [])]);
+    if (task.status === "active") body.push([{ t: `Step ${at} of ${task.steps.length}`, c: theme.muted }, ...(selected ? [{ t: `   ${canRetry(task) ? "t try again" : ""}`, c: theme.link, k: "t" }, { t: "  " }, { t: "x stop", c: theme.link, k: "x" }] : [])]);
     else if (task.status !== "proposed" && !(task.status === "stopped" && state !== "yes")) body.push([{ t: task.status === "done" ? "Done" : "Stopped", c: theme.muted }]);
   }
   if (state === "open") body.push([], [{ t: selected ? " y Yes " : "  Yes  ", bg: theme.accent, c: theme.onAccent, b: true, k: "y" }, { t: "  " }, { t: selected ? " n No " : "  No  ", bg: theme.hover, b: true, k: "n" }, { t: "  Asks twice", c: theme.muted }]);
