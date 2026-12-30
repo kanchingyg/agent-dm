@@ -36,7 +36,7 @@ install_bun() {
   esac
   command -v unzip >/dev/null || fail "install unzip first, then run this again."
 
-  echo "Downloading Bun $BUN_VERSION…"
+  echo "Downloading Bun ${BUN_VERSION}..."
   curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-$target.zip" -o "$work/bun.zip" || fail "could not download Bun. Check the internet connection and run this again."
   local got
   if command -v shasum >/dev/null; then got=$(shasum -a 256 "$work/bun.zip"); else got=$(sha256sum "$work/bun.zip"); fi
@@ -68,14 +68,14 @@ main() {
 
   [ "$("$bun" --version 2>/dev/null || true)" = "$BUN_VERSION" ] || install_bun
 
-  echo "Downloading agentdm…"
+  echo "Downloading agentdm..."
   # AGENTDM_TARBALL is a local file with the same layout, for testing.
   if [ -n "${AGENTDM_TARBALL:-}" ]; then cp "$AGENTDM_TARBALL" "$work/source.tgz"
   else curl -fsSL https://codeload.github.com/kanchingyg/agent-dm/tar.gz/refs/heads/main -o "$work/source.tgz" || fail "could not download agentdm. Check the internet connection and run this again."; fi
   tar -xzf "$work/source.tgz" -C "$work" agent-dm-main/cli
   cd "$work/agent-dm-main/cli"
 
-  echo "Building…"
+  echo "Building..."
   export BUN_INSTALL="$HOME/.agentdm/bun" BUN_INSTALL_CACHE_DIR="$work/cache"
   # Input is closed: under `curl | bash` it is this script.
   "$bun" install --frozen-lockfile --production --silent </dev/null || fail "could not get the parts it needs. Run this again."
