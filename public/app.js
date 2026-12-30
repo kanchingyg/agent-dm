@@ -1941,7 +1941,7 @@ const COMPOSER_PAD_PX = 2;
 function composerMaxPx() {
   const mobile = matchMedia("(max-width:700px)").matches;
   const vhCap = Math.floor(window.innerHeight * 0.4);
-  const lineCap = 22 * 4 + 10;
+  const lineCap = 22 * 3; // two lines and a bit of the third, which shows there is more
   return mobile ? Math.min(vhCap, lineCap) : Math.min(200, lineCap);
 }
 
@@ -2149,14 +2149,23 @@ async function shrink(file) {
 function setShots(next) {
   shots = next;
   $("shots").hidden = !shots.length;
-  $("shots").replaceChildren(...shots.map((shot, i) => el("div", { className: "draft" },
-    ...(shot.url ? [el("button", { type: "button", className: "mark-up", title: "Mark up", ariaLabel: "Mark up image " + (i + 1), onclick: () => markUp(shot) }, el("img", { src: shot.url, alt: "" }))] : []),
+  $("shots").replaceChildren(...shotNodes());
+  // On a phone the images pile up on the image button instead of taking a row; pressing it shows them.
+  $("attach").querySelector(".pile")?.remove();
+  if (shots.length) $("attach").append(el("span", { className: "pile" }, ...shots.slice(-3).map((s) => (s.url ? el("img", { src: s.url, alt: "" }) : el("i"))), ...(shots.length > 1 ? [el("b", { textContent: shots.length })] : [])));
+  $("attach").ariaLabel = $("attach").title = shots.length && phone.matches ? "Images to send: " + shots.length + ". See, remove or add" : "Add images or Markdown files";
+}
+
+function shotNodes() {
+  return shots.map((shot, i) => el("div", { className: "draft" },
+    ...(shot.url ? [el("button", { type: "button", className: "mark-up", title: "Mark up", ariaLabel: "Mark up image " + (i + 1), onclick: () => { closeAttach(); markUp(shot); } }, el("img", { src: shot.url, alt: "" }))] : []),
     ...(shot.folder ? [el("small", { textContent: "To folder" })] : []),
     el("button", { type: "button", className: "drop-shot", textContent: "\u2715", ariaLabel: "Remove image " + (i + 1), onclick: () => {
+      closeAttach();
       setShots(shots.filter((s) => s !== shot));
       keepDraft();
       $("text").focus();
-    } }))));
+    } })));
 }
 
 /* ---------- marks on an image ---------- */
@@ -2462,6 +2471,7 @@ $("attach").addEventListener("click", () => {
   const box = $("attach").getBoundingClientRect();
   const pick = (id, folder = false) => () => { closeAttach(); toFolder = folder; $(id).click(); };
   popup(box.left, box.top, [
+    ...(shots.length && phone.matches ? [el("div", { className: "draft-row" }, ...shotNodes())] : []),
     el("button", { type: "button", role: "menuitem", textContent: "Photos", onclick: pick("files") }),
     el("button", { type: "button", role: "menuitem", textContent: "Photos, also to folder", onclick: pick("files", true) }),
     el("button", { type: "button", role: "menuitem", textContent: "Markdown files", onclick: pick("markdown") }),
@@ -3481,7 +3491,8 @@ onDrag($("app"), (target, x) => {
   if (x < 28) return dragSide(true);
   if (target.closest("pre, .table, .math, input, button:not(.quote)")) return null;
   const msg = target.closest(".msg");
-  return msg && dragReply(msg);
+  // The left third is the list's; further in, a message is answered.
+  return msg && x > innerWidth / 3 ? dragReply(msg) : dragSide(true);
 });
 
 // A dialog closes by dragging it down or pressing outside, unless something typed in it would be lost.
