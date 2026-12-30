@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KEEP_FULL } from "../src/compact";
+import type { ContextSize } from "../src/context";
 import { ADMIN, call, code, open, participant, read, send } from "./helpers";
 
 type Person = { name: string; key: string };
@@ -88,5 +89,113 @@ describe("autocompact", () => {
     expect(JSON.stringify(await first(fresh.id, guest.key))).not.toContain("ecret");
     expect((await call(`/api/chats/${fresh.id}/memory`, guest.key)).status).toBe(403);
     expect(await code(await save(fresh.id, guest.key, [{ title: "x", from_id: 2, to_id: 2, text: "x" }]))).toBe("forbidden");
+  });
+
+  describe("by hand", () => {
+    type Marks = { compactions: { from_id: number; upto_id: number; by: string; at: string }[]; compacting: { upto_id: number; who?: string; focus?: string } | null };
+    const compact = (note = "", key = ADMIN) => call(`/api/chats/${chat.id}/compact`, key, { method: "POST", json: { note } });
+    const undo = (from: number, key = ADMIN) => call(`/api/chats/${chat.id}/summary?from_id=${from}`, key, { method: "DELETE" });
+    const marks = async () => (await first(chat.id, ADMIN)) as unknown as Marks;
+    const part = (from_id: number, to_id: number) => [{ title: "Part", from_id, to_id, text: "Went on." }];
+    let wakes: { event: string; text: string }[];
+    let status = 200;
+    beforeEach(async () => {
+      wakes = [];
+      status = 200;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+        wakes.push(JSON.parse(String(init?.body)));
+        return new Response("{}", { status });
+      });
+      await call(`/api/participants/${a.name}/webhook`, ADMIN, { method: "PUT", json: { url: "https://hooks.example.com/a", token: "t" } });
+      wakes = [];
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("wakes one agent with Owner's note, below the automatic threshold, and does not wake it twice", async () => {
+      await fill(30);
+      const response = await compact("keep every price");
+      expect(response.status).toBe(201);
+      expect(await response.json()).toEqual({ who: a.name });
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]).toMatchObject({ event: "compact", compact: { from_id: 1, upto_id: 15, focus: "keep every price" } });
+      expect(wakes[0]!.text).toContain("compact: messages 1 to 15\nfocus: keep every price");
+      expect((await marks()).compacting).toMatchObject({ upto_id: 15, who: a.name, focus: "keep every price" });
+      expect(await code(await compact("again"))).toBe("conflict");
+      expect(wakes).toHaveLength(1);
+      expect(await (await save(chat.id, a.key, part(1, 15))).json()).toEqual({ ok: true });
+      expect(await marks()).toMatchObject({ compacting: null, compactions: [{ from_id: 1, upto_id: 15, by: a.name }] });
+      expect(await code(await compact())).toBe("nothing_to_compact");
+    });
+
+    it("gives the note to the next agent that answers when the wake fails", async () => {
+      await fill(30);
+      status = 500;
+      expect(await (await compact("the dates")).json()).toEqual({ who: null });
+      expect((await say(b, "ANSWER: hi")).compact_due).toMatchObject({ from_id: 1, focus: "the dates" });
+    });
+
+    it("hands a long backlog to the same agent in steps", async () => {
+      await fill(140);
+      await compact("names");
+      const saved = await (await save(chat.id, a.key, part(1, 100))).json<Due>();
+      expect(saved.compact_due).toMatchObject({ from_id: 101, upto_id: 125, focus: "names" });
+      expect(await (await save(chat.id, a.key, part(101, 125))).json()).toEqual({ ok: true });
+      expect((await marks()).compactions).toHaveLength(2);
+    });
+
+    it("undoes a compaction and those after it, and keeps every message", async () => {
+      await fill();
+      const all = (await first(chat.id, ADMIN, "?after=0&limit=200")).messages;
+      await save(chat.id, a.key, [...part(1, 10), ...part(11, 20)]);
+      await save(chat.id, a.key, part(21, 40));
+      await save(chat.id, b.key, part(41, 60));
+      expect((await marks()).compactions.map((c) => [c.from_id, c.upto_id])).toEqual([[1, 20], [21, 40], [41, 60]]);
+      expect((await undo(11)).status).toBe(404); // the middle of one
+      expect((await undo(21)).status).toBe(200);
+      expect((await undo(21)).status).toBe(404);
+      expect((await marks()).compactions.map((c) => c.upto_id)).toEqual([20]);
+      expect((await first(chat.id, ADMIN, "?after=0&limit=200")).messages).toEqual(all);
+      expect((await first(chat.id, b.key)).messages[0]!.id).toBe(21);
+      expect((await save(chat.id, a.key, part(21, 60))).status).toBe(201);
+    });
+
+    it("measures what a new session receives, without reading for anyone", async () => {
+      await fill();
+      await save(chat.id, a.key, part(1, 40));
+      await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "x" } }); // refused as unread, which reads
+      const text = "# Report\n" + "y".repeat(5_000);
+      await read(chat.id, a.key, "?after=0&limit=200");
+      expect((await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "FYI: here", files: [{ name: "report.md", text }] } })).status).toBe(201);
+      await call(`/api/chats/${chat.id}`, ADMIN, { method: "PATCH", json: { context: "Sell shoes" } });
+      const before = (await marks()) as unknown as { seen: object };
+      const size = await (await call(`/api/chats/${chat.id}/context`, ADMIN)).json<ContextSize>();
+      expect(((await marks()) as unknown as { seen: object }).seen).toEqual(before.seen);
+      const chars = Object.fromEntries(size.parts.map((p) => [p.name, p.chars]));
+      const got = (await first(chat.id, b.key)) as unknown as Record<string, unknown>;
+      expect(chars.messages).toBe(JSON.stringify(got.messages).length);
+      expect(chars.summary).toBe(JSON.stringify(got.summary).length);
+      expect(chars.saved_context).toBe(JSON.stringify("Sell shoes").length);
+      expect(chars.files).toBeGreaterThan(text.length);
+      expect(chars.files).toBeLessThan(text.length + 300);
+      expect(chars.rules).toBe((await (await call("/api/inbox", b.key)).json<{ rules: string }>()).rules.length);
+      expect(size.total).toBe(size.parts.reduce((sum, p) => sum + p.chars, 0));
+      expect(size.messages).toBe((got.messages as unknown[]).length);
+      expect(size.gathered.messages).toBe(81 - 40 - KEEP_FULL);
+    });
+
+    it("is only for Owner", async () => {
+      await fill(30);
+      await save(chat.id, a.key, part(1, 10));
+      const guest = await (await call(`/api/chats/${chat.id}/invites`, ADMIN, { method: "POST", json: { name: `g-${crypto.randomUUID().slice(0, 8)}`, role: "guest" } })).json<{ key: string }>();
+      for (const key of [a.key, guest.key]) {
+        expect((await compact("x", key)).status).toBe(403);
+        expect((await undo(1, key)).status).toBe(403);
+        expect((await call(`/api/chats/${chat.id}/context`, key)).status).toBe(403);
+        const page = JSON.stringify(await first(chat.id, key));
+        expect(page).not.toContain("compactions");
+        expect(page).not.toContain("compacting");
+      }
+      expect(wakes).toHaveLength(0);
+    });
   });
 });

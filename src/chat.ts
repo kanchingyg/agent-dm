@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { COMPACT_CHARS, COMPACT_LEASE_MS, COMPACT_MESSAGES, COMPACT_STEP, COMPACT_STEP_CHARS, type CompactDue, KEEP_FULL, QUOTE_MAX, type Section, type SectionInput, type Summary } from "./compact";
+import { COMPACT_CHARS, COMPACT_LEASE_MS, COMPACT_MESSAGES, COMPACT_STEP, COMPACT_STEP_CHARS, type Compacting, type Compaction, type CompactDue, KEEP_FULL, QUOTE_MAX, type Section, type SectionInput, type Summary } from "./compact";
 import type { Untitled } from "./titles";
 import { ALIKE, type Alike, CONFLICTS_LISTED, type Fact, FACTS_LISTED, LATE_MAX, rank, sameValue, similarity } from "./facts";
 import type { Kind } from "./directory";
@@ -61,7 +61,7 @@ const toFact = ({ source, message_id, created_at, withdrawn, replaced_by, ...row
 });
 type MessageRow = Pick<Message, "id" | "sender" | "sender_kind" | "text"> & { created_at: number; reply_to: number | null; mentions: string | null };
 /** What changes after a message is sent: the newest one each participant has read, and reactions and approvals by message. */
-export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions>; approvals: Record<number, Approval> };
+export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions>; approvals: Record<number, Approval>; compactions: Compaction[]; compacting: Compacting | null };
 
 export type SendResult =
   | { message: Message; replied: string | null; replaced?: number[] }
@@ -118,6 +118,7 @@ export class Chat extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS approvals(message_id INTEGER PRIMARY KEY, action TEXT NOT NULL, target TEXT NOT NULL, undo TEXT, asked_at INTEGER NOT NULL, answer TEXT, answered_at INTEGER, kind TEXT, repo TEXT, branch TEXT, force INTEGER, approved_by INTEGER);
       CREATE TABLE IF NOT EXISTS sections(from_id INTEGER PRIMARY KEY, to_id INTEGER NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, owner_ids TEXT NOT NULL, by TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS compacting(id INTEGER PRIMARY KEY CHECK(id = 1), who TEXT NOT NULL COLLATE NOCASE, at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS compact_request(id INTEGER PRIMARY KEY CHECK(id = 1), note TEXT NOT NULL, upto INTEGER NOT NULL, at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY AUTOINCREMENT, claim TEXT NOT NULL, value TEXT NOT NULL, source TEXT, message_id INTEGER, by TEXT NOT NULL, created_at INTEGER NOT NULL, withdrawn INTEGER NOT NULL DEFAULT 0, replaced_by INTEGER, embedding BLOB);
       CREATE TABLE IF NOT EXISTS conflicts(a INTEGER NOT NULL, b INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(a, b)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS held(who TEXT NOT NULL COLLATE NOCASE, what TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(who, what)) WITHOUT ROWID;
@@ -408,7 +409,7 @@ export class Chat extends DurableObject<Env> {
 
   marks(): Marks {
     const rows = this.sql.exec<{ participant: string; last_read: number }>("SELECT * FROM cursors WHERE participant != 'Owner'");
-    return { seen: Object.fromEntries(rows.toArray().map((r) => [r.participant, r.last_read])), reactions: this.reactions(0, Number.MAX_SAFE_INTEGER), approvals: this.approvals(0, Number.MAX_SAFE_INTEGER) };
+    return { seen: Object.fromEntries(rows.toArray().map((r) => [r.participant, r.last_read])), reactions: this.reactions(0, Number.MAX_SAFE_INTEGER), approvals: this.approvals(0, Number.MAX_SAFE_INTEGER), compactions: this.compactions(), compacting: this.compacting() };
   }
 
   /** Shows Owner at once what changed outside this chat's own data: whose answer is awaited. */
@@ -570,19 +571,83 @@ export class Chat extends DurableObject<Env> {
     return this.sql.exec<{ id: number }>("SELECT id FROM messages ORDER BY id DESC LIMIT 1 OFFSET ?", KEEP_FULL).toArray()[0]?.id ?? 0;
   }
 
-  /** What to summarise, given to one agent at a time. After the lease another agent is asked first. */
-  compactDue(who: string): CompactDue | null {
-    const from = this.compacted();
-    const rows = this.sql
-      .exec<{ id: number; chars: number }>("SELECT id, length(text) AS chars FROM messages WHERE id > ? AND id <= ? ORDER BY id", from, this.beforeRecent())
+  /** Messages a summary could cover now. */
+  private uncompacted(): { id: number; chars: number }[] {
+    return this.sql
+      .exec<{ id: number; chars: number }>("SELECT id, length(text) AS chars FROM messages WHERE id > ? AND id <= ? ORDER BY id", this.compacted(), this.beforeRecent())
       .toArray();
-    if (rows.length < COMPACT_MESSAGES && rows.reduce((sum, r) => sum + r.chars, 0) < COMPACT_CHARS) return null;
-    const claim = this.sql.exec<{ who: string; at: number }>("SELECT who, at FROM compacting").toArray()[0];
+  }
+
+  private lease(): { who: string; at: number } | undefined {
+    return this.sql.exec<{ who: string; at: number }>("SELECT who, at FROM compacting").toArray()[0];
+  }
+
+  private request(): { note: string; upto: number; at: number } | undefined {
+    return this.sql.exec<{ note: string; upto: number; at: number }>("SELECT note, upto, at FROM compact_request").toArray()[0];
+  }
+
+  private compacting(): Compacting | null {
+    const asked = this.request();
+    const who = this.lease()?.who;
+    return asked ? { upto_id: asked.upto, at: new Date(asked.at).toISOString(), ...(asked.note && { focus: asked.note }), ...(who && { who }) } : null;
+  }
+
+  compactions(): Compaction[] {
+    return this.sql
+      .exec<{ from_id: number; upto_id: number; by: string; at: number }>("SELECT min(from_id) AS from_id, max(to_id) AS upto_id, by, created_at AS at FROM sections GROUP BY created_at, by ORDER BY 1")
+      .toArray()
+      .map((c) => ({ ...c, at: new Date(c.at).toISOString() }));
+  }
+
+  /** Owner asks for a summary now, whatever has gathered. False means everything but the newest messages is summarised; a name is who is already on it. */
+  askCompact(note: string): boolean | string {
+    const upto = this.uncompacted().at(-1)?.id;
+    if (!upto) return false;
+    const lease = this.lease();
+    if (this.request() && lease && Date.now() - lease.at < COMPACT_LEASE_MS) return lease.who;
+    this.sql.exec("DELETE FROM compacting");
+    this.sql.exec("INSERT OR REPLACE INTO compact_request VALUES (1, ?, ?, ?)", note, upto, Date.now());
+    this.refresh();
+    return true;
+  }
+
+  /** The agent could not be woken, so the next one that answers may do it. */
+  freeCompact(who: string): void {
+    this.sql.exec("DELETE FROM compacting WHERE who = ?", who);
+    this.refresh();
+  }
+
+  /** Forgets the summary from this compaction on. Messages are never touched, so it can be written again. */
+  undoSummary(from: number): boolean {
+    if (!this.compactions().some((c) => c.from_id === from)) return false;
+    this.sql.exec("DELETE FROM sections WHERE from_id >= ?", from);
+    this.sql.exec("DELETE FROM compacting");
+    this.sql.exec("DELETE FROM compact_request");
+    this.refresh();
+    return true;
+  }
+
+  /** What a new session would read here, without marking anything read. `gathered` counts toward the next automatic summary. */
+  fresh(limit: number, max: number): { summary: Summary | null; messages: Message[]; gathered: { messages: number; chars: number } } {
+    const summary = this.summary();
+    const rows = this.uncompacted();
+    return { summary, messages: this.page(summary?.after, summary ? max : limit, null), gathered: { messages: rows.length, chars: rows.reduce((sum, r) => sum + r.chars, 0) } };
+  }
+
+  /** What to summarise, given to one agent at a time. After the lease another agent is asked first. `asked`: only what Owner asked for. */
+  compactDue(who: string, asked = false): CompactDue | null {
+    const from = this.compacted();
+    const request = this.request();
+    const rows = this.uncompacted();
+    if (!rows.length || (asked && !request)) return null;
+    if (!request && rows.length < COMPACT_MESSAGES && rows.reduce((sum, r) => sum + r.chars, 0) < COMPACT_CHARS) return null;
+    const claim = this.lease();
     if (claim && Date.now() - claim.at < COMPACT_LEASE_MS * (claim.who.toLowerCase() === who.toLowerCase() ? 2 : 1)) return null;
     this.sql.exec("INSERT OR REPLACE INTO compacting VALUES (1, ?, ?)", who, Date.now());
     let chars = 0;
     const step = rows.slice(0, COMPACT_STEP).filter((r, i) => (chars += r.chars) <= COMPACT_STEP_CHARS || i === 0);
-    return { from_id: from + 1, upto_id: step.at(-1)!.id };
+    if (request) this.refresh();
+    return { from_id: from + 1, upto_id: step.at(-1)!.id, ...(request?.note && { focus: request.note }) };
   }
 
   /** Adds to the summary. The messages themselves are never changed. Returns what is wrong, or null. */
@@ -598,8 +663,12 @@ export class Chat extends DurableObject<Env> {
       if (wrong !== undefined) return { problem: `Message ${wrong} is not one of Owner's inside "${title}".` };
       next = to_id + 1;
     }
-    for (const s of sections) this.sql.exec("INSERT INTO sections VALUES (?, ?, ?, ?, ?, ?, ?)", s.from_id, s.to_id, s.title, s.text, JSON.stringify(s.owner_ids), by, Date.now());
+    // One time for all of them, later than any before: it is what makes them one compaction.
+    const at = Math.max(Date.now(), this.sql.exec<{ at: number }>("SELECT COALESCE(max(created_at), 0) + 1 AS at FROM sections").one().at);
+    for (const s of sections) this.sql.exec("INSERT INTO sections VALUES (?, ?, ?, ?, ?, ?, ?)", s.from_id, s.to_id, s.title, s.text, JSON.stringify(s.owner_ids), by, at);
     this.sql.exec("DELETE FROM compacting");
+    this.sql.exec("DELETE FROM compact_request WHERE upto <= ?", next - 1);
+    this.refresh();
     return null;
   }
 

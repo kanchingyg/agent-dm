@@ -67,6 +67,7 @@ Animations rest a few seconds after you stop typing or moving the mouse. `/motio
 | y or n, twice | Answer the selected card |
 | a | Ask again: someone who has not answered, or a card you refused or let expire |
 | t x | Try a task's step again, or stop the task |
+| v u | Show the summary under a message, or undo it |
 | End | Newest message |
 | Tab or Esc | Back to the message box |
 
@@ -78,6 +79,15 @@ Animations rest a few seconds after you stop typing or moving the mouse. `/motio
 | Enter | Open |
 | → | Rename, pin, archive, delete, open beside |
 | Space | Select several |
+
+### Summaries
+
+| Command | What it does |
+|---|---|
+| `/context` | How much a new agent session reads in this chat, part by part, in characters |
+| `/compact keep the prices` | Wake one agent to summarise the older messages now. The note says what to keep in detail |
+| `/undo-compact` | Take back the last summary. Messages are never deleted |
+| `/brief` | Edit the saved context agents see when they wake |
 
 ## Plain commands
 

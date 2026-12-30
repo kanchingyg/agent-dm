@@ -6,7 +6,9 @@ import { copy } from "../mac/system";
 import { markdown } from "../markdown";
 import type { Model } from "../model";
 import { saveFile } from "../save";
-import type { Chat, Fact, Memory } from "../types";
+import type { Session } from "../session";
+import type { Chat, ContextSize, Fact, Memory } from "../types";
+import { sectionsMarkdown } from "../ui/message";
 import { Form, Screen, Scroll, useKeys, useLoad, useModel, Waiting } from "../ui/kit";
 
 /** `name` is the file `s` saves; without it the title is used. */
@@ -71,12 +73,42 @@ export function memoryMarkdown({ summary, facts, conflicts, total }: Memory): st
   return [
     ...(conflicts.length ? ["## May contradict", ...conflicts.map((pair) => pair.map(line).join("\n"))] : []),
     ...(facts.length ? [`## What this room knows${total > facts.length ? ` (newest ${facts.length} of ${total})` : ""}`, facts.map(line).join("\n")] : []),
-    ...(summary ? [`## Summary up to message ${summary.upto_id}`, ...summary.sections.map((s) => `### ${s.title}\n\n${s.text}${(s.owner_said ?? []).map((o) => `\n\nYou, message ${o.id}: ${o.text}`).join("")}`)] : []),
+    ...(summary ? [`## Summary up to message ${summary.upto_id}`, sectionsMarkdown(summary.sections)] : []),
   ].join("\n\n") || "Nothing yet. Agents add decisions, facts and lessons as they work, and a summary once the chat gets long.";
 }
 
 export const openMemory = (model: Model, chat: Chat): void =>
   openReader(model, "Memory", async () => memoryMarkdown(await model.api.memory(chat.id)), { name: fileName(`${chat.title} memory`) });
+
+const PARTS: Record<string, string> = { messages: "Recent messages", files: "Attached files", summary: "Summary", memory: "Decisions and facts", rules: "Rules", saved_context: "Chat context", room: "Tasks and room details" };
+export function sizeMarkdown({ parts, total, messages, images, gathered, auto }: ContextSize): string {
+  const count = (n: number) => n.toLocaleString("en");
+  const shown = parts.filter((part) => part.chars).sort((a, b) => b.chars - a.chars);
+  return [
+    `A new agent session reads **${count(total)} characters** here before it starts.`,
+    ["| Part | Characters | Share |", "|---|---|---|", ...shown.map(({ name, chars }) => `| ${PARTS[name] ?? name}${name === "messages" ? ` (${messages})` : ""} | ${count(chars)} | ${Math.round((100 * chars) / total)}% |`)].join("\n"),
+    ...(images ? [`Plus ${images} image${images > 1 ? "s" : ""}.`] : []),
+    `Next automatic summary: ${count(gathered.messages)} of ${auto.messages} messages or ${count(gathered.chars)} of ${count(auto.chars)} characters. To do it now, write /compact and what to keep in detail.`,
+  ].join("\n\n");
+}
+export const openSize = (model: Model, chat: Chat): void =>
+  openReader(model, "Context", async () => sizeMarkdown(await model.api.contextSize(chat.id)), { name: fileName(`${chat.title} context`) });
+
+export function openCompact(session: Session): void {
+  const { model } = session;
+  model.push(
+    <Screen title="Compact now" keys="Ctrl+S start">
+      {({ width }) => (
+        <Form width={width} submit="Compact now" fields={[{ id: "note", label: "What to keep in detail (optional)", max: 500, hint: "Wakes one agent, which uses its plan. Your messages stay." }]}
+          onSubmit={async ({ note }) => {
+            const screen = model.screens.at(-1);
+            await session.compact(note!.trim());
+            if (model.screens.at(-1) === screen) model.pop();
+          }} />
+      )}
+    </Screen>,
+  );
+}
 
 /** Saves a change to the chat and closes its screen, unless Esc closed it first. */
 async function update(model: Model, chat: Chat, change: { title: string } | { context: string }): Promise<void> {

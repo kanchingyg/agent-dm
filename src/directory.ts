@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import { type Ping, ring, type Ring, STEP_FIRST, type Wake } from "./doorbell";
+import type { CompactDue } from "./compact";
+import { COMPACT_FIRST, type Ping, ring, type Ring, STEP_FIRST, type Wake } from "./doorbell";
 import { recall } from "./facts";
 import { readSession, sentNotes } from "./session";
 import { type Step, STEP_MS, STEP_RINGS, type Task, type TaskPlan } from "./tasks";
@@ -526,6 +527,12 @@ export class Directory extends DurableObject<Env> {
       accepted.push(!!ping?.ok);
     }
     return accepted;
+  }
+
+  /** Wakes one agent to summarise a chat because Owner asked. */
+  async ringCompact(name: string, chatId: string, compact: CompactDue): Promise<boolean> {
+    const [hook] = this.webhook(name);
+    return !!hook && (await this.deliver(hook, "compact", { ...(await this.briefWake(chatId, name)), compact, read_first: COMPACT_FIRST })).ok;
   }
 
   /** Sends each due package: undelivered messages first, then an unread retry of the last package. */

@@ -3,7 +3,7 @@ import { edit, type Edit } from "./edit";
 import type { Line } from "./lines";
 import type { Model } from "./model";
 import { type Draft, forgetShots, type Shot } from "./store";
-import type { Emoji, Marks, Message, Note, Page } from "./types";
+import type { Compaction, Emoji, Marks, Message, Note, Page, Section } from "./types";
 
 const PAGE = 100;
 const sleep = (ms: number, signal: AbortSignal) =>
@@ -18,13 +18,15 @@ export type Layout = { lines: Line[]; starts: { id: number; from: number; to: nu
 /** One chat on screen: its messages, live updates, scroll position and draft. `chatId` null is the start screen. */
 export class Session {
   messages: Message[] = [];
-  marks: Marks = { seen: {}, reactions: {}, asks: [], approvals: {}, tasks: [] };
+  marks: Marks = { seen: {}, reactions: {}, asks: [], approvals: {}, tasks: [], compactions: [], compacting: null };
   loaded = false;
   noOlder = false;
   /** The first line shown, as a message and a line inside it, so a resize or an older page does not move it. Null follows the newest. */
   top: { id: number; line: number } | null = null;
   selected: number | null = null;
+  /** Messages shown whole, and open summaries as minus the last message they cover. */
   expanded = new Set<number>();
+  sections: Section[] = [];
   titles: Record<string, string> = {};
   layout: Layout = { lines: [], starts: [], height: 0 };
 
@@ -106,7 +108,7 @@ export class Session {
     const added = page.messages.filter((message) => !known.has(message.id));
     // Our own send can arrive before an earlier message from someone else: keep id order.
     if (added.length) this.messages = [...this.messages, ...added].sort((a, b) => a.id - b.id);
-    if (page.seen) this.marks = { seen: page.seen, reactions: page.reactions ?? {}, asks: page.asks ?? [], approvals: page.approvals ?? {}, tasks: page.tasks ?? [] };
+    if (page.seen) this.marks = { seen: page.seen, reactions: page.reactions ?? {}, asks: page.asks ?? [], approvals: page.approvals ?? {}, tasks: page.tasks ?? [], compactions: page.compactions ?? [], compacting: page.compacting ?? null };
   }
 
   async older(): Promise<void> {
@@ -302,6 +304,24 @@ export class Session {
     });
     if (sent) await this.reveal(sent.id);
   };
+  /** Opens or closes a summary in the chat. */
+  toggleCompaction = async ({ upto_id }: Compaction): Promise<void> => {
+    if (!this.expanded.delete(-upto_id)) {
+      try {
+        this.sections = (await this.model.api.memory(this.chatId!)).summary?.sections ?? [];
+        this.expanded.add(-upto_id);
+      } catch (error) {
+        return this.model.say(describe(error), true);
+      }
+    }
+    this.model.changed();
+  };
+  compact = async (note: string): Promise<void> => {
+    const who = await this.model.api.compact(this.chatId!, note);
+    this.model.say(who ? `${who} is on it. The summary will show in the chat.` : "No agent could be woken now, so the next one that answers will do it.");
+    if (!this.#closed) void this.start();
+  };
+  undoCompact = (from: number): Promise<void> => this.#act(() => this.model.api.undoCompact(this.chatId!, from));
   changeTask = (task: number, action: "retry" | "stop"): Promise<void> => this.#act(() => this.model.api.changeTask(this.chatId!, task, action));
   askAgain = (name: string): Promise<void> =>
     this.#act(async () => {

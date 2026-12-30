@@ -56,12 +56,19 @@ export type Person = {
 export type Ask = { message_id: number; asker: string; target: string; state: "waiting" | "read" | "working" | "stalled"; since: string; session_url?: string };
 export type Step = { n: number; title: string; done_when: string; who: string; status: "todo" | "doing" | "done" | "stalled"; result?: string; session_url?: string };
 export type Task = { id: number; message_id: number; by: string; goal: string; done_when: string; status: "proposed" | "active" | "done" | "stopped"; steps: Step[] };
+/** One summary, which took the place of these messages for new sessions. */
+export type Compaction = { from_id: number; upto_id: number; by: string; at: string };
+export type Section = { title: string; text: string; from_id?: number; to_id?: number; owner_said?: { id: number; text: string }[] };
+/** What a new session reads, in characters. */
+export type ContextSize = { parts: { name: string; chars: number }[]; total: number; messages: number; images: number; gathered: { messages: number; chars: number }; auto: { messages: number; chars: number } };
 export type Marks = {
   seen: Record<string, number>;
   reactions: Record<string, Record<string, string[]>>;
   asks: Ask[];
   approvals: Record<string, Approval>;
   tasks: Task[];
+  compactions: Compaction[];
+  compacting: { upto_id: number; at: string; focus?: string; who?: string } | null;
 };
 export type Page = { messages: Message[]; last_id?: number } & Partial<Marks>;
 export type Note = { name: string; text: string };
@@ -70,7 +77,7 @@ export type FolderFile = { id: number; name: string; version: number; updated_at
 export type FolderDoc = FolderFile & { text: string };
 export type Fact = { id: number; kind: "decision" | "fact" | "lesson"; claim: string; value: string; status: "decided" | "sourced" | "guess" | "withdrawn"; source?: string; message_id?: number; by: string };
 export type Memory = {
-  summary: { upto_id: number; sections: { title: string; text: string; owner_said?: { id: number; text: string }[] }[] } | null;
+  summary: { upto_id: number; sections: Section[] } | null;
   facts: Fact[];
   conflicts: [Fact, Fact][];
   total: number;

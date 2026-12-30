@@ -5,11 +5,13 @@ import { attach, pasteImage, pathsIn, removeShot } from "../mac/media";
 import type { Model } from "../model";
 import { openFolder } from "../screens/folder";
 import { openPeople } from "../screens/people";
-import { downloadChat, openContext, openMemory, openRename, openTranscript } from "../screens/room";
+import { downloadChat, openCompact, openContext, openMemory, openRename, openSize, openTranscript } from "../screens/room";
 import { openRules } from "../screens/rules";
 import { openSessions } from "../screens/sessions";
 import { openShot } from "../screens/image";
 import { toggleDictation } from "../screens/voice";
+import { describe } from "../api";
+import { edit } from "../edit";
 import type { Session } from "../session";
 import { forgetKey } from "../keychain";
 import { fit, type Line, width } from "../lines";
@@ -18,6 +20,7 @@ import { glow } from "../motion";
 import { forgetPrefs } from "../store";
 import type { Chat } from "../types";
 import { confirm, Lines, List, Screen, useKeys, useModel, Zone } from "./kit";
+import { undoCompaction } from "./actions";
 import { openChats } from "./chats";
 import { openHelp } from "./help";
 import { turnsOf } from "./message";
@@ -114,7 +117,17 @@ export const COMMANDS: Command[] = [
   { name: "people", about: "Add people, set areas, choose a leader, invite a session", chat: true, run: withChat((model, chat) => openPeople(model, chat.id)) },
   { name: "folder", about: "This chat's shared Markdown files", key: "Ctrl+F", chat: true, run: withChat(openFolder) },
   { name: "memory", about: "Summary, decisions and facts", chat: true, run: withChat(openMemory) },
-  { name: "context", about: "What agents see when they wake", chat: true, run: withChat(openContext) },
+  { name: "context", about: "How much a new session reads", chat: true, run: withChat(openSize) },
+  { name: "compact", about: "Summarise older messages now", chat: true, run: (session, note) => (note ? session.compact(note.slice(0, 500)).catch((error) => {
+    if (!session.box.text) session.setBox(edit(`/compact ${note}`)); // the note is not lost
+    session.model.say(describe(error), true);
+  }) : openCompact(session)) },
+  { name: "undo-compact", about: "Take back the last summary", chat: true, run: (session) => {
+    const last = session.marks.compactions.at(-1);
+    if (last) undoCompaction(session, last);
+    else session.model.say("There is no summary to undo.", true);
+  } },
+  { name: "brief", about: "Edit the context agents see when they wake", chat: true, run: withChat(openContext) },
   { name: "transcript", about: "Read the whole chat", chat: true, run: withChat(openTranscript) },
   { name: "save", about: "Download the chat as Markdown", chat: true, run: withChat(downloadChat) },
   { name: "rename", about: "Change this chat's name", chat: true, run: withChat(openRename) },

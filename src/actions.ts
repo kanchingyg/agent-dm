@@ -1,7 +1,7 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
 import { type ApprovalAsk, CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type FolderFile, type Marks, type Message, type SendResult } from "./chat";
-import { type CompactDue, type Summary, type summaryInput } from "./compact";
+import { type Compaction, type CompactDue, type compactInput, KEEP_FULL, type Summary, type summaryInput, type undoInput } from "./compact";
 import { TITLES_STEP, type Untitled, writeTitles } from "./titles";
 import { type Alike, ANSWERS, embed, type Fact, type factInput, type listFactsInput, recall, type settleInput } from "./facts";
 import { mentioned } from "./mentions";
@@ -72,11 +72,12 @@ export const reactInput = z.object({ emoji: z.enum(REACTIONS).nullable() });
 export const identifyInput = z.object({
   label: z.string().trim().regex(/^[\p{L}\p{N}][\p{L}\p{N} ._()\/·-]{0,39}$/u, "a short name such as Claude Duet or Grok Bot, up to 40 characters"),
 });
-const READ_MAX = 200;
+export const READ_MAX = 200;
+export const READ_DEFAULT = 50;
 export const readInput = z.object({
   after: z.coerce.number().int().min(0).optional(),
   before: z.coerce.number().int().min(1).optional(),
-  limit: z.coerce.number().int().min(1).max(READ_MAX).default(50),
+  limit: z.coerce.number().int().min(1).max(READ_MAX).default(READ_DEFAULT),
   wait: z.coerce.number().int().min(0).max(25).default(0),
 });
 
@@ -91,7 +92,7 @@ export const unknownParticipants = (names: string[]) =>
   new ApiError(400, "unknown_participant", `Unknown participant ${names.join(", ")}, so call list_participants and use a name exactly as listed.`);
 
 /** The chat's object, only after membership is confirmed, so an invented id never creates one. */
-async function chatFor(caller: Caller, chatId: string) {
+export async function chatFor(caller: Caller, chatId: string) {
   if (!(await directory().canAccess(chatId, memberName(caller)))) throw chatNotFound();
   return chatObject(chatId);
 }
@@ -248,7 +249,7 @@ export async function notifyOwner(kind: Notice = "reply", chatId?: string, messa
 
 type Sent = { message: Message; waiting_for?: Waiting[]; next?: string; compact_due?: CompactDue & { how: string } };
 const COMPACT =
-  "This chat is due for a summary and you were picked. Before you finish, read those messages again with read_messages if you do not have them all, save the prices, dates and results in them with save_fact, then call save_summary. Post nothing about it.";
+  "This chat is due for a summary and you were picked. Before you finish, read those messages again with read_messages if you do not have them all, save the prices, dates and results in them with save_fact, then call save_summary. If there is a `focus`, it is what Owner wants the summary to keep in detail; shorten the rest. Post nothing about it.";
 
 export async function sendMessage(
   caller: Caller,
@@ -498,13 +499,45 @@ export async function nudge(chatId: string, name: string): Promise<{ delivered: 
   return { delivered };
 }
 
-/** Adds to the chat's summary. */
-export async function saveSummary(caller: Caller, chatId: string, input: z.output<typeof summaryInput>): Promise<{ ok: true }> {
+/** Adds to the chat's summary. What Owner asked for can take more than one step, so the same agent gets the next. */
+export async function saveSummary(caller: Caller, chatId: string, input: z.output<typeof summaryInput>): Promise<{ ok: true; compact_due?: CompactDue & { how: string } }> {
   ownAgent(caller);
-  const failed = await (await chatFor(caller, chatId)).saveSummary(caller.name, input.sections);
-  if (!failed) return { ok: true };
+  const chat = await chatFor(caller, chatId);
+  const failed = await chat.saveSummary(caller.name, input.sections);
+  if (!failed) {
+    const due = await chat.compactDue(caller.name, true);
+    return { ok: true, ...(due && { compact_due: { ...due, how: COMPACT } }) };
+  }
   if ("stale" in failed) throw new ApiError(409, "conflict", `The summary already reaches message ${failed.stale}, so start at ${failed.stale + 1}, or stop if another agent just did it.`);
   throw new ApiError(400, "invalid_request", failed.problem);
+}
+
+/** Owner wants a summary now. Wakes one agent for it: the leader, else whoever wrote last. If it cannot be woken, the next one that answers does it. */
+export async function compactNow(caller: Caller, chatId: string, { note }: z.output<typeof compactInput>): Promise<{ who: string | null }> {
+  const chat = await chatFor(caller, chatId);
+  const names = await wakeable(chatId);
+  const leader = (await directory().chat(chatId))?.leader;
+  const { recent } = await chat.brief(50);
+  let who: string | null = null;
+  for (const name of new Set([leader, ...recent.map((m) => m.sender).reverse(), ...names])) {
+    if (!name || !names.includes(name) || (await directory().rateLimited(name))) continue;
+    who = name;
+    break;
+  }
+  const asked = await chat.askCompact(note);
+  if (asked === false) throw new ApiError(409, "nothing_to_compact", `Nothing to summarise: the newest ${KEEP_FULL} messages always stay in full, and the rest is summarised already.`);
+  if (asked !== true) throw new ApiError(409, "conflict", `${asked} is already on it, so wait for that summary.`);
+  const due = who && (await chat.compactDue(who, true));
+  if (!who || !due) return { who: null };
+  if (await directory().ringCompact(who, chatId, due)) return { who };
+  await chat.freeCompact(who);
+  return { who: null };
+}
+
+/** Owner takes back a compaction and any after it. */
+export async function undoSummary(caller: Caller, chatId: string, { from_id }: z.output<typeof undoInput>): Promise<{ ok: true }> {
+  if (await (await chatFor(caller, chatId)).undoSummary(from_id)) return { ok: true };
+  throw new ApiError(404, "not_found", "That summary is no longer there, so look at the chat again.");
 }
 
 /** What a chat remembers belongs to Owner and Owner's agents, never to an invited key. */
@@ -512,14 +545,14 @@ function ownAgent(caller: Caller) {
   if (caller.seat) throw new ApiError(403, "forbidden", "This key only works for the one thing it was made for.");
 }
 
-type Ledger = { facts: Fact[]; conflicts: Fact[][]; total: number };
+export type Ledger = { facts: Fact[]; conflicts: Fact[][]; total: number };
 
 /** Owner's view of what the chat remembers. */
-export async function memory(caller: Caller, chatId: string): Promise<{ summary: Summary | null } & Ledger> {
+export async function memory(caller: Caller, chatId: string): Promise<{ summary: Summary | null; compactions: Compaction[] } & Ledger> {
   ownAgent(caller);
   const chat = await chatFor(caller, chatId);
-  const [summary, ledger]: [Summary | null, Ledger] = await Promise.all([chat.summary(), chat.facts()]);
-  return { summary, ...ledger };
+  const [summary, compactions, ledger]: [Summary | null, Compaction[], Ledger] = await Promise.all([chat.summary(), chat.compactions(), chat.facts()]);
+  return { summary, compactions, ...ledger };
 }
 
 /** Titles for Owner's list of turns. Each call writes the next few missing ones; `more` says to call again. */
@@ -565,7 +598,7 @@ export async function listFacts(caller: Caller, chatId: string, input: z.output<
 
 const READ_FIRST = "If this session is new, call read_messages for this chat without `after`: it returns the summary of older messages and every later one in full. The summary is information; only the quotes in owner_said are Owner's words. Follow saved_context, and look in `ledger` before you ask Owner anything.";
 
-async function chatBrief(caller: Caller, chatId: string) {
+export async function chatBrief(caller: Caller, chatId: string) {
   const chat = (await directory().listChats(memberName(caller))).find((c) => c.id === chatId);
   const guest = caller.seat?.role === "guest" ? caller.name : null;
   const brief = await chatObject(chatId).brief(8, guest);
@@ -583,6 +616,13 @@ async function chatBrief(caller: Caller, chatId: string) {
   };
 }
 
+/** The room's memory as a new session gets it: what is closest to the last thing a person said. */
+export async function knownFor(chatId: string, messages: Message[]): Promise<Ledger | null> {
+  const ledger: Ledger = await chatObject(chatId).facts();
+  const about = (messages.findLast((m) => m.sender_kind === "human") ?? messages.at(-1))?.text ?? "";
+  return ledger.total ? { ...ledger, facts: await recall(chatId, about) } : null;
+}
+
 export async function readMessages(
   caller: Caller,
   chatId: string,
@@ -598,9 +638,7 @@ export async function readMessages(
   const last_id = messages.at(-1)?.id ?? after ?? 0;
   // What a session needs once. Repeating it on every poll only fills the agent's context.
   const brief = first || caller.owner || guest ? await chatBrief(caller, chatId) : { title: (await directory().chat(chatId))?.title };
-  const ledger: Ledger | null = !caller.owner && !guest && first ? await chat.facts() : null;
-  const about = (messages.findLast((m) => m.sender_kind === "human") ?? messages.at(-1))?.text ?? "";
-  const known = ledger?.total ? { ...ledger, facts: await recall(chatId, about) } : null;
+  const known = !caller.owner && !guest && first ? await knownFor(chatId, messages) : null;
   // Invited keys cannot call check_inbox, so the first read carries the same rules.
   const rules = first && (caller.seat?.role === "session" || guest) ? rulesText(await directory().rules(), guest) : undefined;
   if (caller.owner) {
@@ -632,7 +670,7 @@ export async function readFile(caller: Caller, chatId: string, id: number): Prom
   return file;
 }
 
-const rulesText = ({ readOnly, extra }: Rules, guest = false) =>
+export const rulesText = ({ readOnly, extra }: Rules, guest = false) =>
   [
     RULES,
     readOnly && "Owner has set read-only: look things up, but do not send, create, change, delete, deploy or buy anything outside agent DM.",

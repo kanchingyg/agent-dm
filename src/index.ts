@@ -49,6 +49,8 @@ import {
   sessionStore,
   saveFact,
   saveSummary,
+  undoSummary,
+  compactNow,
   search,
   setArea,
   turnTitles,
@@ -57,7 +59,8 @@ import {
   settleFact,
   unknownParticipants,
 } from "./actions";
-import { summaryInput } from "./compact";
+import { compactInput, summaryInput, undoInput } from "./compact";
+import { contextSize } from "./context";
 import { factInput, listFactsInput, settleInput } from "./facts";
 import { isForm, readForm } from "./images";
 import { isIconForm, readIconForm } from "./icons";
@@ -344,7 +347,19 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     if (folder[3] === "history" && !folder[4] && request.method === "GET") return json(await folderHistory(caller, chatId, fileId));
     if (folder[4] && request.method === "GET") return json(await readFolder(caller, chatId, fileId, Number(folder[4])));
   }
-  const summary = /^\/api\/chats\/([^/]+)\/(summary|memory)$/.exec(url.pathname);
+  const summary = /^\/api\/chats\/([^/]+)\/(summary|memory|context|compact)$/.exec(url.pathname);
+  if (summary?.[2] === "summary" && request.method === "DELETE") {
+    ownerOnly(caller);
+    return json(await undoSummary(caller, decode(summary[1]!), parse(undoInput, Object.fromEntries(url.searchParams))));
+  }
+  if (summary?.[2] === "context" && request.method === "GET") {
+    ownerOnly(caller);
+    return json(await contextSize(caller, decode(summary[1]!)));
+  }
+  if (summary?.[2] === "compact" && request.method === "POST") {
+    ownerOnly(caller);
+    return json(await compactNow(caller, decode(summary[1]!), await body(request, compactInput)), 201);
+  }
   if (summary?.[2] === "summary" && request.method === "POST") return json(await saveSummary(caller, decode(summary[1]!), await body(request, summaryInput)), 201);
   if (summary?.[2] === "memory" && request.method === "GET") return json(await memory(caller, decode(summary[1]!)));
   const titles = /^\/api\/chats\/([^/]+)\/titles$/.exec(url.pathname);

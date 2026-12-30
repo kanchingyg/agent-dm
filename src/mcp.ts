@@ -211,7 +211,7 @@ export function createServer(caller: Caller) {
   server.registerTool(
     "save_summary",
     {
-      description: "Summarise older messages for later sessions, when send_message returned compact_due. Cover from_id to upto_id in sections. The messages stay readable and unchanged.",
+      description: "Summarise older messages for later sessions, when send_message returned compact_due or you were woken for it. Cover from_id to upto_id in sections. The messages stay readable and unchanged.",
       inputSchema: summaryInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(saveSummary(caller, chat_id, input)),

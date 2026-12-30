@@ -1,5 +1,5 @@
 import { cleanAll, clean } from "./clean";
-import type { ApprovalRule, Chat, Emoji, Entry, FolderDoc, FolderFile, Hit, Invite, Kind, Made, Memory, Message, Note, Page, Person, Rules, Transcript } from "./types";
+import type { ApprovalRule, Chat, ContextSize, Emoji, Entry, FolderDoc, FolderFile, Hit, Invite, Kind, Made, Memory, Message, Note, Page, Person, Rules, Transcript } from "./types";
 
 /** `status` is 0 when the server was not reached. The message is always fit to show, and never holds the key. */
 export class ApiError extends Error {
@@ -85,6 +85,10 @@ export class Api {
 
   // Memory and folder
   memory = (id: string) => this.#json<Memory>(`/api/chats/${seg(id)}/memory`);
+  contextSize = (id: string) => this.#json<ContextSize>(`/api/chats/${seg(id)}/context`);
+  /** Who was woken to summarise, or null when the next agent that answers will. */
+  compact = async (id: string, note: string) => (await this.#json<{ who: string | null }>(`/api/chats/${seg(id)}/compact`, { method: "POST", body: { note } })).who;
+  undoCompact = (id: string, from: number) => this.#json(`/api/chats/${seg(id)}/summary?from_id=${from}`, { method: "DELETE" });
   folder = async (id: string) => (await this.#json<{ files: FolderFile[] }>(`/api/chats/${seg(id)}/folder`)).files;
   folderFile = (id: string, file: number, version?: number) => this.#json<FolderDoc>(`/api/chats/${seg(id)}/folder/${file}${version ? `?version=${version}` : ""}`);
   folderHistory = async (id: string, file: number) => (await this.#json<{ history: FolderFile[] }>(`/api/chats/${seg(id)}/folder/${file}/history`)).history;

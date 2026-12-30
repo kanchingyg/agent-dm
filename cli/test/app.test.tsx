@@ -27,6 +27,7 @@ function server() {
   const chat = (id: string, title: string) => ({ id, title, created_at: at(0), last_message_id: 3, last_message_at: at(3), participants: ["Duet"], archived: false, pinned: false, context: "", areas: {}, leader: "" });
   const chats = [chat("c1", "group chat"), chat("c2", "Second room")];
   let refuse = false;
+  const marks = { compactions: [] as { from_id: number; upto_id: number; by: string; at: string }[], compacting: null };
   const fetcher = (async (url: string, init: RequestInit) => {
     const { pathname, searchParams } = new URL(url);
     const method = init.method ?? "GET";
@@ -44,11 +45,14 @@ function server() {
       const after = Number(searchParams.get("after") ?? 0);
       const page = messages.filter((message) => message.id > after);
       if (!page.length) await new Promise((resolve) => init.signal!.addEventListener("abort", resolve));
-      return Response.json({ messages: page, last_id: messages.length, seen: {}, reactions: {}, asks: [], approvals: {}, tasks: [] });
+      return Response.json({ messages: page, last_id: messages.length, seen: {}, reactions: {}, asks: [], approvals: {}, tasks: [], ...marks });
     }
+    if (pathname.endsWith("/memory")) return Response.json({ summary: { upto_id: 2, sections: [{ title: "Start", from_id: 1, to_id: 2, text: "Asked if it is ready." }] }, facts: [], conflicts: [], total: 0 });
+    if (pathname.endsWith("/context")) return Response.json({ parts: [{ name: "rules", chars: 1000 }, { name: "messages", chars: 3000 }, { name: "files", chars: 0 }], total: 4000, messages: 3, images: 0, gathered: { messages: 2, chars: 90 }, auto: { messages: 60, chars: 24000 } });
+    if (pathname.endsWith("/compact")) return refuse ? Response.json({ error: { code: "nothing_to_compact", message: "Nothing to summarise." } }, { status: 409 }) : Response.json({ who: "Duet" }, { status: 201 });
     return Response.json({ ok: true });
   }) as unknown as typeof fetch;
-  return { calls, fetcher, refuse: (on: boolean) => void (refuse = on) };
+  return { calls, marks, fetcher, refuse: (on: boolean) => void (refuse = on) };
 }
 
 let dir = "";
@@ -261,4 +265,44 @@ test("two windows keep each other's drafts, and none comes back after logging ou
   model.keepNow();
   other.keepNow();
   expect(loadPrefs().drafts).toEqual({});
+});
+
+test("the context is measured, compacted with a note, and a summary opens and is undone", async () => {
+  await until("Is it ready?");
+  await type("/context", "\r");
+  await until("4,000 characters");
+  expect(Bun.stripANSI(frame)).toContain("75%");
+  await type(ESC);
+
+  const asked = () => backend.calls.filter((call) => call.path.endsWith("/compact"));
+  backend.refuse(true);
+  await type("/compact keep the prices", "\r");
+  await until("Nothing to summarise.");
+  expect(model.session.box.text).toBe("/compact keep the prices");
+  backend.refuse(false);
+  await type("\r");
+  await until("Duet is on it.");
+  expect(asked().at(-1)!.body).toEqual({ note: "keep the prices" });
+
+  // Without a note it asks first, so a slip in the menu wakes nobody.
+  await type("/compact", "\r");
+  await until("What to keep in detail");
+  expect(asked()).toHaveLength(2);
+  await type(ESC);
+
+  await type("/undo-compact", "\r");
+  await until("There is no summary to undo.");
+  model.session.marks = { ...model.session.marks, compactions: [{ from_id: 1, upto_id: 2, by: "Duet", at: at(4) }] };
+  model.changed();
+  await until("▸ Duet summarised messages 1 to 2");
+  model.focus = "thread";
+  model.session.selected = 2;
+  model.changed();
+  await type("v");
+  await until("Asked if it is ready.");
+  await type("u");
+  await until("Undo the summary of messages 1 to 2");
+  await type("\x1b[B", "\r");
+  await settle();
+  expect(backend.calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual(["/api/chats/c1/summary"]);
 });

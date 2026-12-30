@@ -33,4 +33,12 @@ export type SectionInput = z.output<typeof summaryInput>["sections"][number];
 export type Section = Omit<SectionInput, "owner_ids"> & { by: string; owner_said?: { id: number; text: string }[] };
 /** `after` is where the messages an agent gets in full begin. */
 export type Summary = { upto_id: number; after: number; sections: Section[] };
-export type CompactDue = { from_id: number; upto_id: number };
+/** `focus` is Owner's note on what to keep, when Owner asked for it by hand. */
+export type CompactDue = { from_id: number; upto_id: number; focus?: string };
+/** Every section one agent saved at once. Undoing takes away whole ones. */
+export type Compaction = { from_id: number; upto_id: number; by: string; at: string };
+/** What Owner asked for and is not finished. Without `who`, the next agent that answers does it. */
+export type Compacting = { upto_id: number; at: string; focus?: string; who?: string };
+
+export const compactInput = z.object({ note: z.string().trim().max(500).default("") });
+export const undoInput = z.object({ from_id: z.coerce.number().int().positive() });

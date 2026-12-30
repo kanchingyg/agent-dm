@@ -334,7 +334,7 @@ function showMenu(c, x, y, fromHeader = false) {
     const acts = c ? [
       tile("People", "Add participant", "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75", () => showPeople(c.id)),
       tile("Context", "Chat context", "M5 6h14M5 12h14M5 18h9", () => editContext(c)),
-      tile("Memory", "Summary and facts", "M4 5h16M4 10h16M4 15h9M16 17l2 2 4-4", () => openMemory(c)),
+      tile("Memory", "Context size, summary and facts", "M4 5h16M4 10h16M4 15h9M16 17l2 2 4-4", () => openMemory(c)),
       tile("Folder", "Shared Markdown files", "M4 7h6l2 2h8v10H4z", () => openFolder(c)),
       tile("Notes", "Open transcript", "M6 3h8l4 4v14H6zM9 12h6M9 16h6", () => openTranscript(c)),
       tile("Save", "Download as Markdown", "M12 4v12M7 11l5 5 5-5M5 20h14", () => downloadChat(c)),
@@ -441,18 +441,51 @@ async function downloadChat(c) {
   }
 }
 
+const sectionText = (s) => "### " + s.title + "\n\n" + s.text + (s.owner_said || []).map((o) => "\n\nYou, " + o.id + ": " + o.text).join("");
+const PARTS = { messages: "Recent messages", files: "Attached files", summary: "Summary", memory: "Decisions and facts", rules: "Rules", saved_context: "Chat context", room: "Tasks and room details" };
+const count = (n) => n.toLocaleString("en");
+
+// What an agent reads before it starts, and a summary by hand.
+function contextBox(c, size) {
+  const note = el("input", { type: "text", maxLength: 500, placeholder: "What to keep in detail (optional)", ariaLabel: "What the summary should keep in detail" });
+  const said = el("p", { className: "muted", role: "status", textContent: "Wakes one agent, which uses its plan. Next automatic summary: " + count(size.gathered.messages) + " of " + size.auto.messages + " messages or " + count(size.gathered.chars) + " of " + count(size.auto.chars) + " characters." });
+  const form = el("form", { className: "folder-new" }, note, el("button", { type: "submit", className: "primary", textContent: "Compact now" }));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+      const { who } = await api(chatUrl(c.id, "/compact"), { method: "POST", body: { note: note.value.trim() } });
+      said.textContent = who ? who + " is on it. The summary will show in the chat." : "No agent could be woken now, so the next one that answers will do it.";
+      if (currentId === c.id) startPoll();
+    } catch (err) {
+      said.textContent = describe(err);
+      button.disabled = false;
+    }
+  });
+  return el("section", { className: "context-size" },
+    el("h4", { textContent: "What a new session reads: " + count(size.total) + " characters" }),
+    el("dl", {}, ...size.parts.filter((p) => p.chars).sort((a, b) => b.chars - a.chars).flatMap((p) => {
+      const bar = el("i", { ariaHidden: "true" });
+      bar.style.width = Math.max(1, (100 * p.chars) / size.total) + "%";
+      return [el("dt", { textContent: PARTS[p.name] + (p.name === "messages" ? " (" + size.messages + ")" : "") }), el("dd", {}, count(p.chars), bar)];
+    })),
+    ...(size.images ? [el("p", { className: "muted", textContent: "Plus " + size.images + (size.images > 1 ? " images." : " image.") })] : []),
+    form, said);
+}
+
 // What the agents keep for later: the summary of older messages and the facts they rely on.
 async function openMemory(c) {
   openReader("Memory", el("p", { className: "muted", textContent: "Loading…" }));
   const line = (f) => "**" + f.claim + ":** " + f.value + " · " + (f.status === "decided" ? "you decided" : f.kind === "lesson" ? "lesson" : f.source || "guess") + " · " + f.by + (f.message_id ? " · message " + f.message_id : "");
   try {
-    const { summary, facts, conflicts, total } = await api(chatUrl(c.id, "/memory"));
+    const [{ summary, facts, conflicts, total }, size] = await Promise.all([api(chatUrl(c.id, "/memory")), api(chatUrl(c.id, "/context"))]);
     const text = [
       ...(conflicts.length ? ["## May contradict", ...conflicts.map(([a, b]) => "- " + line(a) + "\n- " + line(b))] : []),
       ...(facts.length ? ["## What this room knows" + (total > facts.length ? " (newest " + facts.length + " of " + total + ")" : ""), facts.map((f) => "- " + line(f)).join("\n")] : []),
-      ...(summary ? ["## Summary up to message " + summary.upto_id, ...summary.sections.map((s) => "### " + s.title + "\n\n" + s.text + (s.owner_said || []).map((o) => "\n\nYou, " + o.id + ": " + o.text).join(""))] : []),
+      ...(summary ? ["## Summary up to message " + summary.upto_id, ...summary.sections.map(sectionText)] : []),
     ].join("\n\n");
-    if ($("reader").open) $("reader-body").replaceChildren(text ? rich(text, true) : el("p", { className: "muted", textContent: "Nothing yet. Agents add decisions, facts and lessons as they work, and a summary once the chat gets long." }));
+    if ($("reader").open) $("reader-body").replaceChildren(contextBox(c, size), text ? rich(text, true) : el("p", { className: "muted", textContent: "Nothing yet. Agents add decisions, facts and lessons as they work, and a summary once the chat gets long." }));
   } catch (err) {
     if ($("reader").open) $("reader-body").replaceChildren(el("p", { className: "error", textContent: describe(err) }));
   }
@@ -734,7 +767,7 @@ function closeChat() {
   $("text").value = "";
   if ($("chat-title")) $("chat-title").value = "";
   resizeText();
-  marks = { seen: {}, reactions: {}, asks: [], approvals: {}, tasks: [] };
+  marks = marksOf({});
   setShots([]);
   setNotes([]);
   for (const url of pictures.values()) URL.revokeObjectURL(url);
@@ -1160,7 +1193,8 @@ function markTurn() {
 }
 
 // What changes after a message is sent: who has read, who reacted, and whose answer is awaited.
-let marks = { seen: {}, reactions: {}, asks: [], approvals: {}, tasks: [] };
+const marksOf = ({ seen = {}, reactions = {}, asks = [], approvals = {}, tasks = [], compactions = [], compacting = null }) => ({ seen, reactions, asks, approvals, tasks, compactions, compacting });
+let marks = marksOf({});
 
 const ago = (iso) => {
   const minutes = Math.floor((Date.now() - new Date(iso)) / 60000);
@@ -1263,9 +1297,63 @@ function renderMarks() {
     node.append(el("div", { className: "foot" + (reactions.length || asks.length ? "" : " only-seen") },
       ...chips, ...status));
   }
+  paintCompactions(byId);
   // Only when it changed: redrawing would take the focus from a name.
   paintBusy();
   stick();
+}
+
+// Where a summary took the place of older messages for new sessions. The half in its id keeps it right after the last one it covers.
+function paintCompactions(byId) {
+  const wanted = new Map([
+    ...marks.compactions.map((c) => [c.upto_id + ".5", c]),
+    ...(marks.compacting ? [[marks.compacting.upto_id + ".6", marks.compacting]] : []),
+  ].filter(([, c]) => byId.has(c.upto_id)));
+  for (const node of $("thread").querySelectorAll(".compaction")) {
+    if (node.dataset.state === JSON.stringify(wanted.get(node.dataset.id))) wanted.delete(node.dataset.id);
+    else node.remove();
+  }
+  for (const [id, c] of wanted) {
+    const node = c.by ? compactionNode(c) : el("p", { className: "compaction muted", textContent: (c.who ? c.who + " is summarising" : "The next agent that answers will summarise") + " up to message " + c.upto_id + (c.focus ? " · " + c.focus : "") });
+    node.dataset.id = id;
+    node.dataset.state = JSON.stringify(c);
+    byId.get(c.upto_id).after(node);
+  }
+}
+
+function compactionNode(c) {
+  const chat = currentId;
+  const body = el("div", { className: "compaction-body" });
+  const node = el("details", { className: "compaction" },
+    el("summary", { textContent: c.by + " summarised messages " + c.from_id + " to " + c.upto_id + " · " + when(c.at) }), body);
+  node.addEventListener("toggle", async () => {
+    if (!node.open || body.dataset.ready) return;
+    body.replaceChildren(el("p", { className: "muted", textContent: "Loading…" }));
+    try {
+      const { summary } = await api(chatUrl(chat, "/memory"));
+      const sections = (summary?.sections || []).filter((s) => s.from_id >= c.from_id && s.to_id <= c.upto_id);
+      body.replaceChildren(rich(sections.map(sectionText).join("\n\n"), true),
+        el("p", { className: "muted", textContent: "New sessions read this instead of those messages. The messages stay here." }),
+        el("button", { type: "button", textContent: "Undo", onclick: (e) => undoCompaction(chat, c, e.currentTarget) }));
+      body.dataset.ready = "1";
+    } catch (err) {
+      body.replaceChildren(el("p", { className: "error", textContent: describe(err) }));
+    }
+  });
+  return node;
+}
+
+async function undoCompaction(chat, c, button) {
+  const later = marks.compactions.filter((x) => x.from_id > c.from_id).length;
+  if (!confirm("Undo this summary" + (later ? " and the " + later + " after it" : "") + "? Your messages stay. Agents read them in full until the next summary.")) return;
+  button.disabled = true;
+  try {
+    await api(chatUrl(chat, "/summary?from_id=" + c.from_id), { method: "DELETE" });
+  } catch (err) {
+    $("status").textContent = describe(err);
+  }
+  button.disabled = false;
+  if (currentId === chat) startPoll();
 }
 
 async function setReaction(id, emoji) {
@@ -1475,7 +1563,7 @@ async function loadOlder() {
       paintQuotes();
       thread.scrollTop = top + thread.scrollHeight - height;
       if (data.seen) {
-        marks = { seen: data.seen, reactions: data.reactions, asks: data.asks, approvals: data.approvals || {}, tasks: data.tasks || [] };
+        marks = marksOf(data);
         renderMarks();
       }
     } catch (err) {
@@ -1603,7 +1691,7 @@ async function startPoll() {
       if (data.last_id) lastId = data.last_id;
       applyIcons(data.icons);
       addMessages(data.messages);
-      marks = { seen: data.seen, reactions: data.reactions, asks: data.asks, approvals: data.approvals || {}, tasks: data.tasks || [] };
+      marks = marksOf(data);
       renderMarks();
       showAwaited();
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged

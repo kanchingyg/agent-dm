@@ -4,7 +4,7 @@ import type { Model } from "../model";
 import type { Layout, Session } from "../session";
 import { ago, when } from "../time";
 import { snippet } from "../clean";
-import type { Approval, Ask, Message, Task } from "../types";
+import type { Approval, Ask, Compaction, Message, Task } from "../types";
 
 export const richOf = (model: Model): Rich => ({ theme: model.theme, mode: model.mode, names: [...model.people.keys()], colorOf: (name) => model.face(name).color });
 
@@ -171,6 +171,30 @@ function draw(session: Session, message: Message, size: number, foot: ReturnType
   return out;
 }
 
+export const compactionAt = (session: Session, id: number): Compaction | undefined => session.marks.compactions.find((c) => c.upto_id === id);
+
+/** Under the last message a summary covers: who wrote it and when, and its text when open. */
+function divider(session: Session, id: number, size: number): Line[] {
+  const { model, marks, sections } = session;
+  const { theme } = model;
+  const out: Line[] = [];
+  const rule = (text: string, k?: string): Line[] => wrap([{ t: "── ", c: theme.line }, { t: text, c: k ? theme.link : theme.muted, k }], size);
+  const done = compactionAt(session, id);
+  if (done) {
+    const open = session.expanded.has(-id);
+    out.push(...rule(`${open ? "▾" : "▸"} ${done.by} summarised messages ${done.from_id} to ${id} · ${when(done.at)}${session.selected === id ? " (v)" : ""}`, "v"));
+    if (open) {
+      const inside = sections.filter((s) => s.from_id! >= done.from_id && s.to_id! <= id);
+      out.push([], ...markdown(sectionsMarkdown(inside), Math.min(size - 3, 88), richOf(model)).map((line): Line => [{ t: "   " }, ...line]), [], [{ t: "   " }, { t: "u undo", c: theme.link, k: "u" }, { t: "  Messages stay", c: theme.muted }]);
+    }
+    out.push([]);
+  }
+  const { compacting } = marks;
+  if (compacting?.upto_id === id) out.push(...rule(`${compacting.who ? `${compacting.who} is summarising` : "The next agent that answers will summarise"} up to message ${id}${compacting.focus ? ` · ${compacting.focus}` : ""}`), []);
+  return out;
+}
+export const sectionsMarkdown = (sections: Session["sections"]): string => sections.map((s) => `### ${s.title}\n\n${s.text}${(s.owner_said ?? []).map((o) => `\n\nYou, message ${o.id}: ${o.text}`).join("")}`).join("\n\n");
+
 /** Every loaded message as lines, and where each one starts. */
 export const layoutOf = (session: Session, size: number, height: number): Layout => ({ ...blocksOf(session, size), height });
 const blocksOf = kept((session, size): Omit<Layout, "height"> => {
@@ -178,7 +202,7 @@ const blocksOf = kept((session, size): Omit<Layout, "height"> => {
   const lines: Line[] = [];
   const starts: Layout["starts"] = [];
   for (const message of session.messages) {
-    const block = draw(session, message, size, foot);
+    const block = [...draw(session, message, size, foot), ...divider(session, message.id, size)];
     starts.push({ id: message.id, from: lines.length, to: lines.length + block.length });
     lines.push(...block);
   }

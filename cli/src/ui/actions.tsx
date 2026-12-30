@@ -3,9 +3,9 @@ import type { Press } from "../edit";
 import { openImage } from "../screens/image";
 import { openFile, openReader } from "../screens/room";
 import type { Session } from "../session";
-import { type Emoji, type Message, REACTIONS } from "../types";
-import { type Item, List, Screen, useModel } from "./kit";
-import { approvalOf, canResend, cardState, footers, isLong, taskOf } from "./message";
+import { type Compaction, type Emoji, type Message, REACTIONS } from "../types";
+import { confirm, type Item, List, Screen, useModel } from "./kit";
+import { approvalOf, canResend, cardState, compactionAt, footers, isLong, taskOf } from "./message";
 
 type Action = { id: string; title: string; run: () => unknown };
 const LINK = /https?:\/\/[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}]/g;
@@ -39,6 +39,11 @@ function toggleLong(session: Session, id: number): void {
   session.model.changed();
 }
 
+export function undoCompaction(session: Session, { from_id, upto_id }: Compaction): void {
+  const later = session.marks.compactions.filter((c) => c.from_id > from_id).length;
+  confirm(session.model, `Undo the summary of messages ${from_id} to ${upto_id}${later ? ` and the ${later} after it` : ""}? Your messages stay. Agents read them in full until the next summary.`, "Yes, undo it", () => session.undoCompact(from_id));
+}
+
 /** Yes or No counts once and cannot be taken back, so the same key must come twice in a row. */
 let armed: { key: string; at: number } | null = null;
 
@@ -54,6 +59,9 @@ export function messageKey(session: Session, input: string, key: Press): void {
   if (input === "e") return model.push(<React session={session} message={message} />);
   if (input === "c" && message.text) return copyText(session, message);
   if (input === " " && isLong(message.text)) return toggleLong(session, message.id);
+  const compaction = compactionAt(session, message.id);
+  if (input === "v" && compaction) return void session.toggleCompaction(compaction);
+  if (input === "u" && compaction) return undoCompaction(session, compaction);
   if (input === "o") {
     const all = attachments(session, message);
     if (all.length === 1) return void all[0]!.run();
@@ -93,6 +101,7 @@ function Actions({ session, message }: { session: Session; message: Message }) {
   const { model } = session;
   const task = taskOf(session, message.id);
   const approval = approvalOf(session, message);
+  const compaction = compactionAt(session, message.id);
   return (
     <Pick title={`${message.sender === "Owner" ? "You" : message.sender}: message ${message.id}`}
       actions={[
@@ -102,6 +111,10 @@ function Actions({ session, message }: { session: Session; message: Message }) {
         ...(isLong(message.text) ? [{ id: "long", title: session.expanded.has(message.id) ? "Show less" : "Show more", run: () => toggleLong(session, message.id) }] : []),
         ...(message.text ? [{ id: "read", title: "Open in the reader", run: () => openReader(model, message.sender === "Owner" ? "You" : message.sender, async () => message.text) }] : []),
         ...attachments(session, message),
+        ...(compaction ? [
+          { id: "summary", title: session.expanded.has(-message.id) ? "Close the summary" : "Show the summary", run: () => session.toggleCompaction(compaction) },
+          { id: "undo", title: "Undo the summary", run: () => undoCompaction(session, compaction) },
+        ] : []),
         ...(message.reply_to ? [{ id: "quote", title: "Go to the message it answers", run: () => session.reveal(message.reply_to!) }] : []),
         ...(approval?.replaced_by ? [{ id: "newer", title: "Go to the newer card", run: () => session.reveal(approval.replaced_by!) }] : []),
         ...(approval && canResend(cardState(approval, task)) ? [{ id: "resend", title: "Ask again: send this card again", run: () => session.resend(message.id) }] : []),
