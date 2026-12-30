@@ -329,8 +329,23 @@ async function changeChats(ids, change) {
   }
 }
 
-const deleteChats = (ids, what) => {
-  if (confirm("Delete " + what + "? Its messages are erased for good.")) changeChats(ids, { method: "DELETE" });
+// Asks in the app's own sheet. Resolves to true, or to the text when there is a box; to null when closed.
+function ask({ title, text, yes, danger = false, value }) {
+  const box = value === undefined ? null : el("textarea", { value, rows: 6, maxLength: 4000, ariaLabel: title });
+  let answer = null;
+  const close = () => dialog.close();
+  const dialog = el("dialog", { className: "ask-sheet" }, el("form", { method: "dialog", onsubmit: (e) => { e.preventDefault(); answer = box ? box.value : true; close(); } },
+    el("h2", { id: "ask-h", textContent: title }), el("p", { className: "muted", textContent: text }), ...(box ? [box] : []),
+    el("div", { className: "row end" }, el("button", { type: "button", textContent: "Cancel", autofocus: !box, onclick: close }),
+      el("button", { className: danger ? "danger" : "primary", textContent: yes }))));
+  dialog.setAttribute("aria-labelledby", "ask-h");
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise((done) => dialog.addEventListener("close", () => { done(answer); setTimeout(() => dialog.remove(), 300); }));
+}
+
+const deleteChats = async (ids, what) => {
+  if (await ask({ title: "Delete " + what + "?", text: "The messages are erased for good.", yes: "Delete", danger: true })) changeChats(ids, { method: "DELETE" });
 };
 
 const startNewChat = () => { keepDraft(); closeChat(); if (!solo) localStorage.removeItem(PLACE); restoreDraft(); renderChats(); setSide(false); $("text").focus(); };
@@ -389,8 +404,8 @@ function showMenu(c, x, y, fromHeader = false) {
   ]);
 }
 
-function editContext(c) {
-  const next = prompt("Saved context for this chat. Agents see it when they wake. Drive links are fine.", c.context || "");
+async function editContext(c) {
+  const next = await ask({ title: "Chat context", text: "Agents see it when they wake. Drive links are fine.", yes: "Save", value: c.context || "" });
   if (next === null) return;
   changeChats([c.id], { method: "PATCH", body: { context: next } }).then(refreshChats);
 }
@@ -695,9 +710,10 @@ function renderHome() {
     withNames = names.join();
     $("with").replaceChildren(...names.map((name) => el("label", {},
       el("input", { type: "checkbox", value: name, checked: !skipped.has(name),
-        onchange: (e) => (e.target.checked ? skipped.delete(name) : skipped.add(name)) }), name)));
+        onchange: (e) => (e.target.checked ? skipped.delete(name) : skipped.add(name)) }), avatar(name), name)));
   }
-  $("recent").replaceChildren(...chats.filter((c) => !c.archived).slice(0, 4).map((c) =>
+  $("recent").hidden = !chats.some((c) => !c.archived);
+  $("recent").replaceChildren(el("h3", { textContent: "Recent" }), ...chats.filter((c) => !c.archived).slice(0, 4).map((c) =>
     el("button", { type: "button", onclick: () => openChat(c.id) },
       el("span", { textContent: c.title }), el("time", { textContent: when(c.last_message_at || c.created_at) }))));
 }
@@ -794,13 +810,13 @@ function renderHeader() {
     return p && p.kind === "agent" && !p.wakes && !p.seat;
   });
   $("hint").hidden = !asleep.length;
-  $("hint").firstElementChild.textContent = asleep.join(" and ") + " won't see new messages until told to check.";
+  $("hint").firstElementChild.textContent = new Intl.ListFormat("en").format(asleep) + " won't see new messages until told to check.";
 }
 
 const placeholder = (text) => el("p", { className: "empty", textContent: text });
 
 function setSending(sending) {
-  $("send").disabled = $("text").disabled = $("attach").disabled = sending;
+  $("send").disabled = $("attach").disabled = $("text").readOnly = sending; // a disabled box would close the phone's keyboard
 }
 
 function closeChat() {
@@ -840,7 +856,7 @@ function openChat(id) {
   closeChat();
   currentId = id;
   rememberPlace();
-  $("thread").replaceChildren(placeholder("Loading…"));
+  $("thread").replaceChildren(el("div", { className: "empty loading", role: "status", ariaLabel: "Loading" }, el("i"), el("i"), el("i"), el("i")));
   setSide(false);
   renderChats();
   renderHeader();
@@ -1401,7 +1417,7 @@ function compactionNode(c) {
 
 async function undoCompaction(chat, c, button) {
   const later = marks.compactions.filter((x) => x.from_id > c.from_id).length;
-  if (!confirm("Undo this summary" + (later ? " and the " + later + " after it" : "") + "? Your messages stay. Agents read them in full until the next summary.")) return;
+  if (!(await ask({ title: "Undo this summary" + (later ? " and the " + later + " after it" : "") + "?", text: "Your messages stay. Agents read them in full until the next summary.", yes: "Undo summary" }))) return;
   button.disabled = true;
   try {
     await api(chatUrl(chat, "/summary?from_id=" + c.from_id), { method: "DELETE" });
@@ -1454,7 +1470,7 @@ function paintApproval(card, id, { answer, answered_at, expires_at, approved_by,
   const end = card.querySelector(".approval-end");
   end.replaceChildren(...(state === "open" ? [button("No", false), button("Yes", true)]
     : replaced_by ? [el("button", { type: "button", className: "muted", textContent: "Replaced", title: "Go to the newer card", onclick: () => reveal(replaced_by) })]
-    : [el("span", { className: "muted", textContent: state === "expired" ? "Expired" : approved_by ? "Approved by rule" : "You said " + answer + ", " + when(answered_at) }),
+    : [el("span", { className: "muted", textContent: state === "expired" ? "Expired" : approved_by ? "Approved by rule" : (answer === "yes" ? "✓ Yes · " : "✕ No · ") + when(answered_at) }),
       ...(state === "no" || state === "expired" ? [againButton(card, id)] : [])]));
 }
 
@@ -1821,7 +1837,7 @@ async function startPoll() {
       showAwaited();
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
       const empty = $("thread").querySelector(".empty");
-      if (empty) empty.textContent = "No messages yet. Write one, then ask each agent to check its inbox.";
+      if (empty) empty.replaceWith(placeholder("No messages yet. Write the first one."));
       $("status").textContent = "";
       wait = data.messages.length < PAGE ? 20 : 0;
     } catch (err) {
@@ -2768,16 +2784,17 @@ const groupOf = (p) => (p.seat ? "seat" : p.kind === "human" ? "human" : brandOf
 function personRow(p, members, group) {
   const label = p.seat ? "" : labelOf(p.name);
   const state = p.seat ? { session: "Your session", guest: "Guest" }[p.seat]
-    : p.kind === "human" ? "Person" : [p.wake_retry_at ? "Rate limited until " + when(p.wake_retry_at) : p.next_wake_at ? "next wake " + clock(p.next_wake_at) : p.wake_failed ? "Wake failed, retrying" : p.silent ? "Pinged, no answer" : p.wakes ? "Wakes on new messages" : "Must be told to check", p.wake_gap_min ? "pausa auto " + p.wake_gap_min + " min" : ""].filter(Boolean).join(" · ");
+    : p.kind === "human" ? "Person" : [p.wake_retry_at ? "Rate limited until " + when(p.wake_retry_at) : p.next_wake_at ? "next wake " + clock(p.next_wake_at) : p.wake_failed ? "Wake failed, retrying" : p.silent ? "Pinged, no answer" : p.wakes ? "Wakes on new messages" : "Must be told to check", p.wake_gap_min ? "automatic pause " + p.wake_gap_min + " min" : ""].filter(Boolean).join(" · ");
   const actions = el("div", { className: "person-actions" });
   const row = el("div", { className: "person" }, avatar(p.name),
     el("div", { className: "grow" }, el("span", { textContent: p.name, title: p.name }),
       el("span", { className: "muted" + (p.wakes && !p.silent ? " on" : ""), textContent: [state, label === group ? "" : label].filter(Boolean).join(" · ") })),
     actions);
   const button = (textContent, onclick, props = {}) => actions.append(el("button", { type: "button", textContent, onclick, ariaLabel: textContent + ": " + p.name, ...props }));
-  const drop = (verb) => button(verb, (e) => {
-    if (!confirm(verb + " " + p.name + "? Its key stops working. Chat history stays.")) return;
-    guard(e.currentTarget, "people-error", async () => {
+  const drop = (verb) => button(verb, async (e) => {
+    const control = e.currentTarget;
+    if (!(await ask({ title: verb + " " + p.name + "?", text: "Its key stops working. Chat history stays.", yes: verb, danger: true }))) return;
+    guard(control, "people-error", async () => {
       await api("/api/participants/" + encodeURIComponent(p.name), { method: "DELETE" });
       await renderPeople();
       refreshChats();
@@ -2808,9 +2825,10 @@ function personRow(p, members, group) {
   }
   if (p.kind === "agent") button(p.wakes ? "Pings" : "Set up pings", () => showHook(p.name));
   else actions.append(el("span"));
-  button("New key", (e) => {
-    if (!confirm("Make a new key for " + p.name + "? The old key stops working.")) return;
-    guard(e.currentTarget, "people-error", async () => {
+  button("New key", async (e) => {
+    const control = e.currentTarget;
+    if (!(await ask({ title: "Make a new key for " + p.name + "?", text: "The old key stops working.", yes: "Make new key" }))) return;
+    guard(control, "people-error", async () => {
       showKey(await api("/api/participants/" + encodeURIComponent(p.name) + "/key", { method: "POST" }), appOf(p));
     });
   });
@@ -3107,8 +3125,8 @@ with open(path, "w") as f: json.dump(old, f, indent=2, ensure_ascii=False)
 print("Recording is on. Start a new session.")
 AGENTDM`;
 
-function setUpRecording() {
-  if (!confirm("Make a new recording key? An earlier one stops working.")) return;
+async function setUpRecording() {
+  if (!(await ask({ title: "Make a new recording key?", text: "An earlier one stops working.", yes: "Make key" }))) return;
   guard($("log-setup"), "log-error", async () => {
     const { key } = await api("/api/recorder", { method: "POST" });
     const url = location.origin + "/api/transcript";
@@ -3505,11 +3523,20 @@ for (const { root } of logos) root.addEventListener("pointerenter", () => runLog
 /* ---------- agent rules ---------- */
 
 let editingRule = 0;
+const chatName = (id) => chats.find((c) => c.id === id)?.title || "a deleted chat";
+
+function paintRuleChats(chosen) {
+  const ids = chats.filter((c) => !c.archived || c.id === chosen).map((c) => c.id);
+  if (chosen && !ids.includes(chosen)) ids.unshift(chosen);
+  $("approval-rule-chats").replaceChildren(...ids.map((id) => el("label", {},
+    el("input", { type: "radio", name: "rule-chat", value: id, required: true, checked: id === chosen }), chatName(id))));
+}
+
 async function paintApprovalRules() {
   const { rules } = await api("/api/approval-rules");
   $("approval-rules").replaceChildren(...rules.map((rule) => el("div", { className: "approval-rule" },
     el("span", { textContent: (rule.enabled ? "On" : "Off") + " · push " + rule.repo + " " + rule.branch }),
-    el("span", { className: "muted", textContent: rule.chat_id }),
+    el("span", { className: "muted", textContent: "In " + chatName(rule.chat_id) }),
     el("div", { className: "row" },
       el("button", { type: "button", textContent: rule.enabled ? "Disable" : "Enable", onclick: () => guard($("approval-rule-add"), "approval-rule-error", async () => {
         await api("/api/approval-rules/" + rule.id, { method: "PUT", body: { enabled: !rule.enabled } });
@@ -3517,7 +3544,8 @@ async function paintApprovalRules() {
       }) }),
       el("button", { type: "button", textContent: "Change", onclick: () => {
         editingRule = rule.id;
-        $("approval-rule-chat").value = rule.chat_id;
+        paintRuleChats(rule.chat_id);
+        $("approval-rule-new").open = true;
         $("approval-rule-repo").value = rule.repo;
         $("approval-rule-branch").value = rule.branch;
         $("approval-rule-add").textContent = "Save rule";
@@ -3531,6 +3559,11 @@ async function paintApprovalRules() {
 $("rules").addEventListener("click", async () => {
   $("rules-error").textContent = "";
   $("approval-rule-error").textContent = "";
+  editingRule = 0;
+  $("approval-rule-form").reset();
+  $("approval-rule-add").textContent = "Add rule";
+  $("approval-rule-new").open = false;
+  paintRuleChats(currentId);
   $("rules-dialog").showModal();
   await guard($("rules-save"), "rules-error", async () => {
     const rules = await api("/api/rules");
@@ -3542,12 +3575,14 @@ $("rules").addEventListener("click", async () => {
 $("approval-rule-form").addEventListener("submit", (event) => {
   event.preventDefault();
   guard($("approval-rule-add"), "approval-rule-error", async () => {
-    const body = { chat_id: $("approval-rule-chat").value, repo: $("approval-rule-repo").value, branch: $("approval-rule-branch").value };
+    const body = { chat_id: $("approval-rule-form").elements["rule-chat"].value, repo: $("approval-rule-repo").value, branch: $("approval-rule-branch").value };
     if (editingRule) await api("/api/approval-rules/" + editingRule, { method: "PUT", body });
     else await api("/api/approval-rules", { method: "POST", body });
     editingRule = 0;
     $("approval-rule-add").textContent = "Add rule";
     $("approval-rule-form").reset();
+    paintRuleChats(currentId);
+    $("approval-rule-new").open = false;
     await paintApprovalRules();
   });
 });
