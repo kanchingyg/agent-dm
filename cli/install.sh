@@ -87,6 +87,12 @@ main() {
   if command -v codesign >/dev/null; then codesign --force --sign - "$work/agentdm" 2>/dev/null || true; fi
   built=$("$work/agentdm" --version) || fail "the new version does not start on this computer, so nothing was changed."
 
+  if [ -n "${AGENTDM_STAGE:-}" ]; then
+    mkdir -p "$(dirname "$AGENTDM_STAGE")"
+    mv -f "$work/agentdm" "$AGENTDM_STAGE"
+    echo "Staged agentdm $built at $AGENTDM_STAGE for the next start."
+    return 0
+  fi
   mkdir -p "$HOME/.local/bin"
   # Copied next to the old one first, so the switch is one step.
   mv -f "$work/agentdm" "$HOME/.local/bin/.agentdm.new"

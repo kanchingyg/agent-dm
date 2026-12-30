@@ -2,6 +2,7 @@ import { fit, type Line, lineWidth, width, wrap } from "../lines";
 import { type Rich, markdown } from "../markdown";
 import type { Model } from "../model";
 import type { Layout, Session } from "../session";
+import { menuLines } from "./actions";
 import { ago, clock, when } from "../time";
 import { snippet } from "../clean";
 import type { Approval, Ask, Compaction, Message, Task } from "../types";
@@ -179,6 +180,7 @@ function draw(session: Session, message: Message, size: number, foot: ReturnType
   }
   if (!asks.length && (missing.length || seen.length)) under.push([{ t: `${missing.length ? "○ Not seen yet by" : "✓ Seen by"} ${(missing.length ? missing : seen.sort()).join(", ")}`, c: theme.muted }]);
   for (const line of under.flatMap((row) => wrap(row, room))) out.push(mine ? [{ t: " ".repeat(Math.max(0, size - lineWidth(line) - 1)) }, ...line] : [{ t: "  " }, ...line]);
+  if (selected) out.push(...menuLines(session, message, room));
   out.push([]);
   return out;
 }

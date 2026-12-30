@@ -41,7 +41,8 @@ describe("images", () => {
     expect(message.images[0]).toMatchObject({ name: "image.jpg", mime: "image/jpeg", size: 100, url: `/api/chats/${encodeURIComponent(chat.id)}/images/${message.images[0]!.id}` });
     const { messages } = await read(chat.id, a.key);
     expect(messages[0]).not.toHaveProperty("images");
-    expect((messages[1] as { images: typeof message.images }).images).toEqual(message.images);
+    const listed = messages.find((row) => "images" in row) as { images: typeof message.images } | undefined;
+    expect(listed?.images).toEqual(message.images);
     const imageId = message.images[1]!.id;
     const path = `/api/chats/${chat.id}/images/${imageId}`;
     const got = await call(path, a.key);

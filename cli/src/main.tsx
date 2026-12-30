@@ -52,10 +52,19 @@ function whole(text: string | undefined, most: number, problem: string): number 
 
 async function openApp(wanted: string[] = []): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Usage("The app needs a terminal.");
+  const { ensureDraftDirs, syncOutbox } = await import("./outbox");
+  const { startupUpdate } = await import("./update");
+  ensureDraftDirs();
   const url = currentUrl(loadPrefs());
   const key = loadKey();
   const api = url && key ? new Api(url, key) : await login().then((made) => new Api(made.url, made.key));
   const prefs = loadPrefs();
+  try {
+    await syncOutbox(api, prefs);
+  } catch (error) {
+    console.error(`agentdm: ${describe(error)}`);
+  }
+  void startupUpdate();
   const { findChat } = await import("./plain");
   const chats = wanted.length ? await api.chats() : [];
   const start = wanted.map((one) => findChat(chats, one).id);

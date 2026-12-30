@@ -8,7 +8,7 @@ import { Model } from "../model";
 import { toggleDictation } from "../screens/voice";
 import type { Session } from "../session";
 import type { Prefs } from "../store";
-import { messageKey } from "./actions";
+import { approvalArmed as armedConfirm, closeMenu, messageKey } from "./actions";
 import { ChatList, openChats } from "./chats";
 import { openHelp } from "./help";
 import { COMMANDS, commandsFor, openMenu } from "./commands";
@@ -120,8 +120,21 @@ function Main() {
     const page = Math.max(1, session.layout.height - 2);
     if (key.pageUp) return session.scroll(-page);
     if (key.pageDown) return session.scroll(page);
+    const pending = session.approvalArmed;
+    if ((input === "y" || input === "n") && pending?.choice === input && !key.ctrl && !key.meta && armedConfirm(session, pending.messageId, input)) {
+      const message = session.message(pending.messageId);
+      if (message) {
+        session.selected = pending.messageId;
+        if (model.focus !== "thread") {
+          model.focus = "thread";
+          model.changed();
+        }
+        return messageKey(session, input, key);
+      }
+    }
     if (model.focus === "thread") {
       if (key.escape || key.tab) {
+        if (session.actionMenu) return closeMenu(session);
         model.focus = "box";
         session.selected = null;
         return model.changed();

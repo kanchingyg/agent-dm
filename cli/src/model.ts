@@ -179,10 +179,17 @@ export class Model {
   get session(): Session {
     return this.panes[this.active]!;
   }
+  #touchArmed(pane: Session): void {
+    if (pane.approvalArmed) pane.approvalArmed = { ...pane.approvalArmed, at: Date.now() };
+  }
   open(chatId: string | null): Session {
+    for (const pane of this.panes) pane.actionMenu = null;
     const shown = this.panes.findIndex((pane) => pane.chatId === chatId);
     this.focus = "box";
-    if (shown >= 0) this.active = shown;
+    if (shown >= 0) {
+      this.active = shown;
+      this.#touchArmed(this.panes[shown]!);
+    }
     else {
       this.session.close();
       this.panes[this.active] = new Session(this, chatId);
@@ -208,11 +215,13 @@ export class Model {
   }
   /** Opens a chat beside those already open. */
   openSide(chatId: string): void {
+    for (const pane of this.panes) pane.actionMenu = null;
     if (this.panes.some((pane) => pane.chatId === chatId)) return void this.open(chatId);
     if (this.panes.length === MOST_PANES) return this.say(`${MOST_PANES} chats are open, the most there can be. /close-side closes the one you are in.`, true);
     this.panes = [...this.panes, new Session(this, chatId)];
     this.active = this.panes.length - 1;
     this.focus = "box";
+    this.#touchArmed(this.session);
     void this.session.start();
     this.#rememberPlace();
   }
@@ -225,6 +234,7 @@ export class Model {
   }
   switchPane(): void {
     this.active = (this.active + 1) % this.panes.length;
+    this.#touchArmed(this.session);
     this.changed();
   }
   #rememberPlace(): void {

@@ -4,6 +4,7 @@ import type { Line } from "./lines";
 import type { Model } from "./model";
 import { type Draft, forgetShots, type Shot } from "./store";
 import type { Compaction, ContextSize, Emoji, Marks, Message, Note, Page, Section } from "./types";
+import type { Action } from "./ui/actions";
 
 const PAGE = 100;
 /** Measuring makes the server search its memory, so new messages alone ask for it no more often than this. */
@@ -45,6 +46,8 @@ export class Session {
   sending = false;
   /** A Yes or No waiting for the same key again. Stays until it is sent, replaced or cleared. */
   approvalArmed: { messageId: number; choice: "y" | "n"; at: number } | null = null;
+  /** Inline menu on the selected message. */
+  actionMenu: { messageId: number; mode: "main" | "react"; pick: number; extra?: Action[] } | null = null;
 
   #cursor = 0; // moved only by reads, never by our own sends
   #poll: AbortController | null = null;
@@ -319,6 +322,10 @@ export class Session {
       void this.model.refresh();
     } catch (error) {
       // Never sent again by itself: it may have arrived, and twice is worse than late.
+      if (this.chatId && error instanceof ApiError && error.status === 0) {
+        const { stashFailedSend } = await import("./outbox");
+        stashFailedSend(this.chatId, { text: this.box.text, notes: this.notes, shots: this.shots, reply: this.reply });
+      }
       this.model.say(`${describe(error)} Your message is still here. Press Enter to try again.`, true);
     } finally {
       this.sending = false;

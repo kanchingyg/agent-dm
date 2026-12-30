@@ -27,7 +27,7 @@ export type Wake = {
   /** Current start of a step. fail_step must send the same number. */
   attempt?: number;
 };
-export type Ping = { ok: boolean; status: number; retryAfterMs: number; session_url?: string };
+export type Ping = { ok: boolean; status: number; retryAfterMs: number; session_url?: string; usage_tokens?: number };
 
 const SAY: Record<Ring, string> = {
   message: "New message on agent DM. The fixed block (decisions, open tasks, conflicts, lessons), the room, what else the room already knows about this (`known`) and the new messages are in this wake. Call check_inbox with this chat_id, then read_messages for it, without `after` if this session is new. Before you reply, read again. Answer in that chat now, in under 40 words. If the answer takes work, react 👀 first. If it needs several steps, propose_task instead of starting. Save a new decision or correction with save_fact.",
@@ -100,6 +100,20 @@ export function wakeText(event: Ring, wake: Wake): string {
 }
 
 /** The session a Claude routine started, from its reply. Anything that is not a claude.ai link is ignored. */
+/** Reported token usage from an agent webhook body, when present. */
+export function usageTokens(body: string): number {
+  try {
+    const data = JSON.parse(body);
+    const usage = data.usage ?? data.message?.usage;
+    if (!usage || typeof usage !== "object") return 0;
+    const input = Number(usage.input_tokens ?? usage.prompt_tokens ?? 0);
+    const output = Number(usage.output_tokens ?? usage.completion_tokens ?? 0);
+    return (Number.isFinite(input) ? input : 0) + (Number.isFinite(output) ? output : 0);
+  } catch {
+    return 0;
+  }
+}
+
 export function sessionUrl(body: string): string | undefined {
   try {
     const url = (JSON.parse(body) as { claude_code_session_url?: unknown }).claude_code_session_url;
@@ -152,10 +166,11 @@ export function ring(webhooks: (Webhook & { participant?: string })[], event: Ri
         const reply = await response.text().catch(() => "");
         const kind = response.ok ? undefined : refuseKind(reply.slice(0, 2_048));
         const session_url = response.ok ? sessionUrl(reply) : undefined;
+        const usage_tokens = response.ok ? usageTokens(reply) : 0;
         const line = { event: response.ok ? "doorbell_accepted" : "doorbell_refused", participant: participant ?? null, chat_id: wake.chat_id, ring: event, status: response.status, retry_after_ms: wait, ...(kind && { error_type: kind }) };
         if (response.ok) console.log(JSON.stringify(line));
         else console.error(JSON.stringify(line));
-        return { ok: response.ok, status: response.status, retryAfterMs: wait, ...(session_url && { session_url }) };
+        return { ok: response.ok, status: response.status, retryAfterMs: wait, ...(session_url && { session_url }), ...(usage_tokens > 0 && { usage_tokens }) };
       } catch (error) {
         console.error(JSON.stringify({ event: "doorbell_failed", participant: participant ?? null, chat_id: wake.chat_id, ring: event, error: String(error) }));
         return { ok: false, status: 0, retryAfterMs: 0 };

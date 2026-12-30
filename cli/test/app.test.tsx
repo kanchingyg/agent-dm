@@ -13,6 +13,8 @@ import { List, ModelProvider } from "../src/ui/kit";
 import { canResend, cardState } from "../src/ui/message";
 import type { Task } from "../src/types";
 
+const stripANSI = (text: string): string => (Bun as { stripANSI?: (s: string) => string }).stripANSI?.(text) ?? text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+
 const KEY = "owner-key-never-shown";
 const at = (minutes: number) => new Date(Date.UTC(2026, 11, 29, 12, minutes)).toISOString();
 
@@ -77,8 +79,8 @@ async function type(...keys: string[]) {
   }
 }
 async function until(text: string) {
-  for (let i = 0; i < 60 && !Bun.stripANSI(frame).includes(text); i++) await settle(30);
-  expect(Bun.stripANSI(frame)).toContain(text);
+  for (let i = 0; i < 60 && !stripANSI(frame).includes(text); i++) await settle(30);
+  expect(stripANSI(frame)).toContain(text);
 }
 async function resize(columns: number, rows = 40) {
   stdout.columns = columns;
@@ -91,6 +93,7 @@ const sent = () => backend.calls.filter((call) => call.method === "POST" && call
 const ESC = "\x1b";
 
 beforeEach(async () => {
+  stdin.queue = [];
   dir = mkdtempSync(join(tmpdir(), "agentdm-"));
   process.env.AGENTDM_HOME = dir;
   backend = server();
@@ -128,7 +131,7 @@ test("a card takes selecting it and the same key twice", async () => {
   await type(ESC);
   await settle(80);
   expect(model.session.selected).toBe(3);
-  await type("y", "e", ESC);
+  await type("y", "r", ESC);
   await settle(80);
   await type("y", "n");
   expect(answers()).toEqual([]);
@@ -163,7 +166,7 @@ for (const columns of [120, 80, 50]) {
   test(`at ${columns} columns the chat list is one key away and nothing is wider than the window`, async () => {
     await type("my draft");
     await resize(columns, 24);
-    const wide = (text: string) => Math.max(...Bun.stripANSI(text).split("\n").map((line) => lineWidth([{ t: line.trimEnd() }])));
+    const wide = (text: string) => Math.max(...stripANSI(text).split("\n").map((line) => lineWidth([{ t: line.trimEnd() }])));
     expect(wide(frame)).toBeLessThanOrEqual(columns);
     expect(frame).toContain("my draft");
     await type("\x0b", "second");
@@ -206,7 +209,7 @@ test("a window in the back stops telling the server that Owner is looking", asyn
 /** Sends what a terminal sends for the mouse over the first place `text` is drawn. */
 async function mouse(text: string, code = 0) {
   await settle(60);
-  const lines = Bun.stripANSI(frame).split("\n");
+  const lines = stripANSI(frame).split("\n");
   const y = lines.findIndex((line) => line.includes(text));
   expect(y).toBeGreaterThanOrEqual(0);
   const x = lineWidth([{ t: lines[y]!.slice(0, lines[y]!.indexOf(text)) }]) + 1;
@@ -248,7 +251,7 @@ test("armed Yes survives focus change and sends one approval like the web app", 
   await type("y");
   await settle(120);
   expect(answers()).toEqual([{ method: "PUT", path: "/api/chats/c1/messages/3/approval", body: { yes: true } }]);
-  expect(Bun.stripANSI(frame)).toContain("Yes sent.");
+  expect(stripANSI(frame)).toContain("Yes sent.");
 });
 
 test("armed No survives switching panes", async () => {
@@ -293,11 +296,11 @@ test("the menu puts every shortcut in one column, under headings, and Enter runs
   await settle(250);
   await type("\x1b[C");
   await until("/delete");
-  const lines = Bun.stripANSI(frame).split("\n");
+  const lines = stripANSI(frame).split("\n");
   const column = (key: string) => lines.find((line) => line.includes(key))!.indexOf(key);
   expect(new Set(["Ctrl+T", "/transcript", "/undo-compact", "/delete"].map(column)).size).toBe(1);
   await resize(50, 20);
-  expect(Bun.stripANSI(frame)).toContain("Your messages");
+  expect(stripANSI(frame)).toContain("Your messages");
   await type("\x1b[B", "\r");
   await until("With Duet");
 });
@@ -316,7 +319,7 @@ test("wheel turns that arrive together all count", async () => {
   await until("row 0.");
   await type("\x1b[<65;5;5M".repeat(3));
   await until("row 18.");
-  expect(Bun.stripANSI(frame)).not.toContain("row 8.");
+  expect(stripANSI(frame)).not.toContain("row 8.");
 });
 
 test("two windows keep each other's drafts, and none comes back after logging out", async () => {
@@ -338,7 +341,7 @@ test("the context is measured, compacted with a note, and a summary opens and is
   await until("Is it ready?");
   await type("/context", "\r");
   await until("4,000 characters");
-  expect(Bun.stripANSI(frame)).toContain("75%");
+  expect(stripANSI(frame)).toContain("75%");
   await type(ESC);
 
   const asked = () => backend.calls.filter((call) => call.path.endsWith("/compact"));
@@ -346,7 +349,7 @@ test("the context is measured, compacted with a note, and a summary opens and is
   backend.refuse(true);
   await type("/compact keep the prices", "\r");
   await until("Who summarises");
-  expect(Bun.stripANSI(frame)).toContain("● Duet");
+  expect(stripANSI(frame)).toContain("● Duet");
   expect(asked()).toHaveLength(0);
   await type("\x13");
   await until("Nothing to summarise.");
@@ -375,13 +378,13 @@ test("the context is measured, compacted with a note, and a summary opens and is
 
 test("a summary shows while it is made and when it is done, and the panel of turns opens with its key", async () => {
   await until("~1k tokens");
-  expect(Bun.stripANSI(frame)).not.toContain("Your messages");
+  expect(stripANSI(frame)).not.toContain("Your messages");
   await type("\x14");
   await until("Your messages");
   await type("\r");
   await settle();
   expect(model.session.selected).toBe(1);
-  expect(Bun.stripANSI(frame)).not.toContain("Your messages");
+  expect(stripANSI(frame)).not.toContain("Your messages");
 
   const { marks } = backend;
   Object.assign(marks, { compacting: { upto_id: 2, at: new Date().toISOString(), who: "Duet" } });
@@ -395,7 +398,7 @@ test("a summary shows while it is made and when it is done, and the panel of tur
   await until("✓ Duet summarised messages 1 to 2.");
   await mouse("✓ Duet summarised");
   await until("Asked if it is ready.");
-  expect(Bun.stripANSI(frame)).not.toContain("✓ Duet summarised");
+  expect(stripANSI(frame)).not.toContain("✓ Duet summarised");
 });
 
 test("Tab writes the command, Enter runs it, and the key that opened a screen closes it", async () => {
@@ -428,13 +431,13 @@ test("chats open side by side, numbers move between them, and only those on scre
   model.openSide("c3");
   await resize(160);
   await until("3/3 Third room");
-  expect(Bun.stripANSI(frame)).toContain("1/3 group chat");
+  expect(stripANSI(frame)).toContain("1/3 group chat");
   await type("\x1b2", "\x1b9"); // his @ goes in the box, and there is no ninth chat
   expect(model.session.box.text).toBe("@");
   await until("There is no open chat 9");
 
   await resize(60);
-  expect(Bun.stripANSI(frame)).not.toContain("group chat");
+  expect(stripANSI(frame)).not.toContain("group chat");
   expect(model.panes.map((pane) => pane.live)).toEqual([false, false, true]);
   await type("\x7f", ESC);
   await settle(80);

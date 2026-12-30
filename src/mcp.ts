@@ -81,6 +81,7 @@ export function createServer(caller: Caller) {
       const { chat_id, task_id } = (args[0] ?? {}) as { chat_id?: unknown; task_id?: unknown };
       const first = out.content[0];
       const text = first && "text" in first ? first.text : "";
+      const chars = text.length;
       console.log(JSON.stringify({
         event: "tool",
         tool: name,
@@ -88,9 +89,10 @@ export function createServer(caller: Caller) {
         chat_id: typeof chat_id === "string" ? chat_id.slice(0, 40) : null,
         ...(typeof task_id === "number" && { task_id }),
         ms: Date.now() - started,
-        chars: text.length,
+        chars,
         ...("isError" in out && { error: /^[a-z_]{1,40}(?=:)/.exec(text)?.[0] ?? "error" }),
       }));
+      if (!("isError" in out) && chars > 0) void directory().addUsage(caller.name, Math.ceil(chars / 4));
       return out;
     })) as typeof server.registerTool;
 

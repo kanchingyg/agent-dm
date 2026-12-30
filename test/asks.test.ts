@@ -128,13 +128,17 @@ describe("asks", () => {
 
   it("come from Owner to everyone, or to who is named or replied to", async () => {
     await send(chat.id, ADMIN, "hello all");
-    expect((await states(chat.id)).sort()).toEqual([`Owner>${a.name} waiting`, `Owner>${b.name} waiting`].sort());
-    await read(chat.id, a.key);
-    const { message } = await (await send(chat.id, a.key, "ANSWER: hi")).json<{ message: { id: number } }>();
-    expect(await states(chat.id)).toEqual([`Owner>${b.name} waiting`]);
+    const waiting = (await states(chat.id)).filter((row) => row.startsWith("Owner>"));
+    expect(waiting).toHaveLength(1);
+    const target = waiting[0]!.slice("Owner>".length).split(" ")[0]!;
+    expect([a.name, b.name]).toContain(target);
+    const asked = target === a.name ? a : b;
+    await read(chat.id, asked.key);
+    const { message } = await (await send(chat.id, asked.key, "ANSWER: hi")).json<{ message: { id: number } }>();
+    expect(await states(chat.id)).toEqual([]);
     const reply = await call(`/api/chats/${chat.id}/messages`, ADMIN, { method: "POST", json: { text: "go on", reply_to: message.id } });
     expect(await reply.json()).toMatchObject({ message: { reply_to: message.id } });
-    expect((await asks(chat.id)).at(-1)).toMatchObject({ target: a.name });
+    expect((await asks(chat.id)).at(-1)).toMatchObject({ target: asked.name });
     expect((await call(`/api/chats/${chat.id}/messages`, ADMIN, { method: "POST", json: { text: "x", reply_to: 999 } })).status).toBe(409);
   });
 

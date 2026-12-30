@@ -53,9 +53,9 @@ function Images({ chatId, images, reload }: { chatId: string; images: MessageIma
 
 function Sent({ chatId, image, width, height }: { chatId: string; image: MessageImage; width: number; height: number }) {
   const model = useModel();
+  const webpHint = image.mime === "image/webp" ? "Press Enter to open this WebP in your viewer." : "";
   const { data, error } = useLoad(async () => (image.mime === "image/webp" ? null : readImage(await imageFile(model, chatId, image), image.mime)));
-  const previewError = image.mime === "image/webp" ? new Notice("Press Enter to open this WebP in your viewer.") : error;
-  return data ? <Picture image={data} width={width} height={height} /> : <Waiting error={previewError} width={width} />;
+  return data ? <Picture image={data} width={width} height={height} /> : <Waiting error={webpHint || error} width={width} />;
 }
 
 function Picture({ image, width, height }: { image: Raster; width: number; height: number }) {

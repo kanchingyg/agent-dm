@@ -16,6 +16,14 @@ import { loadPrefs, shotsDir } from "../src/store";
 import { askVoiceKey, checkKey } from "../src/screens/voice";
 import { ModelProvider } from "../src/ui/kit";
 
+const hasConvert = (() => {
+  try {
+    return Bun.spawnSync(["convert", "-version"]).exitCode === 0;
+  } catch {
+    return false;
+  }
+})();
+
 const dir = mkdtempSync(join(tmpdir(), "agentdm-test-"));
 const oldHome = process.env.AGENTDM_HOME;
 const oldPath = process.env.PATH;
@@ -34,6 +42,7 @@ const make = async (...args: string[]) => {
   expect(await Bun.spawn(["convert", ...args]).exited).toBe(0);
   return path;
 };
+const needsConvert = hasConvert ? test : test.skip;
 const answer = { voice: () => Response.json({ on: true }), transcribe: () => Response.json({ text: "hello there" }) };
 const fake = (async (url: string) => {
   if (url.endsWith("/voice")) return answer.voice();
@@ -58,7 +67,7 @@ test("a paste of only files gives their paths", () => {
   rmSync(own);
 });
 
-test("PNG of every kind decodes, over white", async () => {
+needsConvert("PNG of every kind decodes, over white — needs ImageMagick convert", async () => {
   for (const kind of ["PNG32", "PNG24", "PNG8", "PNG48", "PNG64"]) {
     await make("-size", "33x20", "gradient:red-blue", `${kind}:${join(dir, "kind.png")}`);
     const image = decodePng(await Bun.file(join(dir, "kind.png")).bytes());
@@ -72,7 +81,7 @@ test("PNG of every kind decodes, over white", async () => {
   expect(at(decodePng(await Bun.file(join(dir, "clear.png")).bytes()), 3, 3)).toEqual([255, 255, 255]);
 });
 
-test("a turned photo stands upright, like ImageMagick does it", async () => {
+needsConvert("a turned photo stands upright, like ImageMagick does it — needs ImageMagick convert", async () => {
   for (let how = 1; how <= 8; how++) {
     const image = { ...plain(32, 16, [250, 250, 250]) };
     for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) image.data.set([200, 0, 0], (y * 32 + x) * 4);
@@ -122,7 +131,7 @@ test("noise still ends up small enough to send", () => {
   expect(encodeSmall(noise, [[1568, 0.82], [1568, 0.65], [1200, 0.6], [900, 0.5]]).length).toBeLessThan(600_000);
 }, 30_000);
 
-test("attaching keeps the web app's limits and says why", async () => {
+needsConvert("attaching keeps the web app's limits and says why — needs ImageMagick convert", async () => {
   const model = start();
   const { session } = model;
   const big = await make("-size", "3000x1000", "gradient:red-blue", join(dir, "big.png"));

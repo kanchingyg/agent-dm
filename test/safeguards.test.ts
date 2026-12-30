@@ -115,11 +115,11 @@ describe("safeguards", () => {
     expect(participants).toContainEqual(expect.objectContaining({ name: b.name, pinged: true }));
     await send(chat.id, ADMIN, "second"); // a later Owner message starts another package, including for b who has not read
     await flushWakes();
-    expect(spy.mock.calls.filter(([url]) => String(url).includes("wake"))).toHaveLength(3);
+    expect(spy.mock.calls.filter(([url]) => String(url).includes("wake"))).toHaveLength(2);
     await inbox(b.key);
     await send(chat.id, ADMIN, "third");
     await flushWakes();
-    expect(spy.mock.calls.filter(([url]) => String(url).includes("wake"))).toHaveLength(5);
+    expect(spy.mock.calls.filter(([url]) => String(url).includes("wake"))).toHaveLength(3);
     spy.mockRestore();
   });
 

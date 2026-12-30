@@ -99,7 +99,8 @@ async function opened(Shown: () => React.ReactNode = Top) {
   };
   await wait();
   await type("\x1b[B", "\r");
-  return { model, app, type, versions, shown: () => Bun.stripANSI(app.lastFrame() ?? "").replace(/[│\s]+/g, " ") };
+  const stripANSI = (text: string) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+  return { model, app, type, versions, shown: () => stripANSI(app.lastFrame() ?? "").replace(/[│\s]+/g, " ") };
 }
 
 test("a save someone else beat keeps the text, shows their copy, then may save over it", async () => {

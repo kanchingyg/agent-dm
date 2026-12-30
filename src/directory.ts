@@ -5,6 +5,7 @@ import { type Fact, type Fixed, inFixed, KNOWN, recall } from "./facts";
 import { readSession, sentNotes } from "./session";
 import { type Applied, currentStep, entryText, FAILURES_SHOWN, LESSON_MS, lessonHow, type Step, STEP_FAILS, STEP_MS, STEP_RINGS, type Task, type TaskPlan } from "./tasks";
 import { mentioned } from "./mentions";
+import { type AgentLoad, decayedTokens, pickTurnAgent, readDeadlineMs } from "./turn";
 import { newVapid, push } from "./push";
 
 export type Kind = "human" | "agent";
@@ -186,7 +187,19 @@ export class Directory extends DurableObject<Env> {
     if (!partCols.some((c) => c.name === "last_wake_at")) this.sql.exec("ALTER TABLE participants ADD COLUMN last_wake_at INTEGER NOT NULL DEFAULT 0");
     if (!partCols.some((c) => c.name === "gap_ms")) this.sql.exec("ALTER TABLE participants ADD COLUMN gap_ms INTEGER NOT NULL DEFAULT 0");
     if (!partCols.some((c) => c.name === "last_429_at")) this.sql.exec("ALTER TABLE participants ADD COLUMN last_429_at INTEGER NOT NULL DEFAULT 0");
+    if (!partCols.some((c) => c.name === "wake_read_ms")) this.sql.exec("ALTER TABLE participants ADD COLUMN wake_read_ms INTEGER NOT NULL DEFAULT 0");
+    if (!partCols.some((c) => c.name === "usage_tokens")) this.sql.exec("ALTER TABLE participants ADD COLUMN usage_tokens INTEGER NOT NULL DEFAULT 0");
+    if (!partCols.some((c) => c.name === "usage_at")) this.sql.exec("ALTER TABLE participants ADD COLUMN usage_at INTEGER NOT NULL DEFAULT 0");
     if (partCols.some((c) => c.name === "wake_gap_min")) this.sql.exec("ALTER TABLE participants DROP COLUMN wake_gap_min");
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS turn_handoff(
+      chat_id TEXT NOT NULL,
+      message_id INTEGER NOT NULL,
+      participant TEXT NOT NULL COLLATE NOCASE,
+      candidates TEXT NOT NULL,
+      idx INTEGER NOT NULL DEFAULT 0,
+      deadline_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(chat_id, message_id)
+    ) WITHOUT ROWID`);
     if (!this.setting("approval_rules_seeded")) {
       this.sql.exec(
         "INSERT INTO approval_rules(enabled, chat_id, kind, repo, branch) VALUES (1, ?, 'push', ?, 'main')",
@@ -514,6 +527,7 @@ export class Directory extends DurableObject<Env> {
     await this.ringSteps(rung);
     await this.nudge(rung);
     await this.giveUp(rung);
+    await this.handoffTurns(rung);
     if (this.nextAlarm() !== null) await this.schedule();
   }
 
@@ -565,6 +579,8 @@ export class Directory extends DurableObject<Env> {
       const half = this.gapMs(hook.participant) / 2;
       if (half > 0) this.sql.exec("UPDATE participants SET gap_ms = ? WHERE name = ?", half < 60_000 ? 0 : half, hook.participant);
       this.sql.exec("UPDATE participants SET last_wake_at = ? WHERE name = ?", Date.now(), hook.participant);
+      if (ping.usage_tokens) this.addUsage(hook.participant, ping.usage_tokens);
+      if (wake.chat_id) this.armTurnDeadline(wake.chat_id, hook.participant);
     } else this.refused(hook.participant, ping.retryAfterMs, ping.status);
     if (ping.session_url && wake.chat_id) this.sql.exec("UPDATE asks SET session_url = ? WHERE target = ? AND chat_id = ?", ping.session_url, hook.participant, wake.chat_id);
     this.lastRing.set(hook.participant, ping.status);
@@ -760,9 +776,22 @@ export class Directory extends DurableObject<Env> {
 
   /** The participant has now read up to these messages. Other chats keep their pending wakes. */
   read(name: string, chats: { id: string; last: number }[]): void {
+    const now = Date.now();
     for (const { id, last } of chats) {
       this.sql.exec("DELETE FROM wake_queue WHERE participant = ? AND chat_id = ? AND message_id <= ?", name, id, last);
-      this.sql.exec("UPDATE asks SET read_at = ? WHERE chat_id = ? AND target = ? AND message_id <= ? AND read_at IS NULL", Date.now(), id, name, last);
+      this.sql.exec("UPDATE asks SET read_at = ? WHERE chat_id = ? AND target = ? AND message_id <= ? AND read_at IS NULL", now, id, name, last);
+      const handed = this.sql
+        .exec<{ message_id: number }>("SELECT message_id FROM turn_handoff WHERE chat_id = ? AND participant = ? AND message_id <= ?", id, name, last)
+        .toArray();
+      if (handed.length) {
+        const wakeAt = this.sql.exec<{ last_wake_at: number }>("SELECT last_wake_at FROM participants WHERE name = ?", name).toArray()[0]?.last_wake_at ?? 0;
+        if (wakeAt > 0) {
+          const ms = now - wakeAt;
+          const prev = this.sql.exec<{ wake_read_ms: number }>("SELECT wake_read_ms FROM participants WHERE name = ?", name).one().wake_read_ms;
+          this.sql.exec("UPDATE participants SET wake_read_ms = ? WHERE name = ?", prev > 0 ? Math.round((prev * 3 + ms) / 4) : ms, name);
+        }
+        for (const { message_id } of handed) this.sql.exec("DELETE FROM turn_handoff WHERE chat_id = ? AND message_id = ?", id, message_id);
+      }
     }
     if (!this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ?", name).one().n) {
       this.sql.exec("DELETE FROM wake_batch WHERE participant = ?", name);
@@ -1034,6 +1063,195 @@ export class Directory extends DurableObject<Env> {
     return leader && leader !== sender && this.canAccess(chatId, leader) && this.webhook(leader).length && !this.rateLimited(leader) ? leader : null;
   }
 
+  addUsage(name: string, tokens: number): void {
+    if (tokens <= 0) return;
+    const now = Date.now();
+    this.sql.exec(
+      `UPDATE participants SET usage_tokens = CASE WHEN usage_at < ?1 - 86400000 THEN ?2 ELSE usage_tokens + ?2 END,
+         usage_at = ?1 WHERE name = ?3`,
+      now,
+      tokens,
+      name,
+    );
+  }
+
+  private agentLoad(names: string[]): Map<string, AgentLoad> {
+    const now = Date.now();
+    const map = new Map<string, AgentLoad>();
+    for (const name of names) {
+      const row = this.sql
+        .exec<{ strikes: number | null; usage_tokens: number; usage_at: number }>(
+          "SELECT l.strikes, p.usage_tokens, p.usage_at FROM participants p LEFT JOIN wake_limit l ON l.participant = p.name WHERE p.name = ?",
+          name,
+        )
+        .toArray()[0];
+      map.set(name, {
+        hits429: row?.strikes ?? 0,
+        tokens: row ? decayedTokens(row.usage_tokens, row.usage_at, now) : 0,
+      });
+    }
+    return map;
+  }
+
+  private wakeableAgents(chatId: string, sender: string): string[] {
+    return this.sql
+      .exec<{ participant: string }>("SELECT participant FROM members WHERE chat_id = ?", chatId)
+      .toArray()
+      .map((m) => m.participant)
+      .filter((name) => name !== sender && this.find(name)?.kind === "agent" && !this.seat(name)?.role && this.webhook(name).length);
+  }
+
+  private activeStepOwner(chatId: string): string | null {
+    for (const task of this.tasks(chatId, true)) {
+      const step = currentStep(task);
+      if (step && (step.status === "doing" || step.status === "held")) return step.who;
+    }
+    return null;
+  }
+
+  private rotationOrder(chatId: string, agents: string[]): string[] {
+    const sorted = [...agents].sort((a, b) => a.localeCompare(b));
+    if (!sorted.length) return sorted;
+    const raw = this.setting(`turn:${chatId}`);
+    const start = raw ? Math.max(0, parseInt(raw, 10) || 0) % sorted.length : 0;
+    return [...sorted.slice(start), ...sorted.slice(0, start)];
+  }
+
+  private bumpRotation(chatId: string, picked: string, agents: string[]): void {
+    const sorted = [...agents].sort((a, b) => a.localeCompare(b));
+    const at = sorted.findIndex((n) => n.toLowerCase() === picked.toLowerCase());
+    if (at >= 0 && sorted.length) this.set(`turn:${chatId}`, String((at + 1) % sorted.length));
+  }
+
+  private pickTurn(chatId: string, messageId: number, text: string, sender: string): { pick: string | null; candidates: string[] } {
+    const agents = this.wakeableAgents(chatId, sender);
+    const { pick, candidates } = pickTurnAgent({
+      mentionedAgents: [],
+      stepOwner: this.activeStepOwner(chatId),
+      leader: this.leaderToWake(chatId, sender),
+      areas: this.chat(chatId)?.areas ?? {},
+      text,
+      agents,
+      load: this.agentLoad(agents),
+      rotation: this.rotationOrder(chatId, agents),
+    });
+    if (pick) {
+      this.bumpRotation(chatId, pick, agents);
+      this.sql.exec(
+        "INSERT OR REPLACE INTO turn_handoff(chat_id, message_id, participant, candidates, idx, deadline_at) VALUES (?, ?, ?, ?, 0, 0)",
+        chatId,
+        messageId,
+        pick,
+        JSON.stringify(candidates),
+      );
+    }
+    return { pick, candidates };
+  }
+
+  private armTurnDeadline(chatId: string, participant: string): void {
+    const row = this.sql
+      .exec<{ message_id: number }>("SELECT message_id FROM turn_handoff WHERE chat_id = ? AND participant = ? AND deadline_at = 0", chatId, participant)
+      .toArray()[0];
+    if (!row) return;
+    const wakeRead = this.sql.exec<{ wake_read_ms: number }>("SELECT wake_read_ms FROM participants WHERE name = ?", participant).one().wake_read_ms;
+    this.sql.exec("UPDATE turn_handoff SET deadline_at = ? WHERE chat_id = ? AND message_id = ?", Date.now() + readDeadlineMs(wakeRead), chatId, row.message_id);
+  }
+
+  private queueWake(chatId: string, participant: string, sender: string, message: { id: number; text: string; at: number }, owner: boolean): void {
+    this.sql.exec(
+      "INSERT OR IGNORE INTO wake_queue(participant, chat_id, message_id, sender, text, at, delivered) VALUES (?, ?, ?, ?, ?, ?, 0)",
+      participant,
+      chatId,
+      message.id,
+      sender,
+      message.text,
+      message.at,
+    );
+    const now = Date.now();
+    const urgent = /\b(?:stop|cancel|halt)\b/i.test(message.text);
+    const busy =
+      this.sql.exec<{ n: number }>(
+        `SELECT count(*) AS n FROM wake_queue q
+         WHERE q.participant = ? AND q.delivered = 0
+           AND NOT EXISTS (SELECT 1 FROM asks a WHERE a.chat_id = q.chat_id AND a.target = q.participant AND a.working = 1 AND a.stalled = 0)`,
+        participant,
+      ).one().n === 0;
+    const retryAt = this.retryAt(participant);
+    const limited = retryAt > now;
+    const gap = this.gapMs(participant);
+    const lastWake = this.sql.exec<{ last_wake_at: number }>("SELECT last_wake_at FROM participants WHERE name = ?", participant).toArray()[0]?.last_wake_at ?? 0;
+    const gapUntil = gap > 0 && lastWake > 0 ? lastWake + gap : 0;
+    if (gap > 0 && !owner && !urgent && this.find(sender)?.kind === "agent" && /^\s*FYI:/i.test(message.text)) return;
+    const first =
+      this.sql.exec<{ first: number | null }>("SELECT min(at) AS first FROM wake_queue q WHERE q.participant = ? AND q.delivered = 0", participant).one().first ?? message.at;
+    let dueAt = limited ? retryAt : urgent ? now : busy ? now + 24 * 3_600_000 : Math.min(first + BATCH_MAX_MS, now + BATCH_MS);
+    if (!limited && !urgent && !owner && gapUntil > now) dueAt = Math.max(dueAt, gapUntil);
+    const pending = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM wake_queue WHERE participant = ? AND delivered = 0", participant).one().n;
+    const batchId = pending > 1 ? "" : crypto.randomUUID();
+    this.sql.exec(
+      `INSERT INTO wake_batch(participant, due_at, retry_at, tries, failed, sent_at, batch_id) VALUES (?, ?, ?, 0, 0, 0, ?)
+       ON CONFLICT(participant) DO UPDATE SET due_at = excluded.due_at,
+         retry_at = excluded.retry_at,
+         tries = CASE WHEN excluded.batch_id = '' THEN wake_batch.tries ELSE 0 END,
+         sent_at = CASE WHEN excluded.batch_id = '' THEN wake_batch.sent_at ELSE 0 END,
+         failed = CASE WHEN excluded.batch_id = '' THEN wake_batch.failed ELSE 0 END,
+         batch_id = CASE WHEN excluded.batch_id = '' THEN wake_batch.batch_id ELSE excluded.batch_id END`,
+      participant,
+      dueAt,
+      limited ? retryAt : 0,
+      batchId,
+    );
+  }
+
+  private async handoffTurns(rung: Set<string>): Promise<void> {
+    const now = Date.now();
+    const due = this.sql
+      .exec<{ chat_id: string; message_id: number; participant: string; candidates: string; idx: number; sender: string; text: string; at: number }>(
+        `SELECT h.chat_id, h.message_id, h.participant, h.candidates, h.idx, q.sender, q.text, q.at
+         FROM turn_handoff h
+         JOIN wake_queue q ON q.chat_id = h.chat_id AND q.message_id = h.message_id
+         WHERE h.deadline_at > 0 AND h.deadline_at <= ?
+           AND EXISTS (SELECT 1 FROM asks a WHERE a.chat_id = h.chat_id AND a.message_id = h.message_id AND a.target = h.participant AND a.read_at IS NULL)`,
+        now,
+      )
+      .toArray();
+    for (const row of due) {
+      const candidates = JSON.parse(row.candidates) as string[];
+      const nextIdx = row.idx + 1;
+      const next = candidates[nextIdx];
+      this.sql.exec("DELETE FROM turn_handoff WHERE chat_id = ? AND message_id = ?", row.chat_id, row.message_id);
+      if (!next) continue;
+      this.sql.exec("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND target = ?", row.chat_id, row.message_id, row.participant);
+      this.sql.exec(
+        "INSERT OR IGNORE INTO asks(chat_id, message_id, target, asker, at, shared) VALUES (?, ?, ?, ?, ?, 1)",
+        row.chat_id,
+        row.message_id,
+        next,
+        row.sender,
+        row.at,
+      );
+      this.sql.exec(
+        "INSERT OR REPLACE INTO turn_handoff(chat_id, message_id, participant, candidates, idx, deadline_at) VALUES (?, ?, ?, ?, ?, 0)",
+        row.chat_id,
+        row.message_id,
+        next,
+        row.candidates,
+        nextIdx,
+      );
+      this.queueWake(row.chat_id, next, row.sender, { id: row.message_id, text: row.text, at: row.at }, row.sender.toLowerCase() === "owner");
+      if (!this.claim(rung, next)) continue;
+      const hook = this.webhook(next)[0];
+      if (hook && !this.rateLimited(next) && !this.wakeGapOn(next)) {
+        try {
+          await this.sendBatch(next, false, rung);
+        } catch (error) {
+          console.error(JSON.stringify({ event: "turn_handoff_failed", participant: next, error: String(error) }));
+        }
+      }
+    }
+    if (due.length) void this.schedule();
+  }
+
   /** Every open ask in a chat. */
   asks(chatId: string): Ask[] {
     return this.sql.exec<AskRow>(`${SELECT_ASK} WHERE chat_id = ? ORDER BY message_id`, chatId).toArray().map(toAsk);
@@ -1053,7 +1271,7 @@ export class Directory extends DurableObject<Env> {
    * An FYI:, or a message to someone else, says the sender is still on it. An ANSWER: or DONE: settles what a
    * person asked whoever it names, since they read everything.
    */
-  private track({ chatId, messageId, at, sender, guest, fromPerson, text, replied, replyTo }: Sent, members: string[], named: string[]): string[] {
+  private track({ chatId, messageId, at, sender, guest, fromPerson, text, replied, replyTo }: Sent, members: string[], named: string[], turnAsk: string | null): string[] {
     this.sql.exec("DELETE FROM asks WHERE at < ?", at - ASK_KEPT_MS);
     const open = this.sql.exec<AskRow>(`${SELECT_ASK} WHERE chat_id = ? AND target = ? AND message_id < ? ORDER BY message_id`, chatId, sender, messageId).toArray();
     const progress = /^\s*FYI\b/i.test(text);
@@ -1077,8 +1295,9 @@ export class Directory extends DurableObject<Env> {
     const asksBack = fromPerson || !/^\s*(FYI|ANSWER|DONE)\b/i.test(text) || (/^\s*ANSWER\b/i.test(text) && /\?(\s|$)/.test(text));
     if (guest || !asksBack) return askers;
 
-    const asked = named.length || !fromPerson ? named : members;
-    const shared = asked === members && this.sql.exec("SELECT 1 FROM areas WHERE chat_id = ? LIMIT 1", chatId).toArray().length > 0 ? 1 : 0;
+    const asked = named.length || !fromPerson ? named : turnAsk ? [turnAsk] : members;
+    const shared =
+      turnAsk || (asked === members && this.sql.exec("SELECT 1 FROM areas WHERE chat_id = ? LIMIT 1", chatId).toArray().length > 0) ? 1 : 0;
     for (const target of asked) {
       if (target === sender || !agents.has(target)) continue;
       this.sql.exec("INSERT OR IGNORE INTO asks(chat_id, message_id, target, asker, at, shared) VALUES (?, ?, ?, ?, ?, ?)", chatId, messageId, target, sender, at, shared);
@@ -1292,6 +1511,7 @@ export class Directory extends DurableObject<Env> {
     for (const table of ["archived", "pinned", "areas"]) this.sql.exec(`DELETE FROM ${table} WHERE chat_id = ?`, chatId);
     this.sql.exec("DELETE FROM asks WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM wake_queue WHERE chat_id = ?", chatId);
+    this.sql.exec("DELETE FROM turn_handoff WHERE chat_id = ?", chatId);
     for (const table of ["steps", "failures"]) this.sql.exec(`DELETE FROM ${table} WHERE task_id IN (SELECT id FROM tasks WHERE chat_id = ?)`, chatId);
     this.sql.exec("DELETE FROM tasks WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM chats WHERE id = ?", chatId);
@@ -1373,12 +1593,20 @@ export class Directory extends DurableObject<Env> {
     // Owner's yes to a plan or a leader: the server acts on it, so nobody is woken or asked.
     if (quiet) return;
     const members = this.sql.exec<{ participant: string }>("SELECT participant FROM members WHERE chat_id = ?", chatId).toArray().map((m) => m.participant);
-    const named = mentioned(text, [...members, "Owner"]);
+    const agents = members.filter((name) => this.find(name)?.kind === "agent");
+    const agentNamed = mentioned(text, agents);
+    const noAgentMention = fromPerson && agentNamed.length === 0;
+    let named = [...agentNamed];
+    if (!noAgentMention && fromPerson && !named.length) {
+      const leader = this.leaderToWake(chatId, sender);
+      if (leader) named.push(leader);
+    }
     if (replied && replied !== sender && members.includes(replied) && !named.includes(replied)) named.push(replied);
-    const leader = fromPerson && !named.length ? this.leaderToWake(chatId, sender) : null;
-    if (leader) named.push(leader);
-    const askers = this.track(sent, members, named);
+    const turnAsk = noAgentMention ? this.pickTurn(chatId, messageId, text, sender).pick : null;
+    const askers = this.track(sent, members, named, turnAsk);
     if (guest) return;
-    this.doorbells(chatId, sender, [...named, ...askers], fromPerson && !named.length, { id: messageId, text, at });
+    const wakeNamed = noAgentMention && turnAsk ? [turnAsk] : named;
+    const everyone = fromPerson && !wakeNamed.length && !turnAsk;
+    this.doorbells(chatId, sender, [...new Set([...wakeNamed, ...askers])], everyone, { id: messageId, text, at });
   }
 }
