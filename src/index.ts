@@ -41,7 +41,7 @@ import {
   reactInput,
   readFile,
   saveFolder,
-  readImage,
+  readImageRecord,
   readInput,
   readMessages,
   readParticipantIcon,
@@ -306,10 +306,16 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
   }
   const image = /^\/api\/chats\/([^/]+)\/images\/(\d{1,15})$/.exec(url.pathname);
   if (image && request.method === "GET") {
-    const data = await readImage(caller, decode(image[1]!), Number(image[2]));
-    // An image never changes, so the browser keeps it for a day.
+    const { mime, name, data } = await readImageRecord(caller, decode(image[1]!), Number(image[2]));
+    const safe = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
     return new Response(data, {
-      headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=86400, immutable", "X-Content-Type-Options": "nosniff", Vary: "Authorization" },
+      headers: {
+        "Content-Type": mime,
+        "Content-Disposition": `inline; filename="${safe}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+        "Cache-Control": "private, max-age=86400, immutable",
+        "X-Content-Type-Options": "nosniff",
+        Vary: "Authorization",
+      },
     });
   }
   const note = /^\/api\/chats\/([^/]+)\/files\/(\d{1,15})$/.exec(url.pathname);

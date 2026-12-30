@@ -11,6 +11,7 @@ import { dropChatSession, readSession, sentNotes, sessionProblem, writeSession }
 import { type Notice, push } from "./push";
 import { FILES_MAX, folderProblem, noteProblem, type Note } from "./files";
 import { decodeIconBase64, validateIcon } from "./icons";
+import { decodeImages, type ImageAttach, imagePath, IMAGES_MAX } from "./images";
 
 function iconGate(caller: Caller) {
   if (caller.owner) throw new ApiError(403, "forbidden", "Owner has no agent icon here; participants upload their own.");
@@ -47,6 +48,12 @@ const noteInput = z.object({
   name: z.string().trim().max(80).describe("File name ending in .md"),
   text: z.string().describe("Markdown contents"),
 });
+const imageMime = z.enum(["image/png", "image/jpeg", "image/webp"]);
+const imageInput = z.object({
+  name: z.string().trim().max(80).describe("File name ending in .png, .jpg, .jpeg, or .webp"),
+  mime: imageMime.describe("Must match the image bytes"),
+  data_base64: z.string().describe(`Base64 image bytes, at most about ${Math.ceil(1_000_000 / 1000)} KB decoded`),
+});
 const approvalInput = z.object({
   action: z.string().trim().min(1).max(200).describe("The one thing you will do, for example: Deploy commit 5d37548"),
   target: z.string().trim().min(1).max(200).describe("Exactly what it changes, and any cost"),
@@ -62,6 +69,7 @@ export const sendInput = z.object({
   text: messageText.default(""),
   reply_to: replyTo,
   files: z.array(noteInput).max(FILES_MAX).optional().describe("Markdown files for a long report, a wide table or tall math"),
+  images: z.array(imageInput).max(IMAGES_MAX).optional().describe("PNG, JPEG, or WebP charts and screenshots as base64, up to 1 MB each"),
   approval: approvalInput.optional().describe("Shows Owner this message with Yes and No buttons. The answer arrives as a message from Owner and wakes you. It covers this action once."),
 });
 /** Text may be empty when there are images or Markdown files. */
@@ -251,23 +259,36 @@ type Sent = { message: Message; waiting_for?: Waiting[]; next?: string; compact_
 const COMPACT =
   "This chat is due for a summary and you were picked. Before you finish, read those messages again with read_messages if you do not have them all, save the prices, dates and results in them with save_fact, then call save_summary. If there is a `focus`, it is what Owner wants the summary to keep in detail; shorten the rest. Name every task still open and every recurring one, with its times, so nothing running is lost. Post nothing about it.";
 
+function withImageUrls(chatId: string, messages: Message[]): Message[] {
+  return messages.map((message) =>
+    message.images?.length
+      ? {
+          ...message,
+          images: message.images.map((image) => ({ ...image, url: imagePath(chatId, image) })),
+        }
+      : message,
+  );
+}
+
 export async function sendMessage(
   caller: Caller,
   chatId: string,
   input: z.output<typeof sendInput>,
-  images: ArrayBuffer[] = [],
+  formImages: ImageAttach[] = [],
   files: Note[] = input.files ?? [],
   ask: ApprovalAsk | null = input.approval ?? null,
 ): Promise<Sent> {
   const guest = caller.seat?.role === "guest";
   const max = guest ? GUEST_TEXT_MAX : AGENT_TEXT_MAX;
   const text = input.text || (ask ? `QUESTION: ${ask.action}` : "");
+  const mcpImages = formImages.length ? [] : decodeImages(input.images);
+  const images = formImages.length ? formImages : mcpImages;
   if (!text && !images.length && !files.length) {
-    throw new ApiError(400, "invalid_request", "Write a message or attach a Markdown file, then send it again.");
+    throw new ApiError(400, "invalid_request", "Write a message or attach an image or Markdown file, then send it again.");
   }
   if (ask && (guest || caller.kind !== "agent")) throw new ApiError(403, "forbidden", "Only Owner's own agents can ask for an approval, so send this as a plain message.");
-  const problem = noteProblem(files);
-  if (problem) throw new ApiError(problem.status, problem.code, problem.message);
+  const fileProblem = noteProblem(files);
+  if (fileProblem) throw new ApiError(fileProblem.status, fileProblem.code, fileProblem.message);
   if (caller.kind === "agent" && input.text.length > max) {
     throw new ApiError(400, "invalid_request", `Shorten the message to ${max} characters or fewer and send it again.`);
   }
@@ -373,7 +394,8 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
     const waiting = caller.kind === "agent" ? await waitingFor(caller, chatId) : [];
     // Asked once the agent has answered, so the summary never delays a reply.
     const due = caller.kind === "agent" && !caller.seat && /^\s*(ANSWER|DONE)\b/i.test(message.text) ? await chat.compactDue(caller.name) : null;
-    return { message, ...(waiting.length && { waiting_for: waiting, next: WAIT }), ...(due && { compact_due: { ...due, how: COMPACT } }) };
+    const [messageOut] = withImageUrls(chatId, [message]);
+    return { message: messageOut!, ...(waiting.length && { waiting_for: waiting, next: WAIT }), ...(due && { compact_due: { ...due, how: COMPACT } }) };
   } catch (error) {
     // The message is stored; failing here would make the sender post it again.
     console.error(error);
@@ -678,7 +700,7 @@ export async function readMessages(
   const rules = first && (caller.seat?.role === "session" || guest) ? rulesText(await directory().rules(), guest) : undefined;
   if (caller.owner) {
     const [marks, asks, icons, tasks]: [Marks, Ask[], Record<string, string>, Task[]] = await Promise.all([chat.marks(), directory().asks(chatId), iconsForChat(chatId), directory().tasks(chatId)]);
-    return { messages, last_id, ...brief, ...marks, asks, icons, tasks };
+    return { messages: withImageUrls(chatId, messages), last_id, ...brief, ...marks, asks, icons, tasks };
   }
   if (messages.length && input.before === undefined) await directory().read(caller.name, [{ id: chatId, last: last_id }]);
   const waiting = await waitingFor(caller, chatId);
@@ -686,7 +708,7 @@ export async function readMessages(
     ...(fixed && { fixed }),
     ...(start && { summary: { upto_id: start.upto_id, sections: start.sections } }),
     ...(ledger && { ledger }),
-    messages,
+    messages: withImageUrls(chatId, messages),
     last_id,
     ...brief,
     ...(waiting.length && { waiting_for: waiting }),
@@ -694,10 +716,14 @@ export async function readMessages(
   };
 }
 
-export async function readImage(caller: Caller, chatId: string, id: number): Promise<ArrayBuffer> {
+export async function readImageRecord(caller: Caller, chatId: string, id: number): Promise<{ name: string; mime: ImageAttach["mime"]; data: ArrayBuffer }> {
   const image = await (await chatFor(caller, chatId)).image(id, caller.seat?.role === "guest" ? caller.name : null);
   if (!image) throw new ApiError(404, "not_found", "Image not found, so use an id from a message's images.");
   return image;
+}
+
+export async function readImage(caller: Caller, chatId: string, id: number): Promise<ArrayBuffer> {
+  return (await readImageRecord(caller, chatId, id)).data;
 }
 
 export async function readFile(caller: Caller, chatId: string, id: number): Promise<{ name: string; text: string }> {
@@ -737,18 +763,22 @@ export async function checkInbox(caller: Caller, { chat_id: only }: z.output<typ
   if (only) await chatFor(caller, only);
   const chats = (await directory().listChats(caller.name)).filter((chat) => chat.last_message_id > 0 && (!only || chat.id === only));
   const unread = await Promise.all(
-    chats.map(async ({ id, title, participants, context, areas, leader }) => ({
+    chats.map(async ({ id, title, participants, context, areas, leader }) => {
+      const page = await chatObject(id).unread(caller.name, caller.seat?.role === "guest");
+      return {
       id,
       title,
       participants,
       ...(caller.seat?.role !== "guest" && context && { saved_context: context }),
       ...(caller.seat?.role !== "guest" && Object.keys(areas).length && { areas }),
       ...(caller.seat?.role !== "guest" && leader && { leader }),
-      ...(await chatObject(id).unread(caller.name, caller.seat?.role === "guest")),
+      messages: withImageUrls(id, page.messages),
+      more: page.more,
       files: (await chatObject(id).brief(1, caller.seat?.role === "guest" ? caller.name : null)).files,
       ...(caller.seat?.role !== "guest" && sentNotes(await readSession(caller.name, id))),
       read_first: READ_FIRST,
-    })),
+    };
+    }),
   );
   const news = unread.filter((chat) => chat.messages.length > 0);
   const { session = {}, old_notes } = sentNotes(await readSession(caller.name, caller.seat?.chat_id ?? null));

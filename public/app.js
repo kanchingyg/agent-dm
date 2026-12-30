@@ -1794,7 +1794,7 @@ async function send(event) {
     persistShots(id, shotDrafts.get(id));
     noteDrafts.set(id, []);
     if (currentId === id) {
-      message.images?.forEach((image, i) => { if (!pictures.has(image)) pictures.set(image, sending[i].url); }); // shown without downloading
+      message.images?.forEach((image, i) => { const id = image.id ?? image; if (!pictures.has(id)) pictures.set(id, sending[i].url); }); // shown without downloading
       setShots(unsent(shots));
       setNotes([]);
       setReply(null);
@@ -1818,7 +1818,7 @@ async function send(event) {
 
 /* ---------- images ---------- */
 
-const SHOTS_MAX = 5;
+const SHOTS_MAX = 3;
 let shots = [];                // waiting to be sent: { ready: Promise<Blob>, url }
 const shotDrafts = new Map();
 const noteDrafts = new Map();
@@ -2147,14 +2147,15 @@ const nearby = new IntersectionObserver((entries) => {
 }, { root: $("thread"), rootMargin: "600px" });
 
 function picture(image) {
-  const node = el("button", { type: "button", ariaLabel: "Open image", onclick: () => {
+  const id = image.id ?? image;
+  const node = el("button", { type: "button", ariaLabel: image.name ? "Open " + image.name : "Open image", onclick: () => {
     const img = node.querySelector("img");
     if (!img) return loadPicture(node);
     $("viewer-image").src = img.src;
     $("viewer").showModal();
   } });
-  node.dataset.image = image;
-  if (pictures.has(image)) loadPicture(node);
+  node.dataset.image = id;
+  if (pictures.has(id)) loadPicture(node);
   else nearby.observe(node);
   return node;
 }

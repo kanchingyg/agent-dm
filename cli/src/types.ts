@@ -18,6 +18,7 @@ export type Approval = {
   /** The message of the newer card that took its place. */
   replaced_by?: number;
 };
+export type MessageImage = { id: number; name: string; mime: string; size: number; url?: string };
 export type Message = {
   id: number;
   sender: string;
@@ -25,7 +26,7 @@ export type Message = {
   text: string;
   created_at: string;
   reply_to?: number;
-  images?: number[];
+  images?: MessageImage[];
   files?: { id: number; name: string }[];
   approval?: Approval;
 };

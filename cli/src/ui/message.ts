@@ -143,7 +143,10 @@ function draw(session: Session, message: Message, size: number, foot: ReturnType
     const to = session.message(message.reply_to);
     content.push([{ t: `↳ ${fit(to ? `${to.sender === "Owner" ? "You" : to.sender}: ${snippet(to.text) || "Image"}` : "An earlier message", Math.min(60, room - 2))}`, c: theme.muted, i: true }]);
   }
-  if (message.images?.length) content.push([{ t: message.images.length > 1 ? `▧ ${message.images.length} images` : "▧ Image", c: theme.link, k: "o" }]);
+  for (const image of message.images ?? []) {
+    const kb = Math.max(1, Math.round(image.size / 1024));
+    content.push([{ t: `▧ ${fit(image.name, room - 8)} ${kb} KB`, c: theme.link, k: "o" }]);
+  }
   for (const file of message.files ?? []) content.push([{ t: `▤ ${fit(file.name, room - 2)}`, c: theme.link, k: "o" }]);
   if (message.text) {
     const lines = body(session, message, room);

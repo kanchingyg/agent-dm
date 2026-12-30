@@ -15,7 +15,7 @@ function attachments(session: Session, message: Message): Action[] {
   const task = taskOf(session, message.id);
   const sessions = [...(task?.steps ?? []).map((step) => step.session_url), ...session.marks.asks.filter((ask) => ask.message_id === message.id).map((ask) => ask.session_url)].filter((url): url is string => !!url);
   return [
-    ...(message.images?.length ? [{ id: "images", title: message.images.length > 1 ? `Open ${message.images.length} images` : "Open image", run: () => openImage(model, session.chatId!, message.images!) }] : []),
+    ...(message.images?.length ? [{ id: "images", title: message.images.length > 1 ? `Open ${message.images.length} images` : `Open ${message.images[0]!.name}`, run: () => openImage(model, session.chatId!, message.images!) }] : []),
     ...(message.files ?? []).map((file) => ({ id: `file${file.id}`, title: `Open ${file.name}`, run: () => openFile(model, session.chatId!, file) })),
     ...[...new Set(sessions)].map((url) => ({ id: url, title: "Open session", run: () => openLink(url) })),
     ...[...new Set(message.text.match(LINK) ?? [])].map((url) => ({ id: url, title: `Open ${url}`, run: () => openLink(url) })),

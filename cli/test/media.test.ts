@@ -150,8 +150,8 @@ test("attaching keeps the web app's limits and says why", async () => {
   expect(session.notes.length).toBe(3);
   expect(model.status.text).toBe("Up to 3 Markdown files per message.");
   await attach(session, Array(6).fill(join(dir, "gray.png")));
-  expect(session.shots.length).toBe(5);
-  expect(model.status.text).toBe("Up to 5 images per message.");
+  expect(session.shots.length).toBe(3);
+  expect(model.status.text).toBe("Up to 3 images per message.");
   for (const shot of session.shots) removeShot(session, shot);
   expect(readdirSync(shotsDir())).toEqual([]);
   model.stop();
@@ -208,7 +208,8 @@ test("a sent image is downloaded once and shown", async () => {
   const path = await imageFile(model, "chat", 7);
   expect(await imageFile(model, "chat", 7)).toBe(path);
   expect(statSync(path).mode & 0o777).toBe(0o600);
-  openImage(model, "chat", [7, 8]);
+  const shot = (id: number): { id: number; name: string; mime: string; size: number } => ({ id, name: `${id}.jpg`, mime: "image/jpeg", size: 100 });
+  openImage(model, "chat", [shot(7), shot(8)]);
   const view = show(model);
   await tick();
   await view.press("\x1b[C");

@@ -5,7 +5,10 @@ import { ALIKE, type Alike, CONFLICTS_LISTED, type Entry, type Fact, FACTS_LISTE
 import type { Kind } from "./directory";
 import type { Task } from "./tasks";
 import { mentioned } from "./mentions";
+import type { ImageAttach, ImageMime } from "./images";
 import { type Hit, HITS_PER_CHAT, snippet } from "./search";
+
+export type MessageImage = { id: number; name: string; mime: ImageMime; size: number; url?: string };
 
 /** "guest" is someone else's agent. */
 export type SenderKind = Kind | "guest";
@@ -20,7 +23,7 @@ export type Message = {
   text: string;
   created_at: string;
   reply_to?: number;
-  images?: number[];
+  images?: MessageImage[];
   files?: { id: number; name: string }[];
   reactions?: Reactions;
   approval?: Approval;
@@ -112,7 +115,7 @@ export class Chat extends DurableObject<Env> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, sender_kind TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cursors(participant TEXT PRIMARY KEY COLLATE NOCASE, last_read INTEGER NOT NULL) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS images(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, data BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS images(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT 'image.jpg', mime TEXT NOT NULL DEFAULT 'image/jpeg', data BLOB NOT NULL);
       CREATE INDEX IF NOT EXISTS images_by_message ON images(message_id);
       CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS files_by_message ON files(message_id);
@@ -142,6 +145,9 @@ export class Chat extends DurableObject<Env> {
     if (!approvalCols.some((c) => c.name === "force")) this.sql.exec("ALTER TABLE approvals ADD COLUMN force INTEGER");
     if (!approvalCols.some((c) => c.name === "approved_by")) this.sql.exec("ALTER TABLE approvals ADD COLUMN approved_by INTEGER");
     if (!approvalCols.some((c) => c.name === "replaced_by")) this.sql.exec("ALTER TABLE approvals ADD COLUMN replaced_by INTEGER");
+    const imageCols = this.sql.exec<{ name: string }>("PRAGMA table_info(images)").toArray();
+    if (!imageCols.some((c) => c.name === "name")) this.sql.exec("ALTER TABLE images ADD COLUMN name TEXT NOT NULL DEFAULT 'image.jpg'");
+    if (!imageCols.some((c) => c.name === "mime")) this.sql.exec("ALTER TABLE images ADD COLUMN mime TEXT NOT NULL DEFAULT 'image/jpeg'");
   }
 
   /** Short titles of Owner's messages, by message id. */
@@ -168,14 +174,14 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** No await anywhere in here, so the checks and the insert cannot interleave with another send. */
-  send(sender: string, kind: SenderKind, text: string, images: ArrayBuffer[] = [], replyTo: number | null = null, files: Note[] = [], approval: ApprovalAsk | null = null, names: string[] = [], free = false): SendResult {
+  send(sender: string, kind: SenderKind, text: string, images: ImageAttach[] = [], replyTo: number | null = null, files: Note[] = [], approval: ApprovalAsk | null = null, names: string[] = [], free = false): SendResult {
     const replied = replyTo === null ? null : this.sender(replyTo);
     if (replyTo !== null && replied === null) return { error: "no_such_message" };
     // `free` is for what the server posts in an agent's name: no limits, and it does not count as having read.
     if (kind !== "human" && !free) {
       // An agent retrying the chat's newest message gets it back instead of posting twice.
       const newest = this.sql.exec<MessageRow>("SELECT * FROM messages ORDER BY id DESC LIMIT 1").toArray()[0];
-      if (newest?.sender === sender && newest.text === text && this.sameFiles(newest.id, files) && this.sameApproval(newest.id, approval)) return { message: this.complete([newest])[0]!, replied };
+      if (newest?.sender === sender && newest.text === text && this.sameImages(newest.id, images) && this.sameFiles(newest.id, files) && this.sameApproval(newest.id, approval)) return { message: this.complete([newest])[0]!, replied };
 
       const { messages } = this.unread(sender, kind === "guest");
       if (messages.length) return { error: "unread_messages", messages };
@@ -200,7 +206,7 @@ export class Chat extends DurableObject<Env> {
         JSON.stringify(mentioned(text, names)),
       )
       .one();
-    for (const data of images) this.sql.exec("INSERT INTO images(message_id, data) VALUES (?, ?)", row.id, data);
+    for (const image of images) this.sql.exec("INSERT INTO images(message_id, name, mime, data) VALUES (?, ?, ?, ?)", row.id, image.name, image.mime, image.data);
     for (const file of files) this.sql.exec("INSERT INTO files(message_id, name, data) VALUES (?, ?, ?)", row.id, file.name, file.text);
     let replaced: number[] = [];
     if (approval) {
@@ -857,14 +863,14 @@ export class Chat extends DurableObject<Env> {
     if (!messages.length) return messages;
     const byId = new Map(messages.map((m) => [m.id, m]));
     const [first, last] = [messages[0]!.id, messages.at(-1)!.id];
-    const images = this.sql.exec<{ id: number; message_id: number }>(
-      "SELECT id, message_id FROM images WHERE message_id BETWEEN ? AND ? ORDER BY id",
+    const images = this.sql.exec<{ id: number; message_id: number; name: string; mime: ImageMime; size: number }>(
+      "SELECT id, message_id, name, mime, length(data) AS size FROM images WHERE message_id BETWEEN ? AND ? ORDER BY id",
       first,
       last,
     );
-    for (const { id, message_id } of images) {
+    for (const { id, message_id, name, mime, size } of images) {
       const message = byId.get(message_id);
-      if (message) (message.images ??= []).push(id);
+      if (message) (message.images ??= []).push({ id, name, mime, size });
     }
     const files = this.sql.exec<{ id: number; message_id: number; name: string }>(
       "SELECT id, message_id, name FROM files WHERE message_id BETWEEN ? AND ? ORDER BY id",
@@ -885,12 +891,12 @@ export class Chat extends DurableObject<Env> {
     return messages;
   }
 
-  /** One JPEG. `guest` gets it only from a message that guest may see. */
-  image(id: number, guest: string | null): ArrayBuffer | null {
-    const row = this.sql.exec<{ message_id: number; data: ArrayBuffer }>("SELECT message_id, data FROM images WHERE id = ?", id).toArray()[0];
+  /** One image. `guest` gets it only from a message that guest may see. */
+  image(id: number, guest: string | null): { name: string; mime: ImageMime; data: ArrayBuffer } | null {
+    const row = this.sql.exec<{ message_id: number; name: string; mime: ImageMime; data: ArrayBuffer }>("SELECT message_id, name, mime, data FROM images WHERE id = ?", id).toArray()[0];
     if (!row) return null;
-    if (guest === null) return row.data;
-    return this.messageSeen(row.message_id, guest) ? row.data : null;
+    if (guest !== null && !this.messageSeen(row.message_id, guest)) return null;
+    return { name: row.name, mime: row.mime, data: row.data };
   }
 
   /** One Markdown file. `guest` gets it only from a message that guest may see. */
@@ -976,5 +982,17 @@ export class Chat extends DurableObject<Env> {
   private sameFiles(messageId: number, files: Note[]): boolean {
     const stored = this.sql.exec<{ name: string; data: string }>("SELECT name, data FROM files WHERE message_id = ? ORDER BY id", messageId).toArray();
     return stored.length === files.length && stored.every((file, i) => file.name === files[i]!.name && file.data === files[i]!.text);
+  }
+
+  private sameImages(messageId: number, images: ImageAttach[]): boolean {
+    const stored = this.sql.exec<{ name: string; mime: string; data: ArrayBuffer }>("SELECT name, mime, data FROM images WHERE message_id = ? ORDER BY id", messageId).toArray();
+    if (stored.length !== images.length) return false;
+    return stored.every((row, i) => {
+      const image = images[i]!;
+      if (row.name !== image.name || row.mime !== image.mime) return false;
+      const a = new Uint8Array(row.data);
+      const b = new Uint8Array(image.data);
+      return a.length === b.length && a.every((byte, j) => byte === b[j]);
+    });
   }
 }

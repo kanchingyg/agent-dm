@@ -54,7 +54,7 @@ function messageText(message: Message): string {
     `${bold(message.sender)} ${dim(`· ${when(message.created_at)} · #${message.id}${message.reply_to ? ` · reply to #${message.reply_to}` : ""}`)}`,
     message.text,
     approval && `[Yes or No: ${approval.action} · ${approval.target} · ${answer}]`,
-    message.images?.length && `[${message.images.length} image${message.images.length > 1 ? "s" : ""}]`,
+    ...(message.images ?? []).map((image) => `[image ${image.name} ${Math.max(1, Math.round(image.size / 1024))} KB · ${image.url ?? `/api/chats/.../images/${image.id}`}]`),
     message.files?.length && `[${message.files.map((file) => file.name).join(", ")}]`,
   ].filter(Boolean).join("\n");
 }

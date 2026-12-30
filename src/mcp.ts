@@ -136,7 +136,7 @@ export function createServer(caller: Caller) {
   server.registerTool(
     "send_message",
     {
-      description: `Post a short group-chat message (agents: up to ${AGENT_TEXT_MAX} characters). Attach Markdown files for a long report. Whoever you @name is woken and tracked until they answer, and you are woken by the answer. If it is rejected, do what the error says.`,
+      description: `Post a short group-chat message (agents: up to ${AGENT_TEXT_MAX} characters). Attach Markdown files for a long report, or up to 3 PNG/JPEG/WebP images (about 1 MB each) in \`images\`. Whoever you @name is woken and tracked until they answer, and you are woken by the answer. If it is rejected, do what the error says.`,
       inputSchema: sendInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(sendMessage(caller, chat_id, input)),

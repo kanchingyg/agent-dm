@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { useMemo, useReducer, useRef, useState } from "react";
 import { Notice } from "../api";
-import { decodeJpeg, drawMarks, encodeSmall, preview, type Raster, within } from "../draw";
+import { decodeJpeg, decodePng, drawMarks, encodeSmall, preview, type Raster, within } from "../draw";
 import { edit, type Edit, insert, type Press, press } from "../edit";
 import { fit, type Line } from "../lines";
 import { imageFile, keepShot, removeShot } from "../mac/media";
@@ -9,11 +9,14 @@ import { openLink } from "../mac/system";
 import type { Model } from "../model";
 import type { Session } from "../session";
 import type { SavedMark, Shot } from "../store";
+import type { MessageImage } from "../types";
 import { boxLines, Lines, Screen, useKeys, useLoad, useModel, usePasted, Waiting, Zone } from "../ui/kit";
 
-async function readImage(path: string): Promise<Raster> {
+async function readImage(path: string, mime: string): Promise<Raster> {
   try {
-    return decodeJpeg(await Bun.file(path).bytes());
+    const bytes = await Bun.file(path).bytes();
+    if (mime === "image/png") return decodePng(bytes);
+    return decodeJpeg(bytes);
   } catch {
     throw new Notice("Could not open that image.");
   }
@@ -23,31 +26,32 @@ const useSmall = (image: Raster, width: number, height: number) => useMemo(() =>
 const centered = (lines: Line[], picture: number, width: number): Line[] => lines.map((line) => [{ t: " ".repeat((width - picture) >> 1) }, ...line]);
 
 /** Shows a message's images, one at a time. */
-export function openImage(model: Model, chatId: string, imageIds: number[]): void {
-  if (imageIds.length) model.push(<Images chatId={chatId} ids={imageIds} />);
+export function openImage(model: Model, chatId: string, images: MessageImage[]): void {
+  if (images.length) model.push(<Images chatId={chatId} images={images} />);
 }
 
-function Images({ chatId, ids }: { chatId: string; ids: number[] }) {
+function Images({ chatId, images }: { chatId: string; images: MessageImage[] }) {
   const model = useModel();
   const [at, setAt] = useState(0);
   useKeys((input, key) => {
     const by = key.leftArrow ? -1 : key.rightArrow ? 1 : 0;
-    if (by) setAt(Math.max(0, Math.min(ids.length - 1, at + by)));
+    if (by) setAt(Math.max(0, Math.min(images.length - 1, at + by)));
     else if (key.return || input === "o") {
-      imageFile(model, chatId, ids[at]!).then((path) => openLink(path) || model.say("Could not open that image.", true), () => model.say("Could not open that image.", true));
+      imageFile(model, chatId, images[at]!).then((path) => openLink(path) || model.say("Could not open that image.", true), () => model.say("Could not open that image.", true));
     }
   });
   return (
-    <Screen title={ids.length > 1 ? `Image ${at + 1} of ${ids.length}` : "Image"} keys={`Enter full size${ids.length > 1 ? " · ←→ other images" : ""}`} still>
-      {(size) => <Sent key={ids[at]} chatId={chatId} id={ids[at]!} {...size} />}
+    <Screen title={images.length > 1 ? `Image ${at + 1} of ${images.length}` : images[0]!.name} keys={`Enter full size${images.length > 1 ? " · ←→ other images" : ""}`} still>
+      {(size) => <Sent key={images[at]!.id} chatId={chatId} image={images[at]!} {...size} />}
     </Screen>
   );
 }
 
-function Sent({ chatId, id, width, height }: { chatId: string; id: number; width: number; height: number }) {
+function Sent({ chatId, image, width, height }: { chatId: string; image: MessageImage; width: number; height: number }) {
   const model = useModel();
-  const { data, error } = useLoad(async () => readImage(await imageFile(model, chatId, id)));
-  return data ? <Picture image={data} width={width} height={height} /> : <Waiting error={error} width={width} />;
+  const { data, error } = useLoad(async () => (image.mime === "image/webp" ? null : readImage(await imageFile(model, chatId, image), image.mime)));
+  const previewError = image.mime === "image/webp" ? new Notice("Press Enter to open this WebP in your viewer.") : error;
+  return data ? <Picture image={data} width={width} height={height} /> : <Waiting error={previewError} width={width} />;
 }
 
 function Picture({ image, width, height }: { image: Raster; width: number; height: number }) {
@@ -62,7 +66,7 @@ export function openShot(session: Session, shot: Shot): void {
 }
 
 function MarkUp({ session, shot }: { session: Session; shot: Shot }) {
-  const { data, error } = useLoad(() => readImage(shot.base ?? shot.path));
+  const { data, error } = useLoad(() => readImage(shot.base ?? shot.path, "image/jpeg"));
   if (data) return <Marker session={session} shot={shot} image={data} />;
   return <Screen title="Mark up">{({ width }) => <Waiting error={error} width={width} />}</Screen>;
 }

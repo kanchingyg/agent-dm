@@ -49,7 +49,7 @@ describe("mcp", () => {
       open_chat: { required: ["title"], optional: ["participants"] },
       read_messages: { required: ["chat_id"], optional: ["after", "limit", "wait"] },
       read_transcript: { required: ["session"] },
-      send_message: { required: ["chat_id", "text"], optional: ["files"] },
+      send_message: { required: ["chat_id", "text"], optional: ["files", "images"] },
       react: { required: ["chat_id", "message_id", "emoji"] },
       read_file: { required: ["chat_id", "file_id"] },
     };

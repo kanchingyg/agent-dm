@@ -11,7 +11,7 @@ import type { Session } from "../session";
 import { forgetShots, type Shot, shotsDir, writePrivate } from "../store";
 import { CLIPBOARD as WINDOWS_CLIPBOARD, powershell, SHRINK, windows } from "./windows";
 
-const SHOTS_MAX = 5;
+const SHOTS_MAX = 3;
 const NOTES_MAX = 3;
 const NOTE_CHARS_MAX = 80_000;
 const IMAGE = /\.(png|jpe?g|gif|webp|hei[cf]|avif|tiff?|bmp)$/i;
@@ -184,12 +184,26 @@ export async function pasteImage(session: Session): Promise<void> {
   }
 }
 
+function imageExt(name: string, mime: string): string {
+  const fromName = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  if (/^(png|jpe?g|webp)$/.test(fromName)) return fromName === "jpeg" ? "jpg" : fromName;
+  if (mime === "image/png") return "png";
+  if (mime === "image/webp") return "webp";
+  return "jpg";
+}
+
 /** A sent image as a file, downloaded once. */
-export async function imageFile(model: Model, chatId: string, imageId: number): Promise<string> {
-  const path = join(tempDir(), `${chatId.replace(/[^\w-]/g, "")}-${imageId}.jpg`);
+export async function imageFile(model: Model, chatId: string, image: number | { id: number; name: string; mime: string }): Promise<string> {
+  const imageId = typeof image === "number" ? image : image.id;
+  const ext = typeof image === "number" ? "jpg" : imageExt(image.name, image.mime);
+  const path = join(tempDir(), `${chatId.replace(/[^\w-]/g, "")}-${imageId}.${ext}`);
   if (!existsSync(path)) {
     const bytes = await model.api.image(chatId, imageId);
-    if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Notice("Could not open that image.");
+    const ok =
+      (ext === "jpg" && bytes[0] === 0xff && bytes[1] === 0xd8) ||
+      (ext === "png" && bytes[0] === 0x89 && bytes[1] === 0x50) ||
+      (ext === "webp" && bytes[0] === 0x52 && bytes[1] === 0x49);
+    if (!ok) throw new Notice("Could not open that image.");
     writeFileSync(path, bytes, { mode: 0o600 });
   }
   return path;
