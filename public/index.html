@@ -394,6 +394,13 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #chats .more{position:absolute;right:var(--s1);top:50%;transform:translateY(-50%);width:var(--h-s);min-height:var(--h-s);height:var(--h-s);padding:0;border-radius:var(--r-s);opacity:0}
 #chats li:hover .more,#chats .more:focus-visible{opacity:1}
 @media (pointer:coarse){#chats .more{opacity:1}#chats .pin{right:36px;opacity:1!important}#chats li:has(.pin) button>span{padding-right:44px}}
+#chats li:has(.waiting-card) .more{top:26px}
+#chats .waiting-card{display:flex;align-items:center;gap:var(--s1);padding:0 var(--s2) var(--s2) var(--s3)}
+#chats .waiting-card button{flex:none;width:auto;min-width:44px;min-height:var(--h);padding:0 var(--s2);text-align:center;border-color:var(--line)}
+#chats .waiting-card .what{display:block;flex:1;min-width:0;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;border-color:transparent;font-size:var(--t-xs)}
+#chats .waiting-card .primary{background:var(--fg);color:var(--bg)}
+#leaving{position:fixed;z-index:20;inset:auto 0 calc(112px + env(safe-area-inset-bottom));margin:0 auto;width:max-content;animation:pop var(--slow) var(--spring);box-shadow:var(--shadow);max-width:calc(100vw - 32px);padding:var(--s2) var(--s3);border-radius:var(--r-m);background:var(--fg);color:var(--bg);font-size:var(--t-s)}
+#leaving[hidden]{display:none}
 #chats button[aria-pressed="true"]{border-color:var(--mark);background:var(--hover)}
 #selection{gap:var(--s1)}
 #selection button{height:var(--h-s);padding:0 var(--s2);font-size:var(--t-s)}
@@ -674,6 +681,7 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
   </main>
   <iframe id="pane" title="Second chat" hidden></iframe>
 </div>
+<div id="leaving" role="status" hidden>Press back again to leave. Tap to stay.</div>
 <div id="drop" hidden>Drop to open side by side</div>
 <div id="ctx" role="menu" hidden></div>
 

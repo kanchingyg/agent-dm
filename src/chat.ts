@@ -305,6 +305,13 @@ export class Chat extends DurableObject<Env> {
     return "error" in sent ? sent : { ...sent, card };
   }
 
+  /** The newest card still waiting for Owner's Yes or No. */
+  openCard(): { message_id: number; action: string } | null {
+    return this.sql
+      .exec<{ message_id: number; action: string }>("SELECT message_id, action FROM approvals WHERE answer IS NULL AND replaced_by IS NULL AND asked_at > ? ORDER BY message_id DESC LIMIT 1", Date.now() - APPROVAL_MS)
+      .toArray()[0] ?? null;
+  }
+
   private approvals(from: number, to: number): Record<number, Approval> {
     const rows = this.sql
       .exec<{

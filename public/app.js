@@ -259,7 +259,29 @@ function chatItem(c) {
   button.addEventListener("click", (e) => { if (!button.dataset.held) return; e.preventDefault(); e.stopPropagation(); }, true);
   const more = el("button", { type: "button", className: "more", textContent: "⋯", ariaLabel: "Actions for " + c.title,
     onclick: (e) => { const box = e.currentTarget.getBoundingClientRect(); showMenu(c, box.left, box.bottom); } });
-  return el("li", {}, button, more);
+  return el("li", {}, button, more, ...(c.waiting && !selecting ? [waitingCard(c)] : []));
+}
+
+/** The chat's open card, to answer without opening it. Its text opens the chat at the card. */
+function waitingCard(c) {
+  const { message_id, action } = c.waiting;
+  const reply = (label, yes) => el("button", { type: "button", className: yes ? "primary" : "", textContent: label, ariaLabel: label + ": " + action, onclick: async () => {
+    for (const b of row.querySelectorAll("button")) b.disabled = true;
+    let failed = "";
+    try {
+      await api(chatUrl(c.id, "/messages/" + message_id + "/approval"), { method: "PUT", body: { yes } });
+    } catch (err) {
+      failed = describe(err);
+    }
+    chatsKey = ""; // draws the row again, also after an error
+    await refreshChats();
+    if (failed) $("side-error").textContent = failed;
+    if (currentId === c.id) startPoll();
+  } });
+  const row = el("div", { className: "waiting-card", role: "group", ariaLabel: "Approval request" },
+    el("button", { type: "button", className: "what", textContent: action, title: action, onclick: () => goTo(c.id, message_id) }),
+    reply("No", false), reply("Yes", true));
+  return row;
 }
 
 const PIN = "M9 3h6l-1 6 4 4v2H6v-2l4-4zM12 15v6";
@@ -596,7 +618,29 @@ function setCollapsed(collapsed) {
 function setSide(open) {
   $("app").classList.toggle("side-open", open);
   $("menu").setAttribute("aria-expanded", String(open));
+  if (open) refreshChats();
 }
+
+// Android's back button: from a chat to the list, from the list to a warning, and only then out of the app.
+// Chrome skips entries added without a tap, so both are added on a tap. `history` is a variable here, hence window.
+const backDepth = () => window.history.state?.back || 0;
+function armBack() {
+  $("leaving").hidden = true;
+  if (solo || !phone.matches || !adminKey) return;
+  for (let depth = backDepth() + 1; depth <= 2; depth++) window.history.pushState({ back: depth }, "");
+}
+addEventListener("click", armBack, true);
+addEventListener("popstate", () => {
+  if (solo || !phone.matches || !adminKey) return;
+  const listed = $("app").classList.contains("side-open");
+  if (backDepth() === 1) {
+    if (listed) window.history.back();
+    else setSide(true);
+  } else if (backDepth() === 0) {
+    setSide(true);
+    $("leaving").hidden = false;
+  }
+});
 
 /* ---------- thread ---------- */
 

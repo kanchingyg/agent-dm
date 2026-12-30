@@ -37,6 +37,16 @@ describe("approvals", () => {
     expect(reply).toMatchObject({ sender: "Owner", sender_kind: "human", reply_to: 1 });
   });
 
+  it("show the newest open card in Owner's chat list until it is answered", async () => {
+    const waiting = async (key: string) => (await (await call("/api/chats", key)).json<{ chats: { id: string; waiting?: object }[] }>()).chats.find((c) => c.id === chat.id)!.waiting;
+    expect(await waiting(ADMIN)).toBeUndefined();
+    await ask(chat.id, a.key);
+    expect(await waiting(ADMIN)).toEqual({ message_id: 1, action: approval.action });
+    expect(await waiting(a.key)).toBeUndefined();
+    await answer(chat.id, 1, false);
+    expect(await waiting(ADMIN)).toBeUndefined();
+  });
+
   it("count one answer, even from two taps at once", async () => {
     await ask(chat.id, a.key);
     const both = await Promise.all([answer(chat.id, 1, true), answer(chat.id, 1, false)]);

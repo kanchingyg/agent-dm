@@ -1,6 +1,6 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
-import { type ApprovalAsk, CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type FolderFile, type FolderImage, type Marks, type Message, type SendResult } from "./chat";
+import { APPROVAL_MS, type ApprovalAsk, CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type FolderFile, type FolderImage, type Marks, type Message, type SendResult } from "./chat";
 import { type Compaction, type CompactDue, type compactInput, KEEP_FULL, type Summary, type summaryInput, type undoInput } from "./compact";
 import { TITLES_STEP, type Untitled, writeTitles } from "./titles";
 import { type Alike, ANSWERS, embed, type Fact, type factInput, FACTS_LISTED, type Fixed, inFixed, KNOWN, type listFactsInput, recall, type settleInput } from "./facts";
@@ -220,8 +220,19 @@ export async function deleteChat(chatId: string): Promise<{ ok: true }> {
   return { ok: true };
 }
 
-export async function listChats(caller: Caller): Promise<{ chats: Chat[] }> {
+/** Owner also gets the newest card waiting in each chat, to answer it from the list. */
+export async function listChats(caller: Caller): Promise<{ chats: (Chat & { waiting?: { message_id: number; action: string } })[] }> {
   const chats = await directory().listChats(memberName(caller));
+  if (caller.owner) {
+    // A chat quiet for longer than a card lasts cannot have an open one, so it is not asked.
+    const recent = (chat: Chat) => !chat.archived && chat.last_message_at && Date.parse(chat.last_message_at) > Date.now() - APPROVAL_MS;
+    return {
+      chats: await Promise.all(chats.map(async (chat) => {
+        const waiting = recent(chat) ? await chatObject(chat.id).openCard().catch((error) => (console.error(error), null)) : null;
+        return waiting ? { ...chat, waiting } : chat;
+      })),
+    };
+  }
   if (caller.seat?.role !== "guest") return { chats };
   return { chats: chats.map((chat) => ({ ...chat, context: "", areas: {}, leader: "" })) };
 }
