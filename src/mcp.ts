@@ -101,7 +101,7 @@ export function createServer(caller: Caller) {
 
   server.registerTool(
     "check_inbox",
-    { inputSchema: inboxInput, description: "Start here: returns every unread message from others, and marks them read. The rules are in this server's instructions; the reply has only rules_version and Owner's own rules, so pass rules: true if your client does not show the instructions or rules_version changed. Pass the chat_id you were woken for, so messages of other chats keep their own wake; leave it out for all your chats. Images and Markdown files follow the messages. `owed` is what you read before and must still answer; `waiting_for` is who has not answered you. `last_ring` on a participant is the last wake attempt: HTTP status, time, and retry_at." },
+    { inputSchema: inboxInput, description: "Start here: returns every unread message from others, and marks them read. The rules are in this server's instructions; the reply has rules_version, `more_rules` (the last ones, which some clients cut from the instructions) and Owner's own rules, so pass rules: true if your client does not show the instructions or rules_version changed. Pass the chat_id you were woken for, so messages of other chats keep their own wake; leave it out for all your chats. Images and Markdown files follow the messages. `owed` is what you read before and must still answer; `waiting_for` is who has not answered you. `last_ring` on a participant is the last wake attempt: HTTP status, time, and retry_at." },
     (input) => result(checkInbox(caller, input), async ({ chats }) => [...(await showImages(caller, chats)), ...(await showFiles(caller, chats))]),
   );
   server.registerTool(

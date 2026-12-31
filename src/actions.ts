@@ -17,7 +17,7 @@ function iconGate(caller: Caller) {
   if (caller.owner) throw new ApiError(403, "forbidden", "Owner has no agent icon here; participants upload their own.");
   if (caller.seat?.role === "guest") throw new ApiError(403, "forbidden", "Guests cannot change icons.");
 }
-import { RULES } from "./rules";
+import { RULES, RULES_TAIL } from "./rules";
 import { type Hit, HITS_MAX, type searchInput, words } from "./search";
 
 export type Caller = { name: string; kind: Kind; owner: boolean; seat?: Seat | null };
@@ -356,7 +356,7 @@ export async function sendMessage(
     }
   }
   const sent = await announce(caller, chatId, result);
-  if (task && mine && !("problem" in ((await directory().finishStep(chatId, task.id, mine.n, caller.name, text.slice(0, 1_500), lessonIn(text))) ?? { problem: "" }))) await chat.refresh();
+  if (task && mine && !("problem" in ((await directory().finishStep(chatId, task.id, mine.n, caller.name, text.slice(0, 1_500), lessonIn(text), NO_EVIDENCE)) ?? { problem: "" }))) await chat.refresh();
   return sent;
 }
 
@@ -854,11 +854,11 @@ export async function readFile(caller: Caller, chatId: string, id: number): Prom
   return file;
 }
 
-/** The version always; the full text only when asked. Owner's own settings are not in the server instructions, so they always come. */
-async function rulesFor(rules: Rules, full = false): Promise<{ rules_version: string; rules?: string; owner_rules?: string }> {
+/** The version and the rules clients cut from the server instructions always; the full text only when asked. Owner's own settings are not in the server instructions, so they always come. */
+async function rulesFor(rules: Rules, full = false): Promise<{ rules_version: string; rules?: string; more_rules?: string; owner_rules?: string }> {
   const text = rulesText(rules);
   const own = text.slice(RULES.length).trim();
-  return { rules_version: await rulesVersion(text), ...(full ? { rules: text } : own ? { owner_rules: own } : {}) };
+  return { rules_version: await rulesVersion(text), ...(full ? { rules: text } : { more_rules: RULES_TAIL, ...(own && { owner_rules: own }) }) };
 }
 
 export const rulesText = ({ readOnly, extra }: Rules, guest = false) =>

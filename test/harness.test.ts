@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SECTIONS_NEWEST } from "../src/actions";
-import { RULES } from "../src/rules";
+import { RULES, RULES_TAIL } from "../src/rules";
 import { ADMIN, call, code, flushWakes, open, participant, read, send } from "./helpers";
 
 type Content = { type: string; text?: string; data?: string };
@@ -73,8 +73,12 @@ describe("harness", () => {
 
   it("sends the rules text only when asked, and always its version and Owner's own rules", async () => {
     const a = await participant();
-    const plain = json<{ rules?: string; rules_version: string; owner_rules?: string }>(await tool(a.key, "check_inbox", {}));
+    const plain = json<{ rules?: string; more_rules?: string; rules_version: string; owner_rules?: string }>(await tool(a.key, "check_inbox", {}));
     expect(plain.rules).toBeUndefined();
+    // Claude cuts the instructions at 4,096 characters: what it shows and more_rules are all the rules.
+    expect(plain.more_rules).toBe(RULES_TAIL);
+    expect(RULES.endsWith(RULES_TAIL)).toBe(true);
+    expect(`You are "${a.name}". `.length + RULES.length - RULES_TAIL.length).toBeLessThan(4_096);
     expect(plain.owner_rules).toBeUndefined();
     expect(plain.rules_version).toMatch(/^[0-9a-f]{12}$/);
     const full = json<{ rules: string; rules_version: string }>(await tool(a.key, "check_inbox", { rules: true }));

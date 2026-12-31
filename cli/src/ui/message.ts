@@ -81,7 +81,7 @@ function askText(model: Model, { target, state, since }: Waiting): string {
 
 /** Owner can start it again: it stalled, or it waits for a lesson. */
 export const canRetry = (task: Task): boolean => task.steps.some((step) => step.status === "stalled" || step.status === "held");
-const STEP = { todo: "", doing: "Working", held: "Waiting for a lesson", done: "Done", stalled: "No answer" };
+const STEP = { todo: "", doing: "Working", held: "Waiting for a lesson", done: "Done", stalled: "No answer", owner: "Waiting for you" };
 
 function card(session: Session, message: Message, size: number, selected: boolean): Line[] {
   const { theme } = session.model;
@@ -97,7 +97,7 @@ function card(session: Session, message: Message, size: number, selected: boolea
   if (task) {
     const at = task.steps.findIndex((step) => step.status !== "todo" && step.status !== "done") + 1;
     for (const step of task.steps) {
-      const mark = { todo: "○", doing: "◐", held: "!", done: "●", stalled: "!" }[step.status];
+      const mark = { todo: "○", doing: "◐", held: "!", done: "●", stalled: "!", owner: "→" }[step.status];
       body.push(...wrap([{ t: `${mark} ${step.n}. ${step.title}`, c: mark === "!" ? theme.err : undefined }, { t: `  ${[step.who, STEP[step.status], step.failed && `failed ${step.failed}×`, step.recurred && `${step.recurred} after a lesson`, step.result && "has a result"].filter(Boolean).join(" · ")}`, c: theme.muted }], inner, [{ t: "     " }]));
     }
     if (task.status === "active") body.push([{ t: `Step ${at} of ${task.steps.length}`, c: theme.muted }, ...(selected ? [{ t: `   ${canRetry(task) ? "t try again" : ""}`, c: theme.link, k: "t" }, { t: "  " }, { t: "x stop", c: theme.link, k: "x" }] : [])]);
