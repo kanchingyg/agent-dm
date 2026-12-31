@@ -10,8 +10,9 @@ import { type Hit, HITS_PER_CHAT, snippet } from "./search";
 
 export type MessageImage = { id: number; name: string; mime: ImageMime; size: number; url?: string };
 
-/** "guest" is someone else's agent. */
-export type SenderKind = Kind | "guest";
+/** "guest" is someone else's agent. "client" is a person Owner invited with a key: it counts as a person, but never as Owner. */
+export type SenderKind = Kind | "guest" | "client";
+const PEOPLE: SenderKind[] = ["human", "client"];
 
 /** Who reacted with each emoji. */
 export type Reactions = Record<string, string[]>;
@@ -22,6 +23,8 @@ export type Message = {
   sender_kind: SenderKind;
   text: string;
   created_at: string;
+  /** Set on what a client writes. */
+  trust?: "untrusted";
   reply_to?: number;
   images?: MessageImage[];
   files?: { id: number; name: string }[];
@@ -74,6 +77,7 @@ export type Marks = { seen: Record<string, number>; seen_at: Record<string, stri
 export type SendResult =
   | { message: Message; replied: string | null; replaced?: number[]; repeated?: true }
   | { error: "unread_messages" | "already_answered"; messages: Message[] }
+  | { error: "day_limit" }
   | { error: "wait_for_reply" | "loop_limit" | "no_such_message" | "client_id_reused" };
 
 /** Two sessions of one agent can wake for the same message. A second answer this soon is held once. */
@@ -87,10 +91,12 @@ export const APPROVAL_MS = 24 * 60 * 60_000;
 const UNREAD_PAGE = 50;
 /** How long a send_message client_id is remembered. */
 export const CLIENT_ID_MS = 24 * 60 * 60_000;
-/** Superset of what a guest may see. The exact @name check is in `guestSees`, so a page is not cut short by false matches. */
-const GUEST_CANDIDATE = "(sender = 'Owner' OR sender = ? OR instr(lower(text), '@' || lower(?)) > 0)";
+/** What a client may send in 24 hours, since each message can start an agent's session. */
+export const CLIENT_DAY_LIMIT = 100;
+/** Superset of what a guest may see. The exact name check is in `guestSees`, so a page is not cut short by false matches. */
+const GUEST_CANDIDATE = "(sender = 'Owner' OR sender = ? OR instr(lower(mentions), lower(?)) > 0)";
 
-/** Owner, the guest, or a name stored when the message was sent. A missing list stays hidden. */
+/** Owner, the guest, or a name stored when the message was sent: an @name, or a client whose message it answers. A missing list stays hidden. */
 function guestSees(sender: string, guest: string, mentions: string | null): boolean {
   if (sender === "Owner" || sender === guest) return true;
   if (!mentions) return false;
@@ -100,6 +106,7 @@ function guestSees(sender: string, guest: string, mentions: string | null): bool
 const toMessage = ({ reply_to, mentions: _, ...row }: MessageRow): Message => ({
   ...row,
   created_at: new Date(row.created_at).toISOString(),
+  ...(row.sender_kind === "client" && { trust: "untrusted" as const }),
   ...(reply_to !== null && { reply_to }),
 });
 
@@ -196,8 +203,12 @@ export class Chat extends DurableObject<Env> {
       const first = this.sql.exec<MessageRow>("SELECT * FROM messages WHERE id = ?", known.message_id).toArray()[0];
       if (first) return { message: this.complete([first])[0]!, replied, repeated: true };
     }
+    if (kind === "client") {
+      const { n } = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM messages WHERE sender = ? AND created_at > ?", sender, Date.now() - 24 * 60 * 60_000).one();
+      if (n >= CLIENT_DAY_LIMIT) return { error: "day_limit" };
+    }
     // `free` is for what the server posts in an agent's name: no limits, and it does not count as having read.
-    if (kind !== "human" && !free) {
+    if (!PEOPLE.includes(kind) && !free) {
       // An agent retrying the chat's newest message gets it back instead of posting twice.
       const newest = this.sql.exec<MessageRow>("SELECT * FROM messages ORDER BY id DESC LIMIT 1").toArray()[0];
       if (newest?.sender === sender && newest.text === text && this.sameImages(newest.id, images) && this.sameFiles(newest.id, files) && this.sameApproval(newest.id, approval)) return { message: this.complete([newest])[0]!, replied };
@@ -211,9 +222,12 @@ export class Chat extends DurableObject<Env> {
         .toArray();
       const run = recent.slice(0, CONSECUTIVE_LIMIT);
       if (run.length === CONSECUTIVE_LIMIT && run.every((m) => m.sender === sender)) return { error: "wait_for_reply" };
-      if (recent.length === LOOP_LIMIT && recent.every((m) => m.sender_kind !== "human")) return { error: "loop_limit" };
+      if (recent.length === LOOP_LIMIT && recent.every((m) => !PEOPLE.includes(m.sender_kind))) return { error: "loop_limit" };
     }
 
+    const named = mentioned(text, names);
+    // An answer to a client reaches it without an @name.
+    if (replied && !named.includes(replied) && this.sql.exec("SELECT 1 FROM messages WHERE id = ? AND sender_kind = 'client'", replyTo).toArray().length) named.push(replied);
     const row = this.sql
       .exec<MessageRow>(
         "INSERT INTO messages(sender, sender_kind, text, created_at, reply_to, mentions) VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
@@ -222,7 +236,7 @@ export class Chat extends DurableObject<Env> {
         text,
         Date.now(),
         replyTo,
-        JSON.stringify(mentioned(text, names)),
+        JSON.stringify(named),
       )
       .one();
     for (const image of images) this.sql.exec("INSERT INTO images(message_id, name, mime, data) VALUES (?, ?, ?, ?)", row.id, image.name, image.mime, image.data);
@@ -256,7 +270,7 @@ export class Chat extends DurableObject<Env> {
   /** True when agents have talked here without a person for as long as they may. */
   looping(): boolean {
     const recent = this.sql.exec<{ sender_kind: SenderKind }>("SELECT sender_kind FROM messages ORDER BY id DESC LIMIT ?", LOOP_LIMIT).toArray();
-    return recent.length === LOOP_LIMIT && recent.every((m) => m.sender_kind !== "human");
+    return recent.length === LOOP_LIMIT && recent.every((m) => !PEOPLE.includes(m.sender_kind));
   }
 
   /** Closes the open cards this one takes the place of: the one it names, and the sender's older plan, push to the same branch, or identical request. */
@@ -941,7 +955,7 @@ export class Chat extends DurableObject<Env> {
       const rows = this.sql
         .exec<{ id: number; name: string; sender: string; mentions: string | null }>(
           `SELECT f.id, f.name, m.sender, m.mentions FROM files f JOIN messages m ON m.id = f.message_id
-           WHERE f.id < ? AND (m.sender = 'Owner' OR m.sender = ? OR instr(lower(m.text), '@' || lower(?)) > 0)
+           WHERE f.id < ? AND (m.sender = 'Owner' OR m.sender = ? OR instr(lower(m.mentions), lower(?)) > 0)
            ORDER BY f.id DESC LIMIT ?`,
           before,
           guest,

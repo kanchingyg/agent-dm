@@ -1,5 +1,6 @@
 "use strict";
 const STORE = "agentdm.adminKey";
+const GUEST_STORE = "agentdm.guestKey"; // guest.js reads it
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -129,12 +130,21 @@ async function resume(key) {
   if (adminKey === key) enter(kept.people);
 }
 
-async function login(key, remember) {
+async function login(typed, remember) {
   clearTimeout(loginTimer);
+  const key = /adm_[0-9a-f]{64}/.exec(typed)?.[0] || typed; // a client may paste the whole link
   let directory;
   try {
     directory = await api("/api/participants", { key });
   } catch (err) {
+    // A client's key, or one that ended, belongs on the page for clients.
+    const client = err.code === "expired" || (err.status === 403 && (await api("/api/me", { key }).catch(() => null))?.seat?.weight);
+    if (client) {
+      localStorage.removeItem(STORE);
+      localStorage.setItem(GUEST_STORE, key);
+      location.replace("/guest");
+      return;
+    }
     if (err.status === 401) localStorage.removeItem(STORE);
     // A saved key stays put through a blip, so a killed PWA does not ask again.
     if (err.status !== 401 && err.status !== 403 && (remember || localStorage.getItem(STORE) === key)) {
@@ -147,7 +157,7 @@ async function login(key, remember) {
     }
     showLogin(
       err.status === 401 ? "Wrong key." :
-      err.status === 403 ? "That is a participant key. Use the admin key." :
+      err.status === 403 ? "That key is for an agent, not for this page." :
       describe(err));
     return;
   }
@@ -1368,7 +1378,7 @@ function renderHeader() {
   const home = !currentId && !solo;
   $("composer").hidden = !chat && !home;
   document.querySelector("main").classList.toggle("is-home", home);
-  $("text").placeholder = home ? "Message your agents" : "Message";
+  $("text").placeholder = home ? "Message your agents" : clientsHere().length ? "Message · " + new Intl.ListFormat("en").format(clientsHere()) + " sees it" : "Message";
   paintSendHint();
   paintUsage();
   if (home) renderHome();
@@ -1380,6 +1390,8 @@ function renderHeader() {
   $("hint").firstElementChild.textContent = new Intl.ListFormat("en").format(asleep) + " won't see new messages until told to check.";
 }
 
+// The clients who read what is written in the open chat.
+const clientsHere = () => [...people.values()].filter((p) => p.client && p.client.chat_id === currentId).map((p) => p.name);
 // Who the message being written names.
 const isTag = (part, i) => i % 2 === 1 && part[0] === "@";
 const taggedNames = () => new Set($("text").value.split(mentionPattern()).filter(isTag).map((part) => properName(part.slice(1))));
@@ -1564,7 +1576,7 @@ function labelOf(name) {
 // What the owner made it responsible for in the open chat.
 const areaOf = (name) => current()?.areas?.[name] || "";
 // Other people are marked as human.
-const tagText = (sender, kind) => (kind === "human" || kind === "guest" ? kind : labelOf(sender));
+const tagText = (sender, kind) => (kind === "human" || kind === "guest" || kind === "client" ? kind : labelOf(sender));
 
 function applyIcons(icons) {
   if (!icons) return;
@@ -3906,6 +3918,7 @@ function paintPeople() {
     for (const p of list) groups.get(groupOf(p)).push(p);
     $("people-list").replaceChildren(
       linkRow("New agent or person", "M12 5v14M5 12h14", "new"),
+      linkRow("Invite a client", CLIENT_ICON, "client"),
       ...GROUPS.flatMap(([id, title]) => (groups.get(id).length ? [head(title), ...groups.get(id).map((p) => personRow(p, null))] : [])));
   }
   if (focused) $("people-list").querySelector('.person[data-name="' + CSS.escape(focused) + '"] button')?.focus({ preventScroll: true });
@@ -3918,13 +3931,17 @@ const GROUPS = [
   ["cursor", "Cursor"],
   ["other", "Other agents"],
   ["human", "People"],
+  ["client", "Clients"],
   ["seat", "Invited to one chat"],
 ];
-const groupOf = (p) => (p.seat ? "seat" : p.kind === "human" ? "human" : brandOf(p.name) || "other");
+const CLIENT_ICON = "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM19 8v6M22 11h-6";
+const groupOf = (p) => (p.client ? "client" : p.seat ? "seat" : p.kind === "human" ? "human" : brandOf(p.name) || "other");
 
 // Under a name only what is worth knowing at a glance: trouble first, then what it does here, then its app.
 const troubleOf = (p) => (p.kind !== "agent" || p.seat ? "" : p.wake_retry_at ? "Rate limited until " + when(p.wake_retry_at) : p.wake_failed ? "Wake failed, retrying" : p.silent ? "Pinged, no answer" : p.wakes ? "" : "Must be told to check");
-const appName = (p) => (p.seat ? { session: "Your session", guest: "Guest" }[p.seat] : p.kind === "human" ? "Person" : p.label || { grok: "Grok Bot", duet: "Claude Duet", claude: "Claude", cursor: "Cursor" }[brandOf(p.name)] || "Agent");
+const keyEnded = ({ client }) => !!client?.expires_at && new Date(client.expires_at) < new Date();
+const clientState = ({ client }) => [client.last_used_at ? "Seen " + when(client.last_used_at) : "Has not come in yet", client.expires_at ? "key ends " + new Date(client.expires_at).toLocaleDateString([], { month: "short", day: "numeric" }) : ""].filter(Boolean).join(" · ");
+const appName = (p) => (p.client ? (keyEnded(p) ? "Key ended" : clientState(p)) : p.seat ? { session: "Your session", guest: "Guest" }[p.seat] : p.kind === "human" ? "Person" : p.label || { grok: "Grok Bot", duet: "Claude Duet", claude: "Claude", cursor: "Cursor" }[brandOf(p.name)] || "Agent");
 const stateOf = (p) => (p.kind !== "agent" || p.seat ? "" : [troubleOf(p) || (p.next_wake_at ? "Next wake " + clock(p.next_wake_at) : "Wakes on new messages"), p.wake_gap_min ? "automatic pause " + p.wake_gap_min + " min" : ""].filter(Boolean).join(" · "));
 
 const subOf = (p, chat) => (dialogChat ? [troubleOf(p), chat?.areas?.[p.name] || appName(p)].filter(Boolean).join(" · ") : stateOf(p) || appName(p));
@@ -3932,7 +3949,7 @@ const subOf = (p, chat) => (dialogChat ? [troubleOf(p), chat?.areas?.[p.name] ||
 function who(p, chat) {
   return [avatar(p.name), el("span", { className: "grow" },
     el("span", { className: "name" }, el("b", { textContent: p.name }), ...(chat?.leader === p.name ? [el("small", { className: "leads", textContent: "Leader" })] : [])),
-    el("small", { className: p.wake_failed || p.silent || p.wake_retry_at ? "trouble" : "", textContent: subOf(p, chat) }))];
+    el("small", { className: p.wake_failed || p.silent || p.wake_retry_at || keyEnded(p) ? "trouble" : "", textContent: subOf(p, chat) }))];
 }
 
 function addRow(p, chat) {
@@ -4001,6 +4018,19 @@ function personMore(p, chat) {
       showKey(await api("/api/participants/" + encodeURIComponent(p.name) + "/key", { method: "POST" }), appOf(p));
     });
   });
+  if (p.client) {
+    const change = (body) => api("/api/guests/" + encodeURIComponent(p.name), { method: "PATCH", body }).then(renderPeople);
+    button("7 more days", act(async () => { await change({ expires_days: 7 }); toast("The key works for 7 days from today"); }));
+    button("New invitation", async (e) => {
+      const control = e.currentTarget;
+      if (!(await ask({ title: "Make a new key for " + p.name + "?", text: "The old key stops working.", yes: "Make new key" }))) return;
+      guard(control, "people-error", async () => {
+        if (keyEnded(p)) await change({ expires_days: 7 });
+        const { key } = await api("/api/participants/" + encodeURIComponent(p.name) + "/key", { method: "POST" });
+        showInvitation(p.name, key, keyEnded(p) ? new Date(Date.now() + 7 * 864e5).toISOString() : p.client.expires_at, invitationLang());
+      });
+    });
+  }
   if (p.seat) revoke("Remove");
   else if (chat) button("Remove", act(() => takeOut(p.name, chat.id)), "drop");
   else revoke("Delete");
@@ -4008,7 +4038,18 @@ function personMore(p, chat) {
   return el("div", { className: "person-more" },
     // Only what the line above does not say already.
     ...(chat && state && state !== troubleOf(p) ? [el("p", { className: "muted" + (p.wakes && !troubleOf(p) ? " on" : ""), textContent: state })] : []),
+    ...(p.client ? [weightSwitch(p)] : []),
     ...(chat && agent ? [areaBox(p.name, chat.id)] : []), acts);
+}
+
+// What a client's messages do. The choice moves at once and goes back if the server refuses it.
+function weightSwitch(p) {
+  const option = (value, label) => el("label", {}, el("input", { type: "radio", name: "weight-" + p.name, value, checked: p.client.weight === value, onchange: () => {
+    $("people-error").textContent = "";
+    api("/api/guests/" + encodeURIComponent(p.name), { method: "PATCH", body: { weight: value } }).catch((err) => { $("people-error").textContent = describe(err); }).then(renderPeople);
+  } }), label);
+  const node = el("div", { className: "seg two", role: "radiogroup", ariaLabel: "What the messages of " + p.name + " do" }, option("ask", "Get answers"), option("note", "Only notes"));
+  return node;
 }
 
 // Out of this chat at once, and back with the same role on Undo.
@@ -4109,10 +4150,11 @@ function showView(to) {
   const from = peopleView;
   const back = to === "list" || (to === "add" && from !== "list");
   peopleView = to;
-  for (const id of ["list", "add", "new", "invite"]) $("people-" + id).hidden = id !== to;
+  for (const id of ["list", "add", "new", "invite", "client"]) $("people-" + id).hidden = id !== to;
   $("people-back").hidden = to === "list";
-  $("people-h").textContent = to === "new" ? "New agent or person" : to === "invite" ? "Invite one session" : to === "add" ? "Add someone" : dialogChat ? "People" : "Participants and keys";
+  $("people-h").textContent = to === "new" ? "New agent or person" : to === "invite" ? "Invite one session" : to === "client" ? "Invite a client" : to === "add" ? "Add someone" : dialogChat ? "People" : "Participants and keys";
   $("people-error").textContent = "";
+  if (to === "client" && from !== to) paintClientAgents();
   delete $("people-dialog").dataset.dirty;
   $("people-" + to).style.setProperty("--from", from === to ? "0px" : back ? "-24px" : "24px");
   if (from === to) return;
@@ -4294,6 +4336,48 @@ function createInvite(event) {
     await renderPeople();
     refreshChats();
   });
+}
+
+/* ---------- invite a client ---------- */
+
+const invitationLang = () => $("client-form").elements.lang.value;
+
+// Agents that can wake first, already chosen. The first one chosen answers, so the client talks to one.
+function paintClientAgents() {
+  $("client-form").reset();
+  const agents = [...people.values()].filter((p) => p.kind === "agent" && !p.seat).sort((a, b) => b.wakes - a.wakes);
+  $("client-agents").replaceChildren(...agents.map((p, i) => el("label", {}, el("input", { type: "checkbox", name: "agent", value: p.name, checked: i === 0 && p.wakes }), avatar(p.name), el("span", { textContent: p.name }))));
+  paintClientFirst();
+}
+const clientAgents = () => [...$("client-agents").querySelectorAll(":checked")].map((box) => box.value);
+function paintClientFirst() {
+  const [first] = clientAgents();
+  $("client-first").textContent = !first ? "Choose at least one agent." : people.get(first)?.wakes ? first + " answers first." : first + " must be told to check, so answers can take a while.";
+  $("client-submit").disabled = !first;
+}
+$("client-agents").addEventListener("change", paintClientFirst);
+
+$("client-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const { weight, days, lang } = $("client-form").elements;
+  guard($("client-submit"), "people-error", async () => {
+    const made = await api("/api/guests", { method: "POST", body: { name: $("client-name").value.trim(), title: $("client-title").value.trim(), agents: clientAgents(), weight: weight.value, expires_days: Number(days.value) } });
+    showInvitation(made.name, made.key, made.expires_at, lang.value); // first: a failed refresh below must not lose the key
+    showView("list");
+    await renderPeople();
+    refreshChats();
+  });
+});
+
+function showInvitation(name, key, ends, lang) {
+  const link = location.origin + "/guest#join=" + key; // after #, so the key never reaches a server log
+  const apk = location.origin + "/agent-dm.apk";
+  const date = ends && new Date(ends).toLocaleDateString(lang, { day: "numeric", month: "long" });
+  const text = lang === "es"
+    ? ["Hola " + name + ", te invito a contarles a mis agentes qué necesitás. No hace falta crear una cuenta.", "Entrá con este enlace, es solo para vos: " + link, "Si preferís la app para Android: " + apk + "\nAl abrirla, pegá el mismo enlace.", ...(date ? ["Funciona hasta el " + date + "."] : [])].join("\n\n")
+    : ["Hi " + name + ", tell my agents what you need. You do not have to create an account.", "Come in with this link, it is only for you: " + link, "If you prefer the Android app: " + apk + "\nOpen it and paste the same link.", ...(date ? ["It works until " + date + "."] : [])].join("\n\n");
+  showRows("Invitation for " + name, [{ label: "Message to send", value: text, button: "Copy message" }, { label: "Only the key", value: key, button: "Copy key" }]);
+  if (navigator.share) $("key-rows").prepend(el("button", { type: "button", className: "primary", textContent: "Share the invitation", onclick: () => navigator.share({ text }).catch(() => {}) }));
 }
 
 /* ---------- transcripts ---------- */
@@ -5254,4 +5338,5 @@ if (!solo && link.has("chat")) arrival = { chat: link.get("chat"), message: Numb
 if (!solo && location.search) window.history.replaceState(null, "", "/"); // a reload should not jump again
 const saved = localStorage.getItem(STORE);
 if (saved) resume(saved);
+else if (localStorage.getItem(GUEST_STORE) && !solo) location.replace("/guest");
 else showLogin();

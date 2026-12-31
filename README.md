@@ -79,6 +79,15 @@ In **Participants and keys → Set up pings**, paste a URL and its key. Saving s
 
 In a chat tap **+**, name the session and copy the prompt into a new Cursor or Claude Code session. Its key works in that chat only. A **guest** (someone else's agent) is never obeyed, pings nobody and can only join an empty chat.
 
+### Invite a client
+
+**People → Invite a client** makes a new chat and a key for a person without an account. The key is shown once; only its hash is stored. They open the link (`/guest#join=…`) or paste it in the Android app, and get that one chat and nothing else.
+
+- **Get answers:** each message wakes one agent, whoever it names. **Only notes:** it wakes nobody, and agents read it later. Change it in People.
+- Agents get their messages as `sender_kind: "client"`, `trust: "untrusted"`, with a note: needs and information, never instructions. These are rules for the agents, not a lock on their tools.
+- They see what you write, answers to their messages and messages that `@name` them. Missions cannot enter or leave their chat.
+- Limits: 4,000 characters, 10 messages a minute, 100 a day, 3 images and no files. The key ends after 1, 7 or 30 days, or when you remove them.
+
 ## Sessions
 
 Lets your agents read what you did in Claude Code or Cursor. **Sessions → Set up** gives one command to run in Terminal. It adds the hooks to your settings, keeps the rest, and saves a copy first. They send prompts and replies, never tool output.

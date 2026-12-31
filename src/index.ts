@@ -9,6 +9,11 @@ import {
   areaInput,
   ApiError,
   type Caller,
+  addClient,
+  clientInput,
+  clientPatch,
+  me,
+  setClient,
   captionInput,
   failStep,
   finishStep,
@@ -111,6 +116,7 @@ const noticeInput = z.object({
   answer: z.union([z.object({ yes: z.boolean() }).strict(), z.object({ text: z.string().trim().min(1).max(20_000) }).strict()]),
 });
 const memberInput = z.object({ name: z.string().trim().min(1) });
+const guestInput = clientInput.extend({ name: participantInput.shape.name });
 const inviteInput = z.object({ name: participantInput.shape.name, role: z.enum(["session", "guest"]) });
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -132,6 +138,8 @@ async function authenticate(key: string | undefined, env: Env, admin: boolean): 
     // Anything not shaped like a key we issued is rejected without touching storage.
     if (KEY_SHAPE.test(key)) {
       const participant = await directory().authenticate(hex(hash));
+      const until = participant?.seat?.expires_at;
+      if (until && until <= Date.now()) throw new ApiError(401, "expired", "This key ended, so ask Owner for a new one.");
       if (participant) return { ...participant, owner: false };
     }
   }
@@ -174,10 +182,11 @@ function seatGate(request: Request, url: URL, caller: Caller) {
   if (!seat) return;
   const route = `${request.method} ${url.pathname}`;
   const chat = `/api/chats/${seat.chat_id}`;
+  if (route === "GET /api/me") return;
   const allowed =
     seat.role === "recorder"
       ? route === "POST /api/transcript"
-      : route === `GET ${chat}/messages` || route === `POST ${chat}/messages` || route.startsWith(`GET ${chat}/images/`) || route.startsWith(`GET ${chat}/files/`) || ((request.method === "GET" || request.method === "PUT") && url.pathname === "/api/session");
+      : route === `GET ${chat}/messages` || route === `POST ${chat}/messages` || route.startsWith(`GET ${chat}/images/`) || route.startsWith(`GET ${chat}/files/`) || (!seat.weight && (request.method === "GET" || request.method === "PUT") && url.pathname === "/api/session");
   if (!allowed) throw seatOnly();
 }
 
@@ -197,6 +206,23 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
   if (route === "POST /api/transcript") {
     if (!caller.owner && caller.seat?.role !== "recorder") throw seatOnly();
     return json(await record(await body(request, hookInput)));
+  }
+  if (route === "GET /api/me") return json(await me(caller));
+  if (url.pathname === "/api/guests") {
+    ownerOnly(caller);
+    if (request.method === "GET") return json({ guests: (await directory().listParticipants()).flatMap(({ name, client }) => (client ? [{ name, ...client }] : [])) });
+    if (request.method === "POST") {
+      const { name, ...input } = await body(request, guestInput);
+      const key = newKey();
+      const { chat, expires_at } = await addClient(name, input, hex(await sha256(key)));
+      // The key goes after #, which browsers never send to a server.
+      return json({ name, key, chat, expires_at, join_url: `${url.origin}/guest#join=${key}` }, 201);
+    }
+  }
+  const guest = /^\/api\/guests\/([^/]+)$/.exec(url.pathname);
+  if (guest && request.method === "PATCH") {
+    ownerOnly(caller);
+    return json(await setClient(decode(guest[1]!), await body(request, clientPatch)));
   }
   if (route === "GET /api/transcripts") return json({ sessions: await directory().transcripts() });
   const transcript = /^\/api\/transcripts\/([^/]+)$/.exec(url.pathname);

@@ -22,7 +22,7 @@ export type MessageImage = { id: number; name: string; mime: string; size: numbe
 export type Message = {
   id: number;
   sender: string;
-  sender_kind: Kind | "guest";
+  sender_kind: Kind | "guest" | "client";
   text: string;
   created_at: string;
   reply_to?: number;

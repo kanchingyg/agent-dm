@@ -5,6 +5,7 @@ import { type Fact, type Fixed, inFixed, KNOWN, recall } from "./facts";
 import { readSession, sentNotes } from "./session";
 import { type Applied, currentStep, entryText, type Evidence, FAILURES_SHOWN, LESSON_MS, lessonHow, type Step, STEP_FAILS, STEP_MS, STEP_RINGS, type Task, type TaskPlan } from "./tasks";
 import { mentioned } from "./mentions";
+import { clientNote } from "./rules";
 import { type AgentLoad, decayedTokens, pickTurnAgent, READ_DEADLINE_MAX_MS, readDeadlineMs } from "./turn";
 import { newVapid, push } from "./push";
 
@@ -12,7 +13,10 @@ export type Kind = "human" | "agent";
 export type ApprovalRule = { id: number; enabled: boolean; chat_id: string; kind: "push"; repo: string; branch: string };
 export type Participant = { name: string; kind: Kind };
 /** A key that is not a full participant: one chat only (session, guest), or only recording transcripts. */
-export type Seat = { role: "session" | "guest" | "recorder"; chat_id: string };
+export type Seat = { role: "session" | "guest" | "recorder"; chat_id: string; weight?: Weight | null; expires_at?: number | null };
+/** What a client's message does. ask: one agent answers it. note: it is kept, and agents read it the next time they are here. Only a client's seat has one. */
+export type Weight = "ask" | "note";
+export type Client = { chat_id: string; weight: Weight; expires_at: string | null; last_used_at: string | null };
 export type Entry = { session: string; tool: string; place: string; role: "you" | "agent"; text: string; at: number };
 export const RECORDER = "Recorder";
 /** shortcut: transcripts share the one Directory object, move them to their own past this many. */
@@ -51,7 +55,7 @@ type ChatRow = {
 
 export type Webhook = { url: string; token: string };
 export type Doorbell = Webhook & { participant: string };
-export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"]; silent?: boolean; wake_failed?: boolean; wake_retry_at?: string; wake_gap_min?: number; next_wake_at?: string; icon_at?: string };
+export type Person = Participant & { label: string | null; wakes: boolean; pinged: boolean; seat?: Seat["role"]; client?: Client; silent?: boolean; wake_failed?: boolean; wake_retry_at?: string; wake_gap_min?: number; next_wake_at?: string; icon_at?: string };
 /** Last webhook attempt for one participant. Status is the HTTP code, or 0 if the request failed. */
 export type LastRing = { status: number; at: string; retry_at: string | null };
 export type PushSub = { endpoint: string; p256dh: string | null; auth: string | null };
@@ -96,7 +100,7 @@ const toAsk = ({ at, read_at, working, stalled, session_url, ...row }: AskRow): 
   since: new Date(read_at ?? at).toISOString(),
 });
 /** A message as Directory needs it. `replied` is whose message it replies to. */
-export type Sent = { chatId: string; messageId: number; at: number; sender: string; guest: boolean; fromPerson: boolean; text: string; replied: string | null; replyTo: number | null; quiet?: boolean; mission?: boolean };
+export type Sent = { chatId: string; messageId: number; at: number; sender: string; guest: boolean; fromPerson: boolean; text: string; replied: string | null; replyTo: number | null; quiet?: boolean; mission?: boolean; client?: boolean };
 export type Rules = { readOnly: boolean; extra: string };
 
 export const CHATS_PER_HOUR = 5;
@@ -197,6 +201,9 @@ export class Directory extends DurableObject<Env> {
     if (!partCols.some((c) => c.name === "usage_tokens")) this.sql.exec("ALTER TABLE participants ADD COLUMN usage_tokens INTEGER NOT NULL DEFAULT 0");
     if (!partCols.some((c) => c.name === "usage_at")) this.sql.exec("ALTER TABLE participants ADD COLUMN usage_at INTEGER NOT NULL DEFAULT 0");
     if (partCols.some((c) => c.name === "wake_gap_min")) this.sql.exec("ALTER TABLE participants DROP COLUMN wake_gap_min");
+    const seatCols = this.sql.exec<{ name: string }>("PRAGMA table_info(seats)").toArray();
+    if (!seatCols.some((c) => c.name === "weight")) this.sql.exec("ALTER TABLE seats ADD COLUMN weight TEXT");
+    for (const name of ["expires_at", "last_used_at"]) if (!seatCols.some((c) => c.name === name)) this.sql.exec(`ALTER TABLE seats ADD COLUMN ${name} INTEGER`);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS turn_handoff(
       chat_id TEXT NOT NULL,
       message_id INTEGER NOT NULL,
@@ -238,12 +245,17 @@ export class Directory extends DurableObject<Env> {
   }
 
   private seat(name: string): Seat | null {
-    return this.sql.exec<Seat>("SELECT role, chat_id FROM seats WHERE participant = ?", name).toArray()[0] ?? null;
+    return this.sql.exec<Seat>("SELECT role, chat_id, weight, expires_at FROM seats WHERE participant = ?", name).toArray()[0] ?? null;
   }
 
   authenticate(keyHash: string): (Participant & { seat: Seat | null }) | null {
     const found = this.sql.exec<Participant>("SELECT name, kind FROM participants WHERE key_hash = ?", keyHash).toArray()[0];
-    if (found) return { ...found, seat: this.seat(found.name) };
+    if (found) {
+      const seat = this.seat(found.name);
+      // Once a minute is enough for "last seen", and saves a write on every poll.
+      if (seat?.weight) this.sql.exec("UPDATE seats SET last_used_at = ?1 WHERE participant = ?2 AND COALESCE(last_used_at, 0) < ?1 - 60000 AND COALESCE(expires_at, ?1 + 1) > ?1", Date.now(), found.name);
+      return { ...found, seat };
+    }
     const recorder = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE name = 'recorder_hash'").toArray()[0];
     return recorder?.value === keyHash ? { name: RECORDER, kind: "agent", seat: { role: "recorder", chat_id: "" } } : null;
   }
@@ -252,9 +264,9 @@ export class Directory extends DurableObject<Env> {
     this.refreshGaps();
     return this.sql
       .exec<
-        Participant & { label: string | null; wakes: number; pinged: number; silent: number; wake_failed: number; retry_at: number | null; gap_ms: number; last_wake_at: number; due_at: number | null; held: number; seat: Seat["role"] | null; icon_at: number | null }
+        Participant & { label: string | null; wakes: number; pinged: number; silent: number; wake_failed: number; retry_at: number | null; gap_ms: number; last_wake_at: number; due_at: number | null; held: number; seat: Seat["role"] | null; seat_chat: string | null; weight: Weight | null; expires_at: number | null; last_used_at: number | null; icon_at: number | null }
       >(
-        `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes, q.participant IS NOT NULL AS pinged, s.role AS seat,
+        `SELECT p.name, p.kind, pr.label, w.participant IS NOT NULL AS wakes, q.participant IS NOT NULL AS pinged, s.role AS seat, s.chat_id AS seat_chat, s.weight, s.expires_at, s.last_used_at,
            COALESCE(b.tries >= ${MAX_TRIES} AND b.sent_at > 0 AND b.sent_at < ${Date.now() - RETRY_MS}, 0) AS silent,
            COALESCE(b.failed, 0) AS wake_failed, l.retry_at, p.gap_ms, p.last_wake_at, b.due_at,
            EXISTS(SELECT 1 FROM wake_queue h WHERE h.participant = p.name AND h.delivered = 0) AS held, i.updated_at AS icon_at
@@ -267,11 +279,12 @@ export class Directory extends DurableObject<Env> {
          LEFT JOIN seats s ON s.participant = p.name ORDER BY p.name`,
       )
       .toArray()
-      .map(({ seat, silent, wake_failed, retry_at, gap_ms, last_wake_at, due_at, held, icon_at, ...row }) => ({
+      .map(({ seat, seat_chat, weight, expires_at, last_used_at, silent, wake_failed, retry_at, gap_ms, last_wake_at, due_at, held, icon_at, ...row }) => ({
         ...row,
         wakes: row.wakes === 1,
         pinged: row.pinged === 1,
         ...(seat && { seat }),
+        ...(weight && seat_chat && { client: { chat_id: seat_chat, weight, expires_at: expires_at ? new Date(expires_at).toISOString() : null, last_used_at: last_used_at ? new Date(last_used_at).toISOString() : null } }),
         ...(silent === 1 && { silent: true }),
         ...(wake_failed === 1 && { wake_failed: true }),
         ...(retry_at && retry_at > Date.now() && { wake_retry_at: new Date(retry_at).toISOString() }),
@@ -313,9 +326,37 @@ export class Directory extends DurableObject<Env> {
     // A guest must not inherit what was said before they were invited.
     if (role === "guest" && chat.last_message_id > 0) return "has_history";
     if (name.toLowerCase() === RECORDER.toLowerCase() || !this.createParticipant(name, "agent", keyHash)) return "name_taken";
-    this.sql.exec("INSERT INTO seats VALUES (?, ?, ?)", name, chatId, role);
+    this.sql.exec("INSERT INTO seats(participant, chat_id, role) VALUES (?, ?, ?)", name, chatId, role);
     this.sql.exec("INSERT INTO members VALUES (?, ?)", chatId, name);
     return "ok";
+  }
+
+  /** A person with a key and no account, in a new chat of their own. The first agent answers them, so they talk to one and not to a rotation. */
+  addClient(name: string, title: string, agents: string[], weight: Weight, expiresAt: number | null, keyHash: string): { chat: Chat } | { error: "name_taken" } | { unknown: string[] } {
+    if (name.toLowerCase() === RECORDER.toLowerCase() || this.find(name)) return { error: "name_taken" };
+    const unknown = agents.filter((agent) => this.find(agent)?.kind !== "agent");
+    if (unknown.length) return { unknown };
+    const opened = this.openChat(title, "Owner", false, false, agents);
+    if (!("chat" in opened)) return { unknown: "unknown" in opened ? opened.unknown : [] };
+    const { id } = opened.chat;
+    this.createParticipant(name, "human", keyHash);
+    this.sql.exec("INSERT INTO seats(participant, chat_id, role, weight, expires_at) VALUES (?, ?, 'guest', ?, ?)", name, id, weight, expiresAt);
+    this.sql.exec("INSERT INTO members VALUES (?, ?)", id, name);
+    this.setLeader(id, agents[0]!);
+    return { chat: this.chat(id)! };
+  }
+
+  /** Changes how much a client's messages count, or when its key ends. Undefined leaves it as it is. */
+  setClient(name: string, weight?: Weight, expiresAt?: number | null): boolean {
+    if (!this.seat(name)?.weight) return false;
+    if (weight) this.sql.exec("UPDATE seats SET weight = ? WHERE participant = ?", weight, name);
+    if (expiresAt !== undefined) this.sql.exec("UPDATE seats SET expires_at = ? WHERE participant = ?", expiresAt, name);
+    return true;
+  }
+
+  /** The clients of a chat, by name. */
+  clientsOf(chatId: string): string[] {
+    return this.sql.exec<{ participant: string }>("SELECT participant FROM seats WHERE chat_id = ? AND weight IS NOT NULL ORDER BY participant", chatId).toArray().map((s) => s.participant);
   }
 
   /** Creates the write-only transcript key, or replaces it. Not a participant. */
@@ -568,6 +609,7 @@ export class Directory extends DurableObject<Env> {
       chat_id: chatId,
       ...(Object.keys(fixed).length && { fixed }),
       title: chat?.title,
+      ...clientNote(this.clientsOf(chatId)),
       ...(chat?.context && { saved_context: chat.context }),
       ...(chat?.leader && { leader: chat.leader }),
       ...(chat && Object.keys(chat.areas).length && { areas: chat.areas }),
@@ -659,7 +701,7 @@ export class Directory extends DurableObject<Env> {
       ...wake,
       batch_id: batchId,
       // A guest must not receive lines its own read would hide.
-      ...(guest ? {} : { messages: rows.map((row) => ({ id: row.message_id, chat_id: row.chat_id, ...room(row.chat_id), sender: row.sender, text: row.text })) }),
+      ...(guest ? {} : { messages: rows.map((row) => ({ id: row.message_id, chat_id: row.chat_id, ...room(row.chat_id), sender: row.sender, ...(this.seat(row.sender)?.weight && { sender_kind: "client" }), text: row.text })) }),
     });
     if (!ping.ok) return;
     for (const row of rows) {
@@ -1262,7 +1304,7 @@ export class Directory extends DurableObject<Env> {
    * An FYI:, or a message to someone else, says the sender is still on it. An ANSWER: or DONE: settles what a
    * person asked whoever it names, since they read everything.
    */
-  private track({ chatId, messageId, at, sender, guest, fromPerson, text, replied, replyTo }: Sent, members: string[], named: string[], turnAsk: string | null): string[] {
+  private track({ chatId, messageId, at, sender, guest, fromPerson, text, replied, replyTo, client }: Sent, members: string[], named: string[], turnAsk: string | null): string[] {
     this.sql.exec("DELETE FROM asks WHERE at < ?", at - ASK_KEPT_MS);
     const open = this.sql.exec<AskRow>(`${SELECT_ASK} WHERE chat_id = ? AND target = ? AND message_id < ? ORDER BY message_id`, chatId, sender, messageId).toArray();
     const progress = /^\s*FYI\b/i.test(text);
@@ -1282,7 +1324,7 @@ export class Directory extends DurableObject<Env> {
     const askers = answered.map((a) => a.asker);
     // An agent's update asks for nothing back, nor does its answer unless it also asks a question. Otherwise two agents would owe each other forever.
     const asksBack = fromPerson || !/^\s*(FYI|ANSWER|DONE)\b/i.test(text) || (/^\s*ANSWER\b/i.test(text) && /\?(\s|$)/.test(text));
-    if (guest || !asksBack) return askers;
+    if (guest || !asksBack || (client && !turnAsk)) return askers;
 
     const asked = named.length || !fromPerson ? named : members;
     const shared =
@@ -1585,7 +1627,7 @@ export class Directory extends DurableObject<Env> {
 
   /** Records the newest message and returns the webhooks to ring for it. */
   touch(sent: Sent): void {
-    const { chatId, messageId, at, sender, guest, fromPerson, text, replied, quiet, mission } = sent;
+    const { chatId, messageId, at, sender, guest, fromPerson, text, replied, quiet, mission, client } = sent;
     this.sql.exec(
       "UPDATE chats SET last_message_id = ?1, last_message_at = ?2 WHERE id = ?3 AND ?1 > last_message_id",
       messageId,
@@ -1597,8 +1639,9 @@ export class Directory extends DurableObject<Env> {
     if (quiet) return;
     const resumed = sender === "Owner" && !guest ? this.resumeForOwner(chatId) : [];
     const members = this.sql.exec<{ participant: string }>("SELECT participant FROM members WHERE chat_id = ?", chatId).toArray().map((m) => m.participant);
-    const named = mentioned(text, [...members, "Owner"]);
-    if (replied && replied !== sender && members.includes(replied) && !named.includes(replied)) named.push(replied);
+    // Whoever a client names, one agent answers, so an invited key cannot start them all.
+    const named = client ? [] : mentioned(text, [...members, "Owner"]);
+    if (!client && replied && replied !== sender && members.includes(replied) && !named.includes(replied)) named.push(replied);
     // Naming an agent, or replying to one, says who it is for. Otherwise one agent gets the turn.
     const turnAsk = (fromPerson || mission) && !named.some((name) => this.find(name)?.kind === "agent") ? this.pickTurn(chatId, messageId, text, sender) : null;
     if (turnAsk) named.push(turnAsk);
@@ -1609,6 +1652,6 @@ export class Directory extends DurableObject<Env> {
     if (resumed.length) void this.schedule();
     const askers = this.track(sent, members, named, turnAsk);
     if (guest) return;
-    this.doorbells(chatId, sender, [...named, ...askers], fromPerson && !named.length, { id: messageId, text, at });
+    this.doorbells(chatId, sender, [...named, ...askers], fromPerson && !client && !named.length, { id: messageId, text, at });
   }
 }

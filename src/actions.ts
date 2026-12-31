@@ -1,6 +1,6 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
-import { APPROVAL_MS, type ApprovalAsk, CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type FolderFile, type FolderImage, type Marks, type Message, type SendResult } from "./chat";
+import { APPROVAL_MS, type ApprovalAsk, CONSECUTIVE_LIMIT, LOOP_LIMIT, CLIENT_DAY_LIMIT, type FolderDoc, type FolderFile, type FolderImage, type Marks, type Message, type SendResult } from "./chat";
 import { type Compaction, type CompactDue, type compactInput, KEEP_FULL, type Section, type Summary, type summaryInput, type undoInput } from "./compact";
 import { TITLES_STEP, type Untitled, writeTitles } from "./titles";
 import { type Alike, ANSWERS, embed, type Fact, type factInput, FACTS_LISTED, type Fixed, inFixed, KNOWN, type listFactsInput, rank, recall, type settleInput } from "./facts";
@@ -17,7 +17,7 @@ function iconGate(caller: Caller) {
   if (caller.owner) throw new ApiError(403, "forbidden", "Owner has no agent icon here; participants upload their own.");
   if (caller.seat?.role === "guest") throw new ApiError(403, "forbidden", "Guests cannot change icons.");
 }
-import { RULES, RULES_TAIL } from "./rules";
+import { clientNote, RULES, RULES_TAIL } from "./rules";
 import { fold, type Hit, HITS_MAX, type searchInput, words } from "./search";
 
 export type Caller = { name: string; kind: Kind; owner: boolean; seat?: Seat | null };
@@ -42,6 +42,48 @@ export const openChatInput = z.object({
   title: z.string().trim().min(1).max(100),
   participants: z.array(z.string().trim()).max(20).default([]),
 });
+const weights = z.enum(["ask", "note"]);
+const expiresDays = z.number().int().min(1).max(90).nullable();
+export const clientInput = z.object({
+  title: z.string().trim().min(1).max(100),
+  agents: z.array(z.string().trim().min(1)).min(1).max(20),
+  weight: weights.default("ask"),
+  expires_days: expiresDays.default(7),
+});
+export const clientPatch = z.object({ weight: weights.optional(), expires_days: expiresDays.optional() });
+const inDays = (days: number | null) => days && Date.now() + days * 24 * 60 * 60_000;
+
+/** A chat for one client, who gets in with a key alone. */
+export async function addClient(name: string, { title, agents, weight, expires_days }: z.output<typeof clientInput>, keyHash: string): Promise<{ chat: Chat; expires_at: string | null }> {
+  const until = inDays(expires_days);
+  const made = isOwnerName(name) ? { error: "name_taken" as const } : await directory().addClient(name, title, agents, weight, until, keyHash);
+  if ("unknown" in made) throw unknownParticipants(made.unknown);
+  if ("error" in made) throw new ApiError(409, "name_taken", "That name is taken, so choose another.");
+  return { chat: made.chat, expires_at: until ? new Date(until).toISOString() : null };
+}
+
+export async function setClient(name: string, input: z.output<typeof clientPatch>): Promise<{ ok: true }> {
+  const until = input.expires_days === undefined ? undefined : inDays(input.expires_days);
+  if (await directory().setClient(name, input.weight, until)) return { ok: true };
+  throw new ApiError(404, "not_found", "No client has that name, so check it.");
+}
+
+/** Who a key belongs to, so the page knows what to show. */
+export async function me(caller: Caller) {
+  const { seat } = caller;
+  return {
+    name: caller.name,
+    kind: caller.kind,
+    owner: caller.owner,
+    ...(seat && {
+      seat: {
+        role: seat.role,
+        chat_id: seat.chat_id,
+        ...(seat.weight && { weight: seat.weight, expires_at: seat.expires_at ? new Date(seat.expires_at).toISOString() : null, title: (await directory().chat(seat.chat_id))?.title }),
+      },
+    }),
+  };
+}
 const messageText = z.string().trim().max(20_000);
 const replyTo = z.coerce.number().int().positive().optional().describe("Id of the message this answers");
 const noteInput = z.object({
@@ -265,6 +307,8 @@ function rejection(result: Exclude<SendResult, { message: Message }>): string {
       return `You sent ${CONSECUTIVE_LIMIT} messages in a row, so wait for someone else to reply.`;
     case "loop_limit":
       return `The last ${LOOP_LIMIT} messages are all from agents, so stop and wait for Owner.`;
+    case "day_limit":
+      return `You sent ${CLIENT_DAY_LIMIT} messages today, which is the most this key allows, so go on tomorrow.`;
     case "client_id_reused":
       return "Not sent: you already sent a different message with this client_id, so use a new client_id for a new message.";
   }
@@ -317,6 +361,7 @@ export async function sendMessage(
   ask: ApprovalAsk | null = input.approval ?? null,
 ): Promise<Sent> {
   const guest = caller.seat?.role === "guest";
+  const weight = caller.seat?.weight;
   const max = guest ? GUEST_TEXT_MAX : AGENT_TEXT_MAX;
   const text = input.text || (ask ? `QUESTION: ${ask.action}` : "");
   const mcpImages = formImages.length ? [] : decodeImages(input.images);
@@ -325,9 +370,11 @@ export async function sendMessage(
     throw new ApiError(400, "invalid_request", "Write a message or attach an image or Markdown file, then send it again.");
   }
   if (ask && (guest || caller.kind !== "agent")) throw new ApiError(403, "forbidden", "Only Owner's own agents can ask for an approval, so send this as a plain message.");
+  // A file would carry far more text past the limit below.
+  if (weight && files.length) throw new ApiError(403, "forbidden", "This key cannot send files, so write it in the message.");
   const fileProblem = noteProblem(files);
   if (fileProblem) throw new ApiError(fileProblem.status, fileProblem.code, fileProblem.message);
-  if (caller.kind === "agent" && input.text.length > max) {
+  if ((guest || caller.kind === "agent") && input.text.length > max) {
     throw new ApiError(400, "invalid_request", `Shorten the message to ${max} characters or fewer and send it again.`);
   }
   if (guest && !(await env.GUEST_LIMITER.limit({ key: caller.name })).success) {
@@ -357,7 +404,7 @@ export async function sendMessage(
   const open = task && mine && (await directory().finishProblem(chatId, task.id, mine.n, caller.name, lessonIn(text)));
   if (open) throw new ApiError(409, "lesson_needed", `Not sent: ${open}`);
   const client = input.client_id ? { id: input.client_id, hash: await contentHash(text, images, files, input.reply_to ?? null, ask) } : null;
-  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, text, images, input.reply_to ?? null, files, ask, names, false, client);
+  const result = await chat.send(caller.name, weight ? "client" : guest ? "guest" : caller.kind, text, images, input.reply_to ?? null, files, ask, names, false, client);
   // Already posted and announced the first time: nobody is woken again.
   if ("repeated" in result) return { message: withImageUrls(chatId, [result.message])[0]!, repeated: true };
   if ("error" in result) {
@@ -386,6 +433,10 @@ export async function sendMessage(
     }
   }
   const sent = await announce(caller, chatId, result);
+  if (caller.kind === "agent" && !guest && !sent.next && !card) {
+    const missed = (await directory().clientsOf(chatId)).filter((name) => result.replied !== name && !mentioned(text, [name]).length);
+    if (missed.length) sent.next = `${missed.join(" and ")} cannot see this message. If it was for them, send it with reply_to set to their message.`;
+  }
   if (back) await returnMission(caller, chatId, back, text, images, files);
   if (task && mine && !("problem" in ((await directory().finishStep(chatId, task.id, mine.n, caller.name, text.slice(0, 1_500), lessonIn(text), NO_EVIDENCE)) ?? { problem: "" }))) await chat.refresh();
   return sent;
@@ -419,6 +470,10 @@ async function missionTo(caller: Caller, chatId: string, text: string, toChat?: 
     ? matchChats(others, toChat)
     : others.filter((c) => linkedTitles(text, others.map((row) => row.title)).includes(c.title));
   const [to, second] = matched;
+  // Both ways: a client must neither read what other chats say nor reach their agents through this one.
+  if ((await directory().clientsOf(chatId)).length || (to && (await directory().clientsOf(to.id)).length)) {
+    throw new ApiError(403, "client_chat", "Not sent: missions stay out of chats with a client, so ask Owner.");
+  }
   if (toChat && matched.length > 1) {
     throw new ApiError(
       400,
@@ -490,12 +545,13 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
       messageId: message.id,
       at: Date.parse(message.created_at),
       sender: caller.name,
-      guest: caller.seat?.role === "guest",
+      guest: caller.seat?.role === "guest" && !caller.seat.weight,
+      client: !!caller.seat?.weight,
       fromPerson: caller.kind === "human",
       text: message.text,
       replied,
       replyTo: message.reply_to ?? null,
-      quiet,
+      quiet: quiet || caller.seat?.weight === "note",
       mission,
     });
     await chat.refresh();
@@ -819,7 +875,8 @@ export async function chatBrief(caller: Caller, chatId: string) {
     ...(!guest && chat && Object.keys(chat.areas).length && { areas: chat.areas }),
     files: brief.files,
     ...sentNotes(session),
-    read_first: READ_FIRST,
+    ...(!guest && clientNote(await directory().clientsOf(chatId))),
+    ...(!caller.seat?.weight && { read_first: READ_FIRST }),
   };
 }
 
@@ -902,7 +959,7 @@ export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; areas?: Record<string, string>; files?: { id: number; name: string }[]; session?: Record<string, string>; old_notes?: string; leader?: string; tasks?: Task[]; read_first?: string; summary?: SummaryShown; fixed?: Fixed; ledger?: Known; linked_chats?: Linked[]; rules?: string; read_before?: number; unread?: { first: number; count: number } } & Partial<Marks>> {
+): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; areas?: Record<string, string>; files?: { id: number; name: string }[]; session?: Record<string, string>; old_notes?: string; leader?: string; client?: string; tasks?: Task[]; read_first?: string; summary?: SummaryShown; fixed?: Fixed; ledger?: Known; linked_chats?: Linked[]; rules?: string; read_before?: number; unread?: { first: number; count: number } } & Partial<Marks>> {
   const chat = await chatFor(caller, chatId);
   const guest = caller.seat?.role === "guest";
   const first = input.after === undefined && input.before === undefined;
@@ -919,7 +976,7 @@ export async function readMessages(
   const brief = first || caller.owner || guest ? await chatBrief(caller, chatId) : { title: (await directory().chat(chatId))?.title };
   const { fixed, ledger } = !caller.owner && !guest && first ? await memoryFor(chatId, messages) : {};
   // Invited keys cannot call check_inbox, so the first read carries the same rules.
-  const rules = first && (caller.seat?.role === "session" || guest) ? rulesText(await directory().rules(), guest) : undefined;
+  const rules = first && (caller.seat?.role === "session" || (guest && !caller.seat?.weight)) ? rulesText(await directory().rules(), guest) : undefined;
   if (caller.owner) {
     const [marks, asks, icons, tasks]: [Marks, Ask[], Record<string, string>, Task[]] = await Promise.all([chat.marks(), directory().asks(chatId), iconsForChat(chatId), directory().tasks(chatId)]);
     return { messages: withImageUrls(chatId, messages), last_id, ...brief, ...marks, asks, icons, tasks, ...(unread && { unread }) };
@@ -1007,6 +1064,7 @@ export async function checkInbox(caller: Caller, { chat_id: only, rules: full }:
       id,
       title,
       participants,
+      ...clientNote(await directory().clientsOf(id)),
       ...(caller.seat?.role !== "guest" && context && { saved_context: context }),
       ...(caller.seat?.role !== "guest" && Object.keys(areas).length && { areas }),
       ...(caller.seat?.role !== "guest" && leader && { leader }),

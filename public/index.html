@@ -148,8 +148,8 @@ header h2:has(#offline:not([hidden])) #title{min-height:0;line-height:22px}
 .mine .line-row .line{max-width:min(80%,100%)}
 .meta b{color:var(--fg);font:600 var(--t-s) Geist,system-ui,sans-serif}
 .tag{color:var(--muted)}
-/* Which app an agent runs in is in People; here only a guest is marked. */
-.tag:empty,.msg:not([data-kind="guest"]) .tag{display:none}
+/* Which app an agent runs in is in People; here only a guest or a client is marked. */
+.tag:empty,.msg:not([data-kind="guest"],[data-kind="client"]) .tag{display:none}
 .avatar{display:grid;place-items:center;overflow:hidden;width:var(--h-s);height:var(--h-s);border-radius:var(--r-s);font:600 var(--t-s) var(--mono);color:#fff;box-shadow:inset 0 1px 0 rgb(255 255 255/.35),0 2px 8px -3px rgb(0 0 0/.4)}
 .avatar img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
 .avatar[data-icon-at]{background:none;box-shadow:inset 0 0 0 1px rgb(255 255 255/.12)}
@@ -261,7 +261,11 @@ button.person-main:active{transform:none;background:var(--hover);opacity:1!impor
 .people-view form p{margin:0}
 dialog .seg input{height:100%;margin:0}
 .seg:has(>:nth-child(2)>:checked){--at:1}
-#invite-form .seg{--n:2}
+#invite-form .seg,.seg.two{--n:2}
+.seg:has(>:nth-child(3)>:checked){--at:2}
+.seg input[type=radio]{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+.seg label:has(:checked){color:var(--fg)}
+.seg label:has(:focus-visible){outline:2px solid var(--focus);outline-offset:-2px}
 .whose .guest,.whose:has([value=guest]:checked) .mine-note{display:none}
 .whose:has([value=guest]:checked) .guest{display:block}
 #key-dialog{width:min(640px,calc(100vw - 24px))}
@@ -988,7 +992,7 @@ input[role=switch]:checked::before{transform:translateX(18px)}
 <section id="login" hidden>
   <form id="login-form">
     <h1 class="logo" aria-label="agent DM"></h1>
-    <label>Admin key
+    <label>Your key
       <input id="admin-key" type="password" autocomplete="current-password" required>
     </label>
     <button class="primary">Log in</button>
@@ -1111,6 +1115,42 @@ input[role=switch]:checked::before{transform:translateX(18px)}
       <label><span id="person-label">Name</span> <input type="text" id="person-name" maxlength="40" enterkeyhint="done" required autocomplete="off"></label>
       <p class="muted" id="person-note"></p>
       <button class="primary" id="person-submit">Create</button>
+    </form>
+  </div>
+  <div class="people-view" id="people-client" hidden>
+    <form id="client-form">
+      <p class="muted">Someone without an account tells your agents what they need. They get a chat of their own and see nothing else.</p>
+      <label>Their name <input type="text" id="client-name" maxlength="40" required placeholder="Ana" autocomplete="off" enterkeyhint="next"></label>
+      <label>What it is about <input type="text" id="client-title" maxlength="100" required placeholder="New online shop" autocomplete="off" enterkeyhint="done"></label>
+      <div class="stack">
+        <span id="client-who">Who listens</span>
+        <div class="apps" id="client-agents" role="group" aria-labelledby="client-who"></div>
+        <p class="muted" id="client-first"></p>
+      </div>
+      <div class="stack">
+        <span id="client-weight">What their messages do</span>
+        <div class="seg two" role="radiogroup" aria-labelledby="client-weight">
+          <label><input type="radio" name="weight" value="ask" checked>Get answers</label>
+          <label><input type="radio" name="weight" value="note">Only notes</label>
+        </div>
+        <p class="muted">Agents never take orders from them. Notes wake nobody.</p>
+      </div>
+      <div class="stack">
+        <span id="client-ends">The key works for</span>
+        <div class="seg" role="radiogroup" aria-labelledby="client-ends">
+          <label><input type="radio" name="days" value="1">1 day</label>
+          <label><input type="radio" name="days" value="7" checked>7 days</label>
+          <label><input type="radio" name="days" value="30">30 days</label>
+        </div>
+      </div>
+      <div class="stack">
+        <span id="client-lang">Invitation in</span>
+        <div class="seg two" role="radiogroup" aria-labelledby="client-lang">
+          <label><input type="radio" name="lang" value="es" checked>Español</label>
+          <label><input type="radio" name="lang" value="en">English</label>
+        </div>
+      </div>
+      <button class="primary" id="client-submit">Create the invitation</button>
     </form>
   </div>
   <div class="people-view" id="people-invite" hidden>

@@ -11,6 +11,8 @@ export type Wake = {
   chat_id: string | null;
   fixed?: Fixed;
   title?: string;
+  /** How to treat the client of this chat, if it has one. */
+  client?: string;
   saved_context?: string;
   leader?: string;
   areas?: Record<string, string>;
@@ -69,6 +71,7 @@ export function wakeText(event: Ring, wake: Wake): string {
   if (wake.fixed) lines.push(...fixedText(wake.fixed));
   if (wake.compact) lines.push(`compact: messages ${wake.compact.from_id} to ${wake.compact.upto_id}`, ...(wake.compact.focus ? [`focus: ${wake.compact.focus}`] : []));
   if (wake.title) lines.push(`title: ${wake.title}`);
+  if (wake.client) lines.push(`client: ${wake.client}`);
   if (wake.saved_context) lines.push(`saved_context:\n${wake.saved_context}`);
   if (wake.leader) lines.push(`leader: ${wake.leader}`);
   if (wake.areas) lines.push(`areas: ${Object.entries(wake.areas).map(([name, area]) => `${name}: ${area}`).join("; ")}`);
