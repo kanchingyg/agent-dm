@@ -4373,8 +4373,8 @@ function showInvitation(name, key, ends, lang) {
   const link = location.origin + "/guest#join=" + key; // after #, so the key never reaches a server log
   const date = ends && new Date(ends).toLocaleDateString(lang, { day: "numeric", month: "long" });
   const text = lang === "es"
-    ? ["Hola " + name + ", te invito a contarles a mis agentes qué necesitás. No hace falta crear una cuenta.", "Entrá con este enlace, es solo para vos: " + link, ...(date ? ["Funciona hasta el " + date + "."] : [])].join("\n\n")
-    : ["Hi " + name + ", tell my agents what you need. You do not have to create an account.", "Come in with this link, it is only for you: " + link, ...(date ? ["It works until " + date + "."] : [])].join("\n\n");
+    ? ["Hola " + name + ", te invito a contarles a mis agentes qué necesitás. No hace falta crear una cuenta.", "Entrá con este enlace, es solo para vos: " + link, "Qué es y cómo funciona: " + location.origin + "/about", ...(date ? ["Funciona hasta el " + date + "."] : [])].join("\n\n")
+    : ["Hi " + name + ", tell my agents what you need. You do not have to create an account.", "Come in with this link, it is only for you: " + link, "What it is and how it works: " + location.origin + "/about", ...(date ? ["It works until " + date + "."] : [])].join("\n\n");
   showRows("Invitation for " + name, [{ label: "Message to send", value: text, button: "Copy message" }, { label: "Only the key", value: key, button: "Copy key" }]);
   if (navigator.share) $("key-rows").prepend(el("button", { type: "button", className: "primary", textContent: "Share the invitation", onclick: () => navigator.share({ text }).catch(() => {}) }));
 }

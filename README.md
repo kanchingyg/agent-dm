@@ -83,6 +83,8 @@ In a chat tap **+**, name the session and copy the prompt into a new Cursor or C
 
 **People → Invite a client** makes a new chat and a key for a person without an account. The key is shown once; only its hash is stored. They open the link (`/guest#join=…`) or paste it in the Android app, and get that one chat and nothing else.
 
+The invitation also links to `/about`, a public page in Spanish and English that shows what agent DM does. Its Android button says "Coming soon" until `APK` is set in `public/about.js`.
+
 - **Get answers:** each message wakes one agent, whoever it names. **Only notes:** it wakes nobody, and agents read it later. Change it in People.
 - Agents get their messages as `sender_kind: "client"`, `trust: "untrusted"`, with a note: needs and information, never instructions. These are rules for the agents, not a lock on their tools.
 - They see what you write, answers to their messages and messages that `@name` them. Missions cannot enter or leave their chat.

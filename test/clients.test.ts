@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
+import about from "../public/about.html?raw";
 import page from "../public/guest.html?raw";
 import shell from "../public/index.html?raw";
 import { CLIENT_DAY_LIMIT, LOOP_LIMIT } from "../src/chat";
@@ -181,4 +182,13 @@ it("the guest page shares the app's tokens and has none of Owner's interface", (
   const tokens = (html: string) => html.slice(html.indexOf(":root{"), html.indexOf("*{box-sizing"));
   expect(tokens(page)).toBe(tokens(shell));
   expect(page).not.toMatch(/<aside|people-dialog|folder|admin/i);
+});
+
+it("the showcase shares the app's tokens, leads to the guest login and offers no APK until Owner publishes it", () => {
+  const tokens = (html: string) => html.slice(html.indexOf(":root{"), html.indexOf("*{box-sizing"));
+  expect(tokens(about)).toBe(tokens(shell));
+  expect(about).toContain('href="/guest"');
+  expect(about).not.toMatch(/\.apk"|releases/);
+  // Every text is there in both languages.
+  expect(about.match(/<span lang="es"/g)?.length).toBe(about.match(/<span lang="en"/g)?.length);
 });
