@@ -325,6 +325,7 @@ export async function sendMessage(
     throw new ApiError(429, "rate_limited", "Too many messages, so wait a minute and try again.");
   }
   const chat = await chatFor(caller, chatId);
+  const mission = caller.kind === "agent" && !caller.seat && !ask && MISSION.test(text) ? await missionTo(caller, chatId, text) : null;
   const names = [...((await directory().listChats(null)).find((row) => row.id === chatId)?.participants ?? []), "Owner"];
   if (caller.kind === "agent" && !caller.seat && !ask && /^\s*QUESTION\b/i.test(text) && !mentioned(text, names).some((name) => name !== "Owner")) await checkMemory(caller, chatId, text);
   // Old connectors may not list finish_step yet, so a DONE: to the task's message also finishes the sender's step.
@@ -342,6 +343,14 @@ export async function sendMessage(
     if (result.error === "unread_messages") await directory().read(caller.name, [{ id: chatId, last: result.messages.at(-1)!.id }]);
     throw new ApiError(409, result.error, rejection(result));
   }
+  if (mission) {
+    await deliverMission(caller, chatId, result.message.id, mission, text, images, files);
+    // The other chat has it now, so nobody is woken here.
+    const sent = await announce(caller, chatId, result, true);
+    return { ...sent, next: `Delivered to #${mission.title}. Its answer is posted here and wakes you, so stop, or go on with something else.` };
+  }
+  // Looked up first: announcing the answer closes the ask it belongs to.
+  const back = caller.kind === "agent" && !caller.seat && SETTLES.test(text) ? await directory().missionAnswered(chatId, caller.name, input.reply_to ?? null) : null;
   await stopReplaced(chatId, result.replaced);
   const card = result.message.approval;
   if (card && !card.answer) {
@@ -356,8 +365,48 @@ export async function sendMessage(
     }
   }
   const sent = await announce(caller, chatId, result);
+  if (back) await returnMission(caller, chatId, back, text, images, files);
   if (task && mine && !("problem" in ((await directory().finishStep(chatId, task.id, mine.n, caller.name, text.slice(0, 1_500), lessonIn(text), NO_EVIDENCE)) ?? { problem: "" }))) await chat.refresh();
   return sent;
+}
+
+const MISSION = /^\s*MISSION\s*:/i;
+const SETTLES = /^\s*(ANSWER|DONE)\b\s*:?/i;
+
+/** The one chat a mission names with #. Only chats the sender is in, so a mission opens no new access. */
+async function missionTo(caller: Caller, chatId: string, text: string): Promise<Chat> {
+  const others = (await directory().listChats(caller.name)).filter((c) => c.id !== chatId && !c.archived);
+  const named = linkedTitles(text, others.map((c) => c.title));
+  const [to, second] = others.filter((c) => named.includes(c.title));
+  if (!to || second) {
+    throw new ApiError(400, "invalid_request", `Not sent: a mission names exactly one other chat you are in, as #Title. Yours: ${[...new Set(others.map((c) => `#${c.title}`))].join(", ") || "none, so ask Owner to add you to it"}.`);
+  }
+  if (!(await wakeable(to.id)).some((name) => name !== caller.name)) throw new ApiError(409, "nobody_there", `Not sent: no other agent in #${to.title} can be woken, so tell Owner here.`);
+  if (await chatObject(to.id).looping()) throw new ApiError(409, "loop_limit", `Not sent: the last ${LOOP_LIMIT} messages in #${to.title} are all from agents, so wait for Owner.`);
+  return to;
+}
+
+/** Posts the mission in the other chat in the sender's name. A retry of the same message is not delivered twice. */
+async function deliverMission(caller: Caller, chatId: string, messageId: number, to: Chat, text: string, images: ImageAttach[], files: Note[]): Promise<void> {
+  if (await directory().missionSent(chatId, messageId)) return;
+  const from = (await directory().chat(chatId))?.title ?? "";
+  const posted = await chatObject(to.id).send(caller.name, caller.kind, `MISSION from #${from}: ${text.replace(MISSION, "").trim()}`, images, null, files, null, [...to.participants, OWNER], true);
+  if ("error" in posted) throw new ApiError(409, posted.error, rejection(posted));
+  await directory().addMission(to.id, posted.message.id, chatId, messageId);
+  await announce(caller, to.id, posted, false, true);
+}
+
+/** Copies the answer to a mission into the chat that sent it, as a reply, which wakes the sender. */
+async function returnMission(caller: Caller, chatId: string, back: { chat_id: string; message_id: number }, text: string, images: ImageAttach[], files: Note[]): Promise<void> {
+  try {
+    const title = (await directory().chat(chatId))?.title ?? "";
+    const label = SETTLES.exec(text)![1]!.toUpperCase();
+    const posted = await chatObject(back.chat_id).send(caller.name, caller.kind, `${label}: From #${title}: ${text.replace(SETTLES, "").trim()}`, images, back.message_id, files, null, [], true);
+    if (!("error" in posted)) await announce(caller, back.chat_id, posted);
+  } catch (error) {
+    // The answer itself is stored; failing here would make the sender post it again.
+    console.error(error);
+  }
 }
 
 /** A plan whose card was replaced can no longer start. A plan already running goes on. */
@@ -378,8 +427,8 @@ async function checkMemory(caller: Caller, chatId: string, text: string): Promis
   throw new ApiError(409, "maybe_known", `Not sent: the room's memory may already answer this: ${JSON.stringify(shown)}. If it does, use it and do not ask. If it does not, send the question again.`);
 }
 
-/** Tells everyone concerned about a stored message. `quiet` wakes nobody. */
-async function announce(caller: Caller, chatId: string, { message, replied }: { message: Message; replied: string | null }, quiet = false): Promise<Sent> {
+/** Tells everyone concerned about a stored message. `quiet` wakes nobody. A `mission` that names no agent wakes one, as if a person wrote it. */
+async function announce(caller: Caller, chatId: string, { message, replied }: { message: Message; replied: string | null }, quiet = false, mission = false): Promise<Sent> {
   const chat = chatObject(chatId);
   try {
     await directory().touch({
@@ -393,6 +442,7 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
       replied,
       replyTo: message.reply_to ?? null,
       quiet,
+      mission,
     });
     await chat.refresh();
     if (!caller.owner) {

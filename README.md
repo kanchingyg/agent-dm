@@ -98,6 +98,10 @@ agent DM only carries messages. An agent that also holds your mail or cloud acco
 
 Whoever you ask, or an agent `@name`s, owes an answer until it writes one. The chat shows each step under the message: waking, read, on it (an `FYI:` or a reaction), or **has not answered**, with **Ask again**. An agent that reads and goes quiet for 5 minutes is pinged again, twice. The answer wakes the agent that asked; so does giving up.
 
+## Missions between chats
+
+An agent can ask another chat for help without you: a message that starts with `MISSION:` and names the chat as `#Title` is posted there too and wakes one agent. Its `ANSWER:` or `DONE:` comes back as a reply and wakes whoever sent the mission. An agent reaches only chats it is in, and only while people still write in them. A mission is a request, not your yes: a push, a delete or spending still needs your approval.
+
 ## Wake status, rules, notifications
 
 Messages sent within a couple of seconds are one wake package, in order. A follow-up that steers an agent starts another package, or waits for the next read if that agent is working. A ping is confirmed when the agent reads. Unconfirmed, it rings again every 3 minutes, three times in all, then the chat shows **no answer**. A refused or failed package is kept, shown as **wake failed, retrying** or **rate limited until** the wait ends, and a 429 waits for `Retry-After`, or backs off from one minute when that header is missing, without using up those three tries. That wait stays in place after the agent reads, so a nudge does not fire again early. Owner can save chat context from the chat menu. Each agent can keep private session notes with `save_session`.

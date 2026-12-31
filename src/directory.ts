@@ -96,7 +96,7 @@ const toAsk = ({ at, read_at, working, stalled, session_url, ...row }: AskRow): 
   since: new Date(read_at ?? at).toISOString(),
 });
 /** A message as Directory needs it. `replied` is whose message it replies to. */
-export type Sent = { chatId: string; messageId: number; at: number; sender: string; guest: boolean; fromPerson: boolean; text: string; replied: string | null; replyTo: number | null; quiet?: boolean };
+export type Sent = { chatId: string; messageId: number; at: number; sender: string; guest: boolean; fromPerson: boolean; text: string; replied: string | null; replyTo: number | null; quiet?: boolean; mission?: boolean };
 export type Rules = { readOnly: boolean; extra: string };
 
 export const CHATS_PER_HOUR = 5;
@@ -156,6 +156,7 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS steps(task_id INTEGER NOT NULL, n INTEGER NOT NULL, title TEXT NOT NULL, done_when TEXT NOT NULL, who TEXT NOT NULL COLLATE NOCASE, status TEXT NOT NULL DEFAULT 'todo', result TEXT, session_url TEXT, ring_at INTEGER NOT NULL DEFAULT 0, rings INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(task_id, n)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS failures(id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, n INTEGER NOT NULL, by TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL, lesson INTEGER);
       CREATE INDEX IF NOT EXISTS failures_step ON failures(task_id, n);
+      CREATE TABLE IF NOT EXISTS missions(chat_id TEXT NOT NULL, message_id INTEGER NOT NULL, from_chat TEXT NOT NULL, from_message INTEGER NOT NULL, PRIMARY KEY(chat_id, message_id), UNIQUE(from_chat, from_message)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS approval_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, enabled INTEGER NOT NULL, chat_id TEXT NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, branch TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS notes(participant TEXT PRIMARY KEY COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
@@ -1204,6 +1205,28 @@ export class Directory extends DurableObject<Env> {
     }
   }
 
+  /** Remembers which message of which chat a mission came from, so its answer finds the way back. */
+  addMission(chatId: string, messageId: number, fromChat: string, fromMessage: number): void {
+    this.sql.exec("INSERT OR IGNORE INTO missions VALUES (?, ?, ?, ?)", chatId, messageId, fromChat, fromMessage);
+  }
+
+  missionSent(fromChat: string, fromMessage: number): boolean {
+    return this.sql.exec("SELECT 1 FROM missions WHERE from_chat = ? AND from_message = ?", fromChat, fromMessage).toArray().length > 0;
+  }
+
+  /** Where the mission this answers came from: the one it replies to or, for an answer that replies to nothing, the newest one its sender owes. */
+  missionAnswered(chatId: string, who: string, replyTo: number | null): { chat_id: string; message_id: number } | null {
+    return this.sql
+      .exec<{ chat_id: string; message_id: number }>(
+        `SELECT m.from_chat AS chat_id, m.from_message AS message_id FROM missions m WHERE m.chat_id = ?1 AND (m.message_id = ?2 OR (?2 IS NULL
+          AND EXISTS (SELECT 1 FROM asks a WHERE a.chat_id = m.chat_id AND a.message_id = m.message_id AND a.target = ?3))) ORDER BY m.message_id DESC LIMIT 1`,
+        chatId,
+        replyTo,
+        who,
+      )
+      .toArray()[0] ?? null;
+  }
+
   /** Every open ask in a chat. */
   asks(chatId: string): Ask[] {
     return this.sql.exec<AskRow>(`${SELECT_ASK} WHERE chat_id = ? ORDER BY message_id`, chatId).toArray().map(toAsk);
@@ -1467,6 +1490,7 @@ export class Directory extends DurableObject<Env> {
     this.sql.exec("DELETE FROM asks WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM wake_queue WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM turn_handoff WHERE chat_id = ?", chatId);
+    this.sql.exec("DELETE FROM missions WHERE ? IN (chat_id, from_chat)", chatId);
     for (const table of ["steps", "failures"]) this.sql.exec(`DELETE FROM ${table} WHERE task_id IN (SELECT id FROM tasks WHERE chat_id = ?)`, chatId);
     this.sql.exec("DELETE FROM tasks WHERE chat_id = ?", chatId);
     this.sql.exec("DELETE FROM chats WHERE id = ?", chatId);
@@ -1550,7 +1574,7 @@ export class Directory extends DurableObject<Env> {
 
   /** Records the newest message and returns the webhooks to ring for it. */
   touch(sent: Sent): void {
-    const { chatId, messageId, at, sender, guest, fromPerson, text, replied, quiet } = sent;
+    const { chatId, messageId, at, sender, guest, fromPerson, text, replied, quiet, mission } = sent;
     this.sql.exec(
       "UPDATE chats SET last_message_id = ?1, last_message_at = ?2 WHERE id = ?3 AND ?1 > last_message_id",
       messageId,
@@ -1565,7 +1589,7 @@ export class Directory extends DurableObject<Env> {
     const named = mentioned(text, [...members, "Owner"]);
     if (replied && replied !== sender && members.includes(replied) && !named.includes(replied)) named.push(replied);
     // Naming an agent, or replying to one, says who it is for. Otherwise one agent gets the turn.
-    const turnAsk = fromPerson && !named.some((name) => this.find(name)?.kind === "agent") ? this.pickTurn(chatId, messageId, text, sender) : null;
+    const turnAsk = (fromPerson || mission) && !named.some((name) => this.find(name)?.kind === "agent") ? this.pickTurn(chatId, messageId, text, sender) : null;
     if (turnAsk) named.push(turnAsk);
     // A step owner this message already wakes gets the step wake only if it then goes quiet.
     for (const r of resumed) {

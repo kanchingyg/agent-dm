@@ -252,6 +252,12 @@ export class Chat extends DurableObject<Env> {
     return { message: this.complete([row])[0]!, replied, ...(replaced.length && { replaced }) };
   }
 
+  /** True when agents have talked here without a person for as long as they may. */
+  looping(): boolean {
+    const recent = this.sql.exec<{ sender_kind: SenderKind }>("SELECT sender_kind FROM messages ORDER BY id DESC LIMIT ?", LOOP_LIMIT).toArray();
+    return recent.length === LOOP_LIMIT && recent.every((m) => m.sender_kind !== "human");
+  }
+
   /** Closes the open cards this one takes the place of: the one it names, and the sender's older plan, push to the same branch, or identical request. */
   private replaceCards(id: number, sender: string, { kind = "other", action, target, repo, branch, replaces }: ApprovalAsk): number[] {
     return this.sql
