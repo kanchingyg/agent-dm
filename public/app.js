@@ -1129,9 +1129,7 @@ function glide(place) {
 }
 
 function showMessage(node, keep = true) {
-  const id = Number(node.dataset.id);
-  if (id === unreadFrom) node.classList.add("first-unread"); // lands below the count
-  const place = { id, offset: marginOf(node) };
+  const place = { id: Number(node.dataset.id), offset: marginOf(node) };
   if (keep && Math.abs(offsetOf(node) - place.offset) > 8) backs.push(readingPlace());
   glide(place);
   paintJump();
@@ -1157,6 +1155,7 @@ function paintJump() {
 }
 
 function jumpToLatest() {
+  if (opening) opening.touched = true;
   clearTimeout(jumping);
   jumping = 0;
   pinned = true;
@@ -1170,6 +1169,7 @@ function showUnread(first, count) {
   const mark = $("unread").firstElementChild;
   mark.textContent = count === 1 ? "1 mensaje nuevo" : count + " mensajes nuevos";
   mark.hidden = false;
+  $("thread").classList.add("counted"); // jumps land below the count
 }
 
 // At most two older pages: past that the chat opens at the oldest one rather than make Owner wait.
@@ -1201,7 +1201,6 @@ async function land() {
   if (currentId !== chat || touchedAt !== since) return;
   const node = messageNode(to) ?? (unread && $("thread").querySelector(".msg"));
   if (!node) return;
-  if (unread) node.classList.add("first-unread");
   hold({ id: Number(node.dataset.id), offset: unread ? marginOf(node) : place.offset });
 }
 /* reading-place-end */
@@ -1404,6 +1403,7 @@ function closeChat() {
   opening = null;
   unreadFrom = 0;
   $("unread").firstElementChild.hidden = true;
+  $("thread").classList.remove("counted");
   setReply(null);
   $("text").value = "";
   if ($("chat-title")) $("chat-title").value = "";

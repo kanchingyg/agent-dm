@@ -273,7 +273,7 @@ main.is-home #jump{display:none!important}
 #unread{position:absolute;z-index:3;top:calc(var(--head) + var(--s1));left:0;right:0;display:flex;justify-content:center;pointer-events:none}
 #unread button{height:36px;padding:0 var(--s3);border-color:var(--focus);border-radius:var(--r-s);color:var(--focus);font-size:var(--t-xs);font-variant-numeric:tabular-nums;box-shadow:var(--shadow);pointer-events:auto}
 #unread button[hidden]{display:none}
-.msg.first-unread{scroll-margin-top:calc(var(--head) + 52px)}
+#thread.counted .msg{scroll-margin-top:calc(var(--head) + 52px)}
 #thread.seeking{visibility:hidden}
 .skeleton.seek{position:absolute;left:var(--s4);right:var(--s4);top:calc(var(--head) + var(--s6))}
 .bar:focus-within{border-color:color-mix(in srgb,var(--fg) 26%,transparent)}

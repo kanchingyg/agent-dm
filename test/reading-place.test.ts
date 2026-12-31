@@ -10,6 +10,7 @@ if (!block) throw new Error("reading-place block missing from public/app.js");
 function page(ids: number[]) {
   const saved: Record<string, string> = {};
   const thread = {
+    classList: { add() {}, remove() {} },
     scrollTop: 0,
     clientHeight: 600,
     get scrollHeight() { return ids.length * 200; },
@@ -23,7 +24,6 @@ function page(ids: number[]) {
   };
   const nodes = () => ids.map((id, i) => ({
     dataset: { id: String(id) },
-    classList: { add() {} },
     getBoundingClientRect: () => ({ top: i * 200 - thread.scrollTop, bottom: i * 200 + 200 - thread.scrollTop }),
   }));
   const mark = { textContent: "", hidden: true };
