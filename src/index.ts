@@ -429,6 +429,15 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     }
   }
 
+  const member = /^\/api\/chats\/([^/]+)\/participants\/([^/]+)$/.exec(url.pathname);
+  if (member && request.method === "DELETE") {
+    ownerOnly(caller);
+    const result = await directory().removeMember(decode(member[1]!), decode(member[2]!));
+    if ("chat" in result) return json(result);
+    if (result.error === "busy") throw new ApiError(409, "busy", "They still have a step in an open task, so stop the task first.");
+    throw notFound();
+  }
+
   if (url.pathname === "/api/participants") {
     if (request.method === "GET") {
       ownerOnly(caller);

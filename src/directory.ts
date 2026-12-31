@@ -1503,6 +1503,19 @@ export class Directory extends DurableObject<Env> {
     return { chat: this.chat(chatId)! };
   }
 
+  /** Takes someone out of one chat. Their key, their other chats and the messages stay. `busy` is a task step only they can finish. */
+  removeMember(chatId: string, name: string): { chat: Chat } | { error: "no_member" | "busy" } {
+    const member = this.sql.exec<{ participant: string }>("SELECT participant FROM members WHERE chat_id = ? AND participant = ?", chatId, name).toArray()[0]?.participant;
+    if (!member || this.seat(member)) return { error: "no_member" };
+    const open = "SELECT 1 FROM steps s JOIN tasks t ON t.id = s.task_id WHERE t.chat_id = ? AND t.status = 'active' AND s.who = ? AND s.status <> 'done' LIMIT 1";
+    if (this.sql.exec(open, chatId, member).toArray().length) return { error: "busy" };
+    for (const table of ["members", "areas", "wake_queue", "turn_handoff"]) this.sql.exec(`DELETE FROM ${table} WHERE chat_id = ? AND participant = ?`, chatId, member);
+    this.sql.exec("DELETE FROM asks WHERE chat_id = ? AND ? IN (target, asker)", chatId, member);
+    this.sql.exec("DELETE FROM wake_batch WHERE participant = ?1 AND NOT EXISTS (SELECT 1 FROM wake_queue WHERE participant = ?1)", member);
+    this.sql.exec("UPDATE chats SET leader = '' WHERE id = ? AND leader = ? COLLATE NOCASE", chatId, member);
+    return { chat: this.chat(chatId)! };
+  }
+
   /** `name` null means the owner: only the chat has to exist. */
   canAccess(chatId: string, name: string | null): boolean {
     const rows =

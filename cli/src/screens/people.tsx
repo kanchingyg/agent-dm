@@ -98,6 +98,10 @@ function PersonMenu({ chatId, name, done }: { chatId: string | null; name: strin
         void model.refresh();
       },
     }), chat.areas[name]);
+    if (inChat) add("Remove from this chat", () => void model.change([chat.id], async (id) => {
+      await model.api.removeFromChat(id, name);
+      done();
+    }), "Its key and the messages stay.", model.theme.err);
   } else if (p) {
     if (pings) add(p.wakes ? "Pings" : "Set up pings", pings);
     add("New key", () => confirm(model, `Make a new key for ${name}? The old key stops working.`, "Make a new key", async () => showKey(model, await model.api.newKey(name), appOf(p))));

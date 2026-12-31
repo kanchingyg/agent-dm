@@ -51,7 +51,7 @@ svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
 input,select,textarea{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-m);padding:0 var(--s3);transition:border-color var(--fast)}
 input,select{height:var(--h)}
 input:focus,select:focus{border-color:var(--mark)}
-input[type=checkbox]{height:auto;accent-color:var(--mark)}
+input[type=checkbox]{flex:none;width:20px;height:20px;margin:0;accent-color:var(--mark)}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 :is(input:not([type=checkbox],[type=radio],[type=range]),textarea):focus-visible{outline-offset:-1px}
 h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.02em}
@@ -163,6 +163,8 @@ dialog{width:min(480px,calc(100vw - 24px));padding:var(--s6);background:var(--pa
 dialog{opacity:0;transform:translateY(8px) scale(.97);transition:opacity var(--fast) var(--ease),transform var(--slow) var(--ease),overlay var(--slow) allow-discrete,display var(--slow) allow-discrete}
 dialog[open]{opacity:1;transform:none}
 @starting-style{dialog[open]{opacity:0;transform:translateY(8px) scale(.97)}}
+dialog{overscroll-behavior:contain}
+@media (pointer:coarse){textarea{resize:none!important}}
 .ask-sheet{width:min(400px,calc(100vw - 24px))}
 .ask-sheet p{margin:0}
 .ask-sheet textarea{width:100%;padding:var(--s2) var(--s3);resize:vertical}
@@ -185,48 +187,58 @@ fieldset label{display:flex;align-items:center;gap:var(--s2);min-height:var(--h-
 legend{font-size:var(--t-xs);text-transform:uppercase}
 .row{display:flex;gap:var(--s2);align-items:center;flex-wrap:wrap}
 .row .grow{flex:1;min-width:0;overflow-wrap:anywhere}
-/* Participants: who exists on the left, by app; adding on the right. Each side scrolls on its own. */
-#people-dialog{width:min(920px,calc(100vw - 24px));padding:0;overflow:clip}
-/* A set height: Safari collapses the columns without one. */
-#people-dialog[open]{display:flex;flex-direction:column;height:min(700px,calc(100dvh - 24px));max-height:none}
-.people-top{flex:none;padding:var(--s4) var(--s4) var(--s4) var(--s6);border-bottom:1px solid var(--line)}
-.people-top .icon{border-color:transparent;background:transparent}
-.people-cols{display:grid;grid-template-columns:minmax(0,1fr) 360px;min-height:0;flex:1}
-.people-cols>*{min-height:0;overflow-y:auto;padding:var(--s4) var(--s6) var(--s6)}
-#people-list{border-right:1px solid var(--line)}
-.people-new{align-content:start}
-.group-head{display:flex;align-items:center;justify-content:space-between;min-height:var(--h-s);margin-top:var(--s4);color:var(--muted);font-size:var(--t-s);font-weight:500}
-.group-head:first-child{margin-top:0}
-.group-head button,.person button{height:32px;padding:0 var(--s3);font-size:var(--t-s)}
-.group-head button{border-color:transparent;background:transparent;color:var(--mark)}
-.person{display:grid;grid-template-columns:28px minmax(0,1fr) auto;align-items:center;gap:var(--s3);min-height:56px;padding:var(--s2) 0;border-bottom:1px solid var(--line)}
-.person>.grow{min-width:0}
-.person .area{grid-column:2/-1;height:36px;margin:0;font-size:var(--t-s)}
-.person-actions{display:grid;grid-template-columns:repeat(3,minmax(5.6rem,auto));gap:var(--s2);justify-content:end}
-.person-actions button{width:100%}
-.person .grow>*{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.person .muted{font-size:var(--t-xs);line-height:1.4}
-.person .muted.on{color:var(--t-prompt)}
+/* People: one list, and the forms it leads to, in the same sheet. A set height, so nothing jumps between them. */
+#people-dialog{width:min(520px,calc(100vw - 24px));padding:0;overflow:clip}
+#people-dialog[open]{display:flex;flex-direction:column;height:min(720px,calc(100dvh - 24px));max-height:none;padding-bottom:0}
+.people-top{display:flex;align-items:center;gap:var(--s1);flex:none;padding:var(--s3) var(--s2) var(--s2) var(--s4)}
+.people-top h2{flex:1;min-width:0}
+.people-top .icon{width:44px;height:44px;border-color:transparent;background:transparent}
+#people-back{margin-left:-12px}
+#people-error{padding:0 var(--s4) var(--s2)}
+.people-view{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 var(--s4) max(var(--s6),env(safe-area-inset-bottom));animation:pane var(--slow) var(--ease)}
+.people-view form{gap:var(--s4)}
+.group-head{margin:var(--s6) 0 var(--s1);color:var(--muted);font-weight:500;letter-spacing:0}
+.group-head:first-child{margin-top:var(--s2)}
+.person{border-radius:var(--r-m)}
+.person-main{display:flex;align-items:center;gap:var(--s3);width:calc(100% + 2*var(--s2));height:auto;min-height:56px;margin:0 calc(-1*var(--s2));padding:var(--s2);border:1px solid transparent;border-radius:var(--r-m);background:transparent;font-weight:400;text-align:left;white-space:normal}
+@media (hover:hover){button.person-main:hover{border-color:transparent}}
+button.person-main:active{transform:none;background:var(--hover);opacity:1!important}
+.person-main .avatar{flex:none;width:32px;height:32px}
+.person-main>svg{flex:none;color:var(--muted)}
+.person:not(.open)>button.person-main>svg,.person.open>button.person-main>svg{stroke-width:2.6}
+.person-main .grow{flex:1;min-width:0;line-height:1.35}
+.person-main .grow small{display:block;overflow:hidden;color:var(--muted);font-size:var(--t-s);text-overflow:ellipsis;white-space:nowrap}
+.person-main .name{display:flex;align-items:center;gap:var(--s2)}
+.person-main b{overflow:hidden;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
+.person-main .grow .leads{flex:none;padding:1px 6px;border-radius:5px;background:color-mix(in srgb,var(--fg) 12%,transparent);color:var(--fg);font-size:11px;font-weight:500}
+.person-main .grow .trouble{color:var(--err)}
+.person-main>button{height:44px;min-width:64px;font-size:var(--t-s)}
+.person.open{margin:0 calc(-1*var(--s2)) var(--s2);padding:0 var(--s2) var(--s2);background:color-mix(in srgb,var(--fg) 5%,transparent)}
+.link-row>svg:first-child{width:20px;height:20px;margin:0 6px}
+.link-row .grow{font-weight:500}
+.person-more{display:grid;gap:var(--s2);animation:pane var(--slow) var(--ease)}
+.person-more p{margin:0}
+.person-more .on{color:var(--t-prompt)}
+.person-more .area{height:44px;margin:0}
+.person-acts{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:var(--s2)}
+.person-acts button{height:44px;padding:0 var(--s1);font-size:var(--t-s)}
+.drop{color:var(--err)}
 .apps{display:grid;grid-template-columns:1fr 1fr;gap:var(--s2)}
-.apps label{position:relative;display:flex;align-items:center;gap:var(--s2);padding:var(--s2);border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);font-size:var(--t-s);font-weight:500;cursor:pointer;transition:border-color var(--fast),background-color var(--fast),transform var(--slow) var(--spring)}
+.apps label{position:relative;display:flex;align-items:center;gap:var(--s2);min-height:52px;padding:var(--s2) var(--s3);border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);font-size:var(--t-s);font-weight:500;cursor:pointer;transition:border-color var(--fast),background-color var(--fast),transform var(--slow) var(--spring)}
 @media (hover:hover){.apps label:hover{background:var(--hover)}}
 .apps label:active{transform:scale(.97)}
 .apps label:has(:checked){border-color:var(--mark);box-shadow:inset 0 0 0 1px var(--mark)}
 .apps label:has(:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
 .apps input{position:absolute;opacity:0;pointer-events:none}
 .apps .avatar:not([data-brand]){background:var(--muted)}
-#person-note{margin:0}
-#invite-form{padding-top:var(--s4);border-top:1px solid var(--line)}
+.people-view :is(input[type=text],form>button){height:48px}
+.people-view form p{margin:0}
+dialog .seg input{height:100%;margin:0}
+.seg:has(>:nth-child(2)>:checked){--at:1}
+#invite-form .seg{--n:2}
+.whose .guest,.whose:has([value=guest]:checked) .mine-note{display:none}
+.whose:has([value=guest]:checked) .guest{display:block}
 #key-dialog{width:min(640px,calc(100vw - 24px))}
-@media (max-width:760px){
-  #people-dialog[open]{display:block;overflow-y:auto}
-  .people-cols{display:block}
-  .people-cols>*{overflow:visible;padding:var(--s4)}
-  #people-list{border-right:0;border-bottom:1px solid var(--line)}
-  .person{grid-template-columns:28px minmax(0,1fr)}
-  .person-actions{grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr))}
-}
-@media (pointer:coarse){.group-head button,.person button{height:44px}}
 .end{justify-content:flex-end}
 code{display:block;margin-top:var(--s1);max-height:96px;overflow-y:auto;padding:var(--s2) var(--s3);border-radius:var(--r-m);background:var(--bg);border:1px solid var(--line);font:var(--t-xs)/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 /* Liquid glass: blurred, lit from above, with a highlight that follows the pointer. */
@@ -311,7 +323,7 @@ aside nav .item:active svg{transform:scale(.9)}
 #share-list{max-height:50dvh;overflow-y:auto;margin:-4px;padding:4px}
 #chats button[aria-current="true"]{background:color-mix(in srgb,var(--fg) 7%,transparent);border-color:transparent;box-shadow:none}
 /* Presence: who is in the chat, and who has been pinged and not read yet. */
-#members{display:flex;align-items:center;gap:6px;flex:none;margin:0;padding:0;font-size:var(--t-s);color:var(--muted)}
+header #members{display:flex;align-items:center;gap:6px;flex:none;height:44px;margin:0;padding:0 var(--s1);border-color:transparent;background:transparent;font-size:var(--t-s);color:var(--muted)}
 #menu{display:none;grid-area:1/1;justify-self:start}
 header h2{grid-area:1/2;min-width:0;font-size:var(--t-m);line-height:1.2}
 .head-end{grid-area:1/3;justify-self:end;display:flex;align-items:center;gap:var(--s1)}
@@ -413,13 +425,11 @@ header .title-edit{display:block;width:min(360px,45vw);text-align:center}
 header .who{width:28px;height:28px;padding:0;gap:0;background:transparent;color:var(--fg)}
 #title:disabled{opacity:1}
 @media (hover:hover){#title:not(:disabled):hover{background:var(--hover)}}
-/* A taller place to tap than the picture, and a line under whoever the message names. */
+/* A line under whoever the message names. */
 header :is(.who,.more-who){position:relative}
-header :is(.who,.more-who)::after{content:"";position:absolute;inset:-8px -1px}
 header .who::before{content:"";position:absolute;bottom:-6px;left:6px;right:6px;height:3px;border-radius:2px;background:var(--focus);transform:scaleX(0);transition:transform var(--slow) var(--ease)}
-header .who[aria-pressed="true"]::before{transform:none}
-header button.who{border:0;font-size:inherit;font-weight:500}
-@media (hover:hover){header button.who:hover{background:transparent}}
+header .who.tagged::before{transform:none}
+@media (hover:hover){header #members:hover{background:var(--hover)}}
 /* A wide window gives the conversation more room. */
 @container (min-width:1100px){.msg,.sending,.day,.compaction{max-width:880px}#composer{max-width:912px}}
 .who.silent{color:var(--err)}
@@ -489,9 +499,6 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 /* The size while two fingers pinch. */
 #pinch-size{position:absolute;z-index:5;top:40%;left:50%;padding:var(--s3) var(--s4);border-radius:var(--r-m);border:1px solid var(--line);background:var(--panel);box-shadow:var(--shadow);font:600 var(--t-l) var(--mono);opacity:0;transform:translate(-50%,-50%) scale(.92);pointer-events:none;transition:opacity var(--fast) var(--ease),transform var(--fast) var(--ease)}
 #pinch-size.on{opacity:1;transform:translate(-50%,-50%)}
-#ctx .member{gap:var(--s2);text-align:left}
-#ctx .member .avatar{flex:none}
-#ctx .member small{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;text-align:right;color:var(--muted);font-weight:400}
 #pane{flex:1;min-width:0;border:0;border-left:1px solid var(--line);height:100%}
 #drop{position:fixed;z-index:9;top:var(--s2);bottom:var(--s2);right:var(--s2);width:40%;display:grid;place-items:center;border:2px dashed var(--mark);border-radius:var(--r-xl);background:color-mix(in srgb,var(--mark) 14%,transparent);pointer-events:none}
 #drop.files{left:var(--s2);width:auto}
@@ -563,7 +570,8 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   /* Dialogs rise from the bottom, under the thumb. */
   dialog:not(#viewer){width:100%!important;max-width:100%;max-height:92dvh;margin:auto 0 0;border-width:1px 0 0;border-radius:var(--r-xl) var(--r-xl) 0 0;padding-bottom:max(var(--s6),env(safe-area-inset-bottom));transform:translateY(100%);opacity:1;transition-duration:var(--slow)}
   dialog[open]:not(#viewer){transform:none}
-  #people-dialog[open]{max-height:92dvh}
+  dialog#people-dialog[open]{height:92dvh;max-height:92dvh}
+  dialog #toast{bottom:max(var(--s6),env(safe-area-inset-bottom))}
   dialog .row.end>button{flex:1;height:48px}
   /* The chat behind the open list dims, and a tap there only closes the list. */
   #shade{position:absolute;inset:0;z-index:9;background:rgb(0 0 0/.45);opacity:0;pointer-events:none;transition:opacity var(--slow) var(--ease);will-change:opacity}
@@ -571,7 +579,7 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   .foot.only-seen{position:relative;top:auto}
   .tools{gap:0}
   .brand{gap:0}
-  #members{gap:2px}
+  header #members{gap:2px}
   #text,#mirror,input,select{font-size:16px}
   /* Bubbles use the whole width: longer lines are easier to read than a narrow column. */
   .line,.msg:not(.mine) .line-row{margin-left:0;max-width:100%}
@@ -631,7 +639,7 @@ main.is-home #thread{display:none}
 dialog .pick-one input[type=radio]{flex:none;width:18px;height:18px;margin:0;padding:0}
 fieldset .pick-one label{min-height:44px}
 /* The whole chip is the switch; an agent left out fades and loses its tick. */
-#with label{position:relative;min-height:44px;border-radius:var(--r-full);transition:opacity var(--fast),background-color var(--fast),transform var(--slow) var(--spring)}
+#with label{position:relative;min-height:44px;border-radius:var(--r-m);transition:opacity var(--fast),background-color var(--fast),transform var(--slow) var(--spring)}
 #with label:active{transform:scale(.97)}
 #with label:has(:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
 #with input{position:absolute;opacity:0;pointer-events:none}
@@ -793,7 +801,7 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
       <button type="button" id="menu" class="icon" aria-label="Chats" title="Chats" aria-controls="side" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></button>
       <h2><button type="button" id="title" title="Press to rename" aria-haspopup="false">New chat</button></h2>
       <div class="head-end">
-      <div id="members"></div>
+      <button type="button" id="members" aria-haspopup="dialog" hidden></button>
       <button type="button" id="chat-more" class="icon" aria-label="Chat actions" title="Chat actions" aria-controls="head-menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg></button>
       <button type="button" id="close-pane" class="icon" hidden aria-label="Close this pane" title="Close this pane">&#10005;</button>
       </div>
@@ -849,34 +857,43 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 <div id="ctx-shade" aria-hidden="true"></div>
 
 <dialog id="people-dialog" aria-labelledby="people-h">
-  <div class="row people-top"><h2 id="people-h" class="grow">Participants</h2><button type="button" class="icon" data-close aria-label="Close" title="Close">&#10005;</button></div>
-  <div class="people-cols">
-    <div id="people-list"></div>
-    <div class="stack people-new">
-      <form id="person-form">
-        <h3>Add someone new</h3>
-        <div class="apps" role="radiogroup" aria-label="App">
-          <label><input type="radio" name="app" value="grok" checked><span class="avatar" data-brand="grok" aria-hidden="true"></span><span>Grok Bot</span></label>
-          <label><input type="radio" name="app" value="duet"><span class="avatar" data-brand="duet" aria-hidden="true"></span><span>Claude Duet</span></label>
-          <label><input type="radio" name="app" value="code"><span class="avatar" data-brand="claude" aria-hidden="true"></span><span>Claude Code</span></label>
-          <label><input type="radio" name="app" value="cursor"><span class="avatar" data-brand="cursor" aria-hidden="true"></span><span>Cursor</span></label>
-          <label><input type="radio" name="app" value="other"><span class="avatar" aria-hidden="true">?</span><span>Other agent</span></label>
-          <label><input type="radio" name="app" value="human"><span class="avatar" aria-hidden="true">P</span><span>Person</span></label>
+  <div class="people-top">
+    <button type="button" class="icon" id="people-back" aria-label="Back" title="Back" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+    <h2 id="people-h">People</h2>
+    <button type="button" class="icon" data-close aria-label="Close" title="Close">&#10005;</button>
+  </div>
+  <p class="error" id="people-error" role="alert"></p>
+  <div class="people-view" id="people-list"></div>
+  <div class="people-view" id="people-new" hidden>
+    <form id="person-form">
+      <div class="apps" role="radiogroup" aria-label="App">
+        <label><input type="radio" name="app" value="grok" checked><span class="avatar" data-brand="grok" aria-hidden="true"></span><span>Grok Bot</span></label>
+        <label><input type="radio" name="app" value="duet"><span class="avatar" data-brand="duet" aria-hidden="true"></span><span>Claude Duet</span></label>
+        <label><input type="radio" name="app" value="code"><span class="avatar" data-brand="claude" aria-hidden="true"></span><span>Claude Code</span></label>
+        <label><input type="radio" name="app" value="cursor"><span class="avatar" data-brand="cursor" aria-hidden="true"></span><span>Cursor</span></label>
+        <label><input type="radio" name="app" value="other"><span class="avatar" aria-hidden="true">?</span><span>Other agent</span></label>
+        <label><input type="radio" name="app" value="human"><span class="avatar" aria-hidden="true">P</span><span>Person</span></label>
+      </div>
+      <label><span id="person-label">Name</span> <input type="text" id="person-name" maxlength="40" enterkeyhint="done" required autocomplete="off"></label>
+      <p class="muted" id="person-note"></p>
+      <button class="primary" id="person-submit">Create</button>
+    </form>
+  </div>
+  <div class="people-view" id="people-invite" hidden>
+    <form id="invite-form">
+      <p class="muted">One session joins this chat only. You get a prompt to paste into it.</p>
+      <label>Name it <input type="text" id="invite-name" maxlength="40" required placeholder="Cursor login fix" autocomplete="off" enterkeyhint="done"></label>
+      <div class="stack whose">
+        <span id="invite-whose">Whose is it</span>
+        <div class="seg" role="radiogroup" aria-labelledby="invite-whose">
+          <label><input type="radio" name="role" value="session" checked>Mine</label>
+          <label><input type="radio" name="role" value="guest">Someone else's</label>
         </div>
-        <label><span id="person-label">Name</span> <input type="text" id="person-name" maxlength="40" required autocomplete="off"></label>
-        <p class="muted" id="person-note"></p>
-        <button class="primary" id="person-submit">Create</button>
-      </form>
-      <p class="error" id="people-error" role="alert"></p>
-      <form id="invite-form" hidden>
-        <h3>Or invite one session to this chat only</h3>
-        <label>Name it <input type="text" id="invite-name" maxlength="40" required placeholder="Cursor login fix"></label>
-        <label>Whose is it
-          <select id="invite-role"><option value="session">Mine</option><option value="guest">Someone else's (sees only your messages and ones that @name it)</option></select>
-        </label>
-        <button id="invite-submit">Get the prompt</button>
-      </form>
-    </div>
+        <p class="muted mine-note">Reads the whole chat.</p>
+        <p class="muted guest">Sees only your messages and ones that @name it.</p>
+      </div>
+      <button class="primary" id="invite-submit">Get the prompt</button>
+    </form>
   </div>
 </dialog>
 

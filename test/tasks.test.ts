@@ -37,6 +37,29 @@ describe("tasks and leaders", () => {
   });
   afterEach(() => spy.mockRestore());
 
+  it("Owner takes someone out of one chat, with their role and pending wakes, but not mid-task", async () => {
+    const out = (name: string, key = ADMIN) => call(`/api/chats/${chat.id}/participants/${name}`, key, { method: "DELETE" });
+    const elsewhere = await open(ADMIN, [other.name]);
+    expect((await out(other.name, lead.key)).status).toBe(403);
+    const task = await propose();
+    await yes(task.message_id);
+    expect(await code(await out(other.name))).toBe("busy");
+    expect((await post(`/tasks/${task.id}`, ADMIN, { action: "stop" })).status).toBe(200);
+
+    await call(`/api/chats/${chat.id}`, ADMIN, { method: "PATCH", json: { leader: other.name } });
+    await call(`/api/chats/${chat.id}/areas`, ADMIN, { method: "PUT", json: { name: other.name, area: "Prices" } });
+    await send(chat.id, ADMIN, `@${other.name} hello`);
+    spy.mockClear();
+    const gone = await out(other.name.toUpperCase());
+    expect(gone.status).toBe(200);
+    expect((await gone.json<{ chat: object }>()).chat).toMatchObject({ participants: [lead.name], leader: "", areas: {} });
+    await flushWakes();
+    expect(wakes(other.name)).toEqual([]);
+    expect((await send(chat.id, other.key, "still here?")).status).toBe(404);
+    expect((await send(elsewhere.id, other.key, "hi")).status).toBe(201);
+    expect((await out(other.name)).status).toBe(404);
+  });
+
   it("start nothing before Yes, then run each step in its own wake with the last result", async () => {
     const task = await propose();
     await flushWakes();

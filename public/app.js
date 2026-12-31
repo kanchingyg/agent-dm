@@ -293,7 +293,7 @@ async function refreshChats() {
   }
 }
 
-const timeOf = (d) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const timeOf = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const when = (iso) => {
   const d = new Date(iso);
   return d.toDateString() === new Date().toDateString()
@@ -443,6 +443,8 @@ function toast(text, undo) {
   const node = $("toast");
   const hide = () => { node.hidden = true; };
   node.replaceChildren(text, ...(undo ? [el("button", { type: "button", textContent: "Undo", onclick: () => { hide(); undo(); } })] : []));
+  // An open sheet makes everything outside it untouchable, so the toast goes inside.
+  ([...document.querySelectorAll("dialog[open]")].at(-1) || document.body).append(node);
   node.hidden = false;
   node.dataset.wait = undo ? "6000" : "2200";
   toastTimer = setTimeout(hide, Number(node.dataset.wait));
@@ -983,12 +985,12 @@ function headerNames() {
 function paintBusy() {
   const busy = busyNames();
   const names = headerNames();
-  const shown = [...$("members").querySelectorAll(".who")].map((node) => node.dataset.name);
-  if (shown.join() !== names.slice(0, 4).join()) {
+  const shown = [...$("members").querySelectorAll(".who")];
+  if (shown.map((node) => node.dataset.name).join() !== names.slice(0, 4).join()) {
     renderHeader();
     return;
   }
-  for (const node of $("members").querySelectorAll(".who")) {
+  for (const node of shown) {
     const name = node.dataset.name;
     const p = people.get(name);
     node.classList.toggle("busy", busy.has(name));
@@ -1003,7 +1005,7 @@ function paintBusy() {
 function whoTitle(name) {
   const p = people.get(name);
   const area = areaOf(name);
-  return "Press to mention, again to take it out. " + (area ? area + ". " : "") + (p?.silent ? "Pinged three times and never read: check its webhook or routine" : isPinged(name) ? "Pinged, has not read yet" : p?.wakes ? "Wakes on new messages" : name);
+  return name + ": " + (area ? area + ". " : "") + (p?.silent ? "Pinged three times and never read: check its webhook or routine" : isPinged(name) ? "Pinged, has not read yet" : p?.wakes ? "Wakes on new messages" : p?.kind === "human" ? "Person" : "Must be told to check");
 }
 
 function renderHeader() {
@@ -1023,20 +1025,19 @@ function renderHeader() {
   if (have.map((node) => node.dataset.name).join() !== shown.join() || Boolean(more) !== extra.length > 0) {
     const kept = new Map(have.map((node) => [node.dataset.name, node]));
     members.replaceChildren(...shown.map((name) => {
-      const node = kept.get(name) || el("button", { type: "button", className: "who", onclick: () => tag(name) }, avatar(name));
+      const node = kept.get(name) || el("span", { className: "who" }, avatar(name));
       node.dataset.name = name;
-      node.title = whoTitle(name);
-      node.setAttribute("aria-label", "Mention " + name);
       return node;
-    }), ...(extra.length ? [more || el("button", { type: "button", className: "more-who", ariaHasPopup: "menu", onclick: showMembers })] : []));
-  } else {
-    for (const node of have) node.title = whoTitle(node.dataset.name);
+    }), ...(extra.length ? [more || el("span", { className: "more-who" })] : []));
   }
-  const extraButton = members.querySelector(".more-who");
-  if (extraButton) {
-    extraButton.textContent = "+" + extra.length;
-    extraButton.title = extra.join(", ");
-    extraButton.setAttribute("aria-label", extra.length + " more: " + extra.join(", "));
+  for (const node of members.querySelectorAll(".who")) node.title = whoTitle(node.dataset.name);
+  members.hidden = !chat;
+  if (chat && !names.length) members.replaceChildren(el("span", { className: "more-who", textContent: "+" }));
+  members.setAttribute("aria-label", names.length ? "People: " + new Intl.ListFormat("en").format(names) : "Add people");
+  const extraNode = members.querySelector(".more-who");
+  if (extraNode && extra.length) {
+    extraNode.textContent = "+" + extra.length;
+    extraNode.title = extra.join(", ");
   }
   paintBusy();
   paintTagged();
@@ -1064,45 +1065,7 @@ function paintTagged() {
   const nodes = $("members").querySelectorAll(".who");
   if (!nodes.length) return;
   const tagged = taggedNames();
-  for (const node of nodes) node.setAttribute("aria-pressed", String(tagged.has(node.dataset.name)));
-}
-
-// A tap on someone names them in the message, and a second tap takes the name out.
-function tag(name) {
-  buzz();
-  const box = $("text");
-  if (!taggedNames().has(name)) {
-    // Half a name is finished by the tap. A whole one, or text after it, stays.
-    const typed = typedMention();
-    const half = typed && !properName(typed.query.trim()) && [...people.keys()].some((n) => n.toLowerCase().includes(typed.query));
-    return mention(name, half ? typed.from : box.selectionStart).then(keepDraft);
-  }
-  const parts = box.value.split(mentionPattern());
-  parts.forEach((part, i) => {
-    if (!isTag(part, i) || properName(part.slice(1)) !== name) return;
-    parts[i] = "";
-    parts[i + 1] = parts[i + 1].replace(/^ /, "");
-  });
-  box.value = parts.join("");
-  box.focus();
-  resizeText();
-  showChoices();
-  keepDraft();
-}
-
-// Everyone here, for a tap: the row in the header has room for four.
-function showMembers() {
-  const tagged = taggedNames();
-  const { left, bottom } = $("members").getBoundingClientRect();
-  popup(left, bottom + 8, [
-    ...headerNames().map((name) => {
-      const button = el("button", { type: "button", role: "menuitemcheckbox", className: "member", ariaChecked: String(tagged.has(name)), onclick: () => { closeCtx(); tag(name); } },
-        avatar(name), el("span", { textContent: name }), el("small", { textContent: tagged.has(name) ? "Mentioned" : areaOf(name) }));
-      return button;
-    }),
-    el("hr"),
-    el("button", { type: "button", role: "menuitem", textContent: "Add or manage people", onclick: () => { closeCtx(); showPeople(currentId); } }),
-  ], "sheet");
+  for (const node of nodes) node.classList.toggle("tagged", tagged.has(node.dataset.name));
 }
 
 const placeholder = (text) => el("p", { className: "empty", textContent: text });
@@ -3175,38 +3138,59 @@ async function guard(control, errorId, action) {
   }
 }
 
-async function addToChat(chatId, name) {
-  const { chat } = await api(chatUrl(chatId, "/participants"), { method: "POST", body: { name } });
+function keepChat({ chat }) {
   chats = chats.map((c) => (c.id === chat.id ? chat : c));
   renderChats();
   renderHeader();
+  return chat;
+}
+
+async function addToChat(chatId, name) {
+  keepChat(await api(chatUrl(chatId, "/participants"), { method: "POST", body: { name } }));
   refreshChats();
 }
 
 // null when the dialog is used only to manage participants.
 let dialogChat = null;
+let openRow = ""; // whose row shows its controls
+const chatOf = (id) => chats.find((c) => c.id === id);
 
 async function renderPeople() {
-  const list = await loadPeople();
-  setPeople(list);
-  const members = chats.find((c) => c.id === dialogChat)?.participants || [];
-  const groups = new Map(GROUPS.map(([id]) => [id, []]));
-  for (const p of list) groups.get(groupOf(p)).push(p);
-  $("people-list").replaceChildren(...GROUPS.flatMap(([id, title, add]) => {
-    const inGroup = groups.get(id);
-    if (!inGroup.length) return [];
-    return [
-      el("div", { className: "group-head" }, el("span", { textContent: title }),
-        ...(add ? [el("button", { type: "button", textContent: add, onclick: () => pickApp(id) })] : [])),
-      ...inGroup.map((p) => personRow(p, members, title)),
-    ];
-  }));
-  if (!list.length) $("people-list").append(el("p", { className: "muted", textContent: "Nobody yet. Pick an app to add your first agent." }));
+  setPeople(await loadPeople());
+  paintPeople();
+}
+
+function paintPeople() {
+  // A list that arrives while someone types what an agent does would take the box away.
+  if (document.activeElement?.matches("#people-list .area")) return;
+  const focused = document.activeElement?.closest?.("#people-list .person")?.dataset.name;
+  const list = [...people.values()];
+  const head = (textContent) => el("h3", { className: "group-head", textContent });
+  const chat = chatOf(dialogChat);
+  if (chat) {
+    // The leader first, then in the order they joined.
+    const here = chat.participants.map((name) => people.get(name)).filter(Boolean).sort((a, b) => (b.name === chat.leader) - (a.name === chat.leader));
+    const others = list.filter((p) => !p.seat && !chat.participants.includes(p.name));
+    $("people-list").replaceChildren(
+      head("In this chat" + (here.length ? " · " + here.length : "")),
+      ...(here.length ? here.map((p) => personRow(p, chat)) : [el("p", { className: "muted", textContent: "Nobody yet. Add someone below." })]),
+      ...(others.length ? [head("Add"), ...others.map((p) => addRow(p, chat))] : []),
+      head("New"),
+      linkRow("New agent or person", "M12 5v14M5 12h14", "new"),
+      linkRow("Invite one session", "M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1", "invite"));
+  } else {
+    const groups = new Map(GROUPS.map(([id]) => [id, []]));
+    for (const p of list) groups.get(groupOf(p)).push(p);
+    $("people-list").replaceChildren(
+      linkRow("New agent or person", "M12 5v14M5 12h14", "new"),
+      ...GROUPS.flatMap(([id, title]) => (groups.get(id).length ? [head(title), ...groups.get(id).map((p) => personRow(p, null))] : [])));
+  }
+  if (focused) $("people-list").querySelector('.person[data-name="' + CSS.escape(focused) + '"] button')?.focus({ preventScroll: true });
 }
 
 const GROUPS = [
-  ["grok", "Grok Bot", "+ Add a bot"],
-  ["duet", "Claude Duet", "+ Add a channel"],
+  ["grok", "Grok Bot"],
+  ["duet", "Claude Duet"],
   ["claude", "Claude"],
   ["cursor", "Cursor"],
   ["other", "Other agents"],
@@ -3215,17 +3199,57 @@ const GROUPS = [
 ];
 const groupOf = (p) => (p.seat ? "seat" : p.kind === "human" ? "human" : brandOf(p.name) || "other");
 
-function personRow(p, members, group) {
-  const label = p.seat ? "" : labelOf(p.name);
-  const state = p.seat ? { session: "Your session", guest: "Guest" }[p.seat]
-    : p.kind === "human" ? "Person" : [p.wake_retry_at ? "Rate limited until " + when(p.wake_retry_at) : p.next_wake_at ? "next wake " + clock(p.next_wake_at) : p.wake_failed ? "Wake failed, retrying" : p.silent ? "Pinged, no answer" : p.wakes ? "Wakes on new messages" : "Must be told to check", p.wake_gap_min ? "automatic pause " + p.wake_gap_min + " min" : ""].filter(Boolean).join(" · ");
-  const actions = el("div", { className: "person-actions" });
-  const row = el("div", { className: "person" }, avatar(p.name),
-    el("div", { className: "grow" }, el("span", { textContent: p.name, title: p.name }),
-      el("span", { className: "muted" + (p.wakes && !p.silent ? " on" : ""), textContent: [state, label === group ? "" : label].filter(Boolean).join(" · ") })),
-    actions);
-  const button = (textContent, onclick, props = {}) => actions.append(el("button", { type: "button", textContent, onclick, ariaLabel: textContent + ": " + p.name, ...props }));
-  const drop = (verb) => button(verb, async (e) => {
+// Under a name only what is worth knowing at a glance: trouble first, then what it does here, then its app.
+const troubleOf = (p) => (p.kind !== "agent" || p.seat ? "" : p.wake_retry_at ? "Rate limited until " + when(p.wake_retry_at) : p.wake_failed ? "Wake failed, retrying" : p.silent ? "Pinged, no answer" : p.wakes ? "" : "Must be told to check");
+const appName = (p) => (p.seat ? { session: "Your session", guest: "Guest" }[p.seat] : p.kind === "human" ? "Person" : p.label || { grok: "Grok Bot", duet: "Claude Duet", claude: "Claude", cursor: "Cursor" }[brandOf(p.name)] || "Agent");
+const stateOf = (p) => (p.kind !== "agent" || p.seat ? "" : [troubleOf(p) || (p.next_wake_at ? "Next wake " + clock(p.next_wake_at) : "Wakes on new messages"), p.wake_gap_min ? "automatic pause " + p.wake_gap_min + " min" : ""].filter(Boolean).join(" · "));
+
+const subOf = (p, chat) => (dialogChat ? [troubleOf(p), chat?.areas?.[p.name] || appName(p)].filter(Boolean).join(" · ") : stateOf(p) || appName(p));
+
+function who(p, chat) {
+  return [avatar(p.name), el("span", { className: "grow" },
+    el("span", { className: "name" }, el("b", { textContent: p.name }), ...(chat?.leader === p.name ? [el("small", { className: "leads", textContent: "Leader" })] : [])),
+    el("small", { className: p.wake_failed || p.silent || p.wake_retry_at ? "trouble" : "", textContent: subOf(p, chat) }))];
+}
+
+function addRow(p, chat) {
+  const row = el("div", { className: "person" }, el("div", { className: "person-main" }, ...who(p, null),
+    el("button", { type: "button", textContent: "Add", ariaLabel: "Add " + p.name, onclick: (e) => guard(e.currentTarget, "people-error", async () => {
+      await addToChat(chat.id, p.name);
+      buzz();
+      paintPeople();
+    }) })));
+  row.dataset.name = p.name;
+  return row;
+}
+
+const linkRow = (label, path, view) => el("button", { type: "button", className: "person-main link-row", onclick: () => showView(view) }, svg(path), el("span", { className: "grow", textContent: label }), svg("m9 6 6 6-6 6"));
+
+// One line each. A tap opens its controls under it, one at a time.
+function personRow(p, chat) {
+  const open = openRow === p.name;
+  const row = el("div", { className: "person" + (open ? " open" : "") });
+  row.dataset.name = p.name;
+  const main = el("button", { type: "button", className: "person-main", ariaExpanded: String(open), onclick: () => {
+    const before = $("people-list").querySelector(".person.open");
+    openRow = openRow === p.name ? "" : p.name;
+    if (before && before !== row) before.replaceWith(personRow(people.get(before.dataset.name) || p, chat && chatOf(chat.id)));
+    const next = personRow(people.get(p.name) || p, chat && chatOf(chat.id));
+    row.replaceWith(next);
+    next.firstElementChild.focus({ preventScroll: true });
+    next.scrollIntoView({ block: "nearest" });
+  } }, ...who(p, chat), svg("M5 12h.01M12 12h.01M19 12h.01"));
+  row.append(main);
+  if (open) row.append(personMore(p, chat));
+  return row;
+}
+
+function personMore(p, chat) {
+  const agent = p.kind === "agent" && !p.seat;
+  const acts = el("div", { className: "person-acts" });
+  const button = (textContent, onclick, className = "") => acts.append(el("button", { type: "button", className, textContent, onclick, ariaLabel: textContent + ": " + p.name }));
+  const act = (run) => (e) => guard(e.currentTarget, "people-error", run);
+  const revoke = (verb) => button(verb, async (e) => {
     const control = e.currentTarget;
     if (!(await ask({ title: verb + " " + p.name + "?", text: "Its key stops working. Chat history stays.", yes: verb, danger: true }))) return;
     guard(control, "people-error", async () => {
@@ -3233,55 +3257,70 @@ function personRow(p, members, group) {
       await renderPeople();
       refreshChats();
     });
+  }, "drop");
+  if (chat && chat.id === currentId) button("Mention", () => {
+    $("people-dialog").close();
+    if (taggedNames().has(p.name)) $("text").focus();
+    else mention(p.name, $("text").selectionStart).then(keepDraft);
   });
-  if (p.seat) {
-    drop("Remove");
-    return row;
+  if (chat && agent && p.wakes) {
+    const leads = chat.leader === p.name;
+    button(leads ? "Stop leading" : "Make leader", act(async () => {
+      keepChat(await api(chatUrl(chat.id), { method: "PATCH", body: { leader: leads ? "" : p.name } }));
+      paintPeople();
+    }));
   }
-  // Adding to a chat needs one button; keys and pings are managed from the sidebar.
-  if (dialogChat) {
-    const inChat = members.includes(p.name);
-    button(inChat ? "In this chat" : "Add", (e) => guard(e.currentTarget, "people-error", async () => {
-      await addToChat(dialogChat, p.name);
-      await renderPeople();
-    }), { disabled: inChat });
-    if (p.kind === "agent" && !p.wakes) button("Set up pings", () => showHook(p.name));
-    if (inChat && p.kind === "agent" && p.wakes) {
-      const leads = chats.find((c) => c.id === dialogChat)?.leader === p.name;
-      button(leads ? "Leader" : "Make leader", (e) => guard(e.currentTarget, "people-error", async () => {
-        const { chat } = await api(chatUrl(dialogChat), { method: "PATCH", body: { leader: leads ? "" : p.name } });
-        chats = chats.map((c) => (c.id === chat.id ? chat : c));
-        await renderPeople();
-      }), { ariaPressed: String(leads), title: leads ? "Tap to remove. Without a leader, everyone wakes." : "Only the leader wakes when you name nobody." });
-    }
-    if (inChat && p.kind === "agent") row.append(areaBox(p.name));
-    return row;
-  }
-  if (p.kind === "agent") button(p.wakes ? "Pings" : "Set up pings", () => showHook(p.name));
-  else actions.append(el("span"));
-  button("New key", async (e) => {
+  if (agent && (!chat || !p.wakes)) button(p.wakes ? "Pings" : "Set up pings", () => showHook(p.name));
+  if (!chat && !p.seat) button("New key", async (e) => {
     const control = e.currentTarget;
     if (!(await ask({ title: "Make a new key for " + p.name + "?", text: "The old key stops working.", yes: "Make new key" }))) return;
     guard(control, "people-error", async () => {
       showKey(await api("/api/participants/" + encodeURIComponent(p.name) + "/key", { method: "POST" }), appOf(p));
     });
   });
-  drop("Delete");
-  return row;
+  if (p.seat) revoke("Remove");
+  else if (chat) button("Remove", act(() => takeOut(p.name, chat.id)), "drop");
+  else revoke("Delete");
+  const state = stateOf(p);
+  return el("div", { className: "person-more" },
+    // Only what the line above does not say already.
+    ...(chat && state && state !== troubleOf(p) ? [el("p", { className: "muted" + (p.wakes && !troubleOf(p) ? " on" : ""), textContent: state })] : []),
+    ...(chat && agent ? [areaBox(p.name, chat.id)] : []), acts);
+}
+
+// Out of this chat at once, and back with the same role on Undo.
+async function takeOut(name, chatId) {
+  const { leader, areas } = chatOf(chatId);
+  keepChat(await api(chatUrl(chatId, "/participants/" + encodeURIComponent(name)), { method: "DELETE" }));
+  openRow = "";
+  paintPeople();
+  toast(name + " is out of this chat", async () => {
+    try {
+      await addToChat(chatId, name);
+      if (areas?.[name]) keepChat(await api(chatUrl(chatId, "/areas"), { method: "PUT", body: { name, area: areas[name] } }));
+      if (leader === name) keepChat(await api(chatUrl(chatId), { method: "PATCH", body: { leader: name } }));
+    } catch (err) {
+      $($("people-dialog").open ? "people-error" : "status").textContent = describe(err);
+    }
+    if ($("people-dialog").open) paintPeople();
+  });
 }
 
 // Saved on leaving the box or on Enter. Empty means no area.
-function areaBox(name) {
-  const chatId = dialogChat;
-  const areas = () => chats.find((c) => c.id === chatId)?.areas || {};
-  const box = el("input", { className: "area", value: areas()[name] || "", maxLength: 120, placeholder: "Responsible for…", ariaLabel: "What " + name + " is responsible for here", autocomplete: "off" });
+function areaBox(name, chatId) {
+  const box = el("input", { className: "area", value: chatOf(chatId)?.areas?.[name] || "", maxLength: 120, placeholder: "Responsible for…", ariaLabel: "What " + name + " is responsible for here", autocomplete: "off", enterKeyHint: "done" });
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); box.blur(); } });
+  // Typed and put back as it was: nothing to lose, so the sheet can close again.
+  box.addEventListener("blur", () => { if (box.value.trim() === (chatOf(chatId)?.areas?.[name] || "")) delete $("people-dialog").dataset.dirty; });
   box.addEventListener("change", async () => {
     $("people-error").textContent = "";
+    const area = box.value.trim();
     try {
-      const { chat } = await api(chatUrl(chatId, "/areas"), { method: "PUT", body: { name, area: box.value.trim() } });
-      chats = chats.map((c) => (c.id === chat.id ? chat : c));
-      renderHeader();
+      const chat = keepChat(await api(chatUrl(chatId, "/areas"), { method: "PUT", body: { name, area } }));
+      if (box.value.trim() === area) delete $("people-dialog").dataset.dirty;
+      const sub = box.closest(".person")?.querySelector(".person-main small:not(.leads)");
+      const p = people.get(name);
+      if (sub && p) sub.textContent = subOf(p, chat);
     } catch (err) {
       $("people-error").textContent = describe(err);
     }
@@ -3305,12 +3344,6 @@ function appOf(p) {
   return /code/i.test(p.name + " " + (p.label || "")) ? "code" : "duet";
 }
 const pickedApp = () => $("person-form").elements.app.value;
-
-function pickApp(app) {
-  $("person-form").elements.app.value = app;
-  showApp();
-  $("person-name").focus();
-}
 
 function showApp() {
   const app = APPS[pickedApp()];
@@ -3346,20 +3379,38 @@ $("hook-remove").addEventListener("click", (e) => guard(e.currentTarget, "hook-e
   $("hook-dialog").close();
 }));
 
+// The list, and the two forms it leads to, one at a time in the same sheet.
+let peopleView = "list";
+function showView(to) {
+  const from = peopleView;
+  peopleView = to;
+  for (const id of ["list", "new", "invite"]) $("people-" + id).hidden = id !== to;
+  $("people-back").hidden = to === "list";
+  $("people-h").textContent = to === "new" ? "New agent or person" : to === "invite" ? "Invite one session" : dialogChat ? "People" : "Participants and keys";
+  $("people-error").textContent = "";
+  delete $("people-dialog").dataset.dirty;
+  $("people-" + to).style.setProperty("--from", from === to ? "0px" : to === "list" ? "-24px" : "24px");
+  if (from === to) return;
+  if (to === "list") $("people-list").querySelector(".link-row")?.focus({ preventScroll: true });
+  else if (matchMedia("(pointer: coarse)").matches) $("people-back").focus();
+  else $("people-" + to).querySelector("input[type=text]").focus();
+}
+
 function showPeople(chatId) {
   dialogChat = chatId;
+  openRow = "";
+  peopleView = "list";
   $("person-form").reset();
-  showApp();
-  $("people-error").textContent = "";
-  $("people-list").replaceChildren(skeleton());
-  $("people-h").textContent = chatId ? "Add to this chat" : "Participants and keys";
-  $("person-submit").textContent = chatId ? "Create and add" : "Create";
   $("invite-form").reset();
-  $("invite-form").hidden = !chatId;
+  showApp();
+  showView("list");
+  $("person-submit").textContent = chatId ? "Create and add" : "Create";
+  if (people.size) paintPeople(); // what is known now, at once
+  else $("people-list").replaceChildren(skeleton());
+  $("people-list").scrollTop = 0;
   $("people-dialog").showModal();
-  if (!matchMedia("(pointer: coarse)").matches) $("person-name").focus();
   renderPeople().catch((err) => {
-    $("people-list").replaceChildren();
+    if (!people.size) $("people-list").replaceChildren();
     $("people-error").textContent = describe(err);
   });
 }
@@ -3375,6 +3426,7 @@ function createPerson(event) {
     try {
       if (chatId) await addToChat(chatId, made.participant.name);
     } finally {
+      showView("list");
       await renderPeople();
     }
   });
@@ -3493,9 +3545,10 @@ function createInvite(event) {
   const chat = chats.find((c) => c.id === dialogChat);
   if (!chat) return;
   guard($("invite-submit"), "people-error", async () => {
-    const made = await api(chatUrl(chat.id, "/invites"), { method: "POST", body: { name: $("invite-name").value.trim(), role: $("invite-role").value } });
+    const made = await api(chatUrl(chat.id, "/invites"), { method: "POST", body: { name: $("invite-name").value.trim(), role: $("invite-form").elements.role.value } });
     $("invite-form").reset();
     showRows("Invite for " + made.name, [{ label: "Paste this into the new session", value: invitePrompt(made, chat), button: "Copy prompt" }]);
+    showView("list");
     await renderPeople();
     refreshChats();
   });
@@ -3832,6 +3885,7 @@ const typedPanes = () => [...(panel?.panes.values() ?? [])].map((pane) => pane.n
 document.addEventListener("input", (e) => { const box = e.target.closest(".pane, dialog"); if (box) box.dataset.dirty = "1"; });
 document.addEventListener("close", (e) => {
   delete e.target.dataset.dirty;
+  if (e.target.contains($("toast"))) document.body.append($("toast"));
   if (e.target.id === "reader") for (const node of typedPanes()) delete node.dataset.dirty;
 }, true);
 addEventListener("pointerdown", (e) => {
@@ -3855,6 +3909,10 @@ onDrag(document, (target) => {
 });
 
 $("invite-form").addEventListener("submit", createInvite);
+$("members").addEventListener("click", () => { closeHeadMenu(); showPeople(currentId); });
+$("people-back").addEventListener("click", () => showView("list"));
+// Escape and Android's back leave a form for the list before they close the sheet.
+$("people-dialog").addEventListener("cancel", (e) => { if (e.target === $("people-dialog") && peopleView !== "list") { e.preventDefault(); showView("list"); } });
 $("logs").addEventListener("click", showLogs);
 $("log-back").addEventListener("click", showLogs);
 $("log-setup").addEventListener("click", setUpRecording);
