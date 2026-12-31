@@ -493,22 +493,15 @@ function showMenu(c, x, y, fromHeader = false) {
     el("button", { type: "button", role: "menuitem", className, textContent: label, onclick: () => { closeCtx(); closeHeadMenu(); run(); } });
   if (fromHeader) {
     closeCtx();
-    const tile = (label, name, path, run) =>
-      el("button", { type: "button", role: "menuitem", ariaLabel: name, onclick: () => { closeHeadMenu(); run(); } }, svg(path), label);
+    const tile = (label, path, run) =>
+      el("button", { type: "button", onclick: () => { closeHeadMenu(); run(); } }, svg(path), label);
     const acts = c ? [
-      tile("People", "Add participant", "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75", () => showPeople(c.id)),
-      tile("Context", "Chat context", "M5 6h14M5 12h14M5 18h9", () => editContext(c)),
-      tile("Memory", "Context size, summary and facts", "M4 5h16M4 10h16M4 15h9M16 17l2 2 4-4", () => openMemory(c)),
-      tile("Folder", "Shared files and photos", "M4 7h6l2 2h8v10H4z", () => openFolder(c)),
-      tile("Transcript", "Open transcript", "M6 3h8l4 4v14H6zM9 12h6M9 16h6", () => openTranscript(c)),
-      tile("Save", "Download as Markdown", "M12 4v12M7 11l5 5 5-5M5 20h14", () => downloadChat(c)),
-    ] : [tile("New chat", "New chat", "M12 5v14M5 12h14", startNewChat)];
-    const dark = document.documentElement.dataset.theme === "dark";
-    acts.push(
-      tile("Text size", "Text size", "M3 19 8 6l5 13M5 15h6M15 19l3-8 3 8M16 16.5h4", () => showTypeSize(true)),
-      tile(dark ? "Light" : "Dark", dark ? "Light theme" : "Dark theme", dark ? "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5" : "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z", () => $("theme").click()),
-    );
-    $("head-menu").firstElementChild.replaceChildren(el("div", { className: "head-acts" }, ...acts));
+      tile("People", "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75", () => showPeople(c.id)),
+      tile("Context", TABS[0].path, () => openPanel(c)),
+    ] : [tile("New chat", "M12 5v14M5 12h14", startNewChat)];
+    // Fingers pinch the chat instead.
+    if (matchMedia("(pointer:fine)").matches) acts.push(tile("Text size", "M3 19 8 6l5 13M5 15h6M15 19l3-8 3 8M16 16.5h4", () => showTypeSize(true)));
+    $("head-menu").firstElementChild.replaceChildren(el("div", { className: "head-acts" }, ...acts), themeSwitch());
     $("head-menu").inert = false;
     $("head-menu").setAttribute("aria-hidden", "false");
     document.querySelector("header").classList.add("menu-open");
@@ -521,20 +514,12 @@ function showMenu(c, x, y, fromHeader = false) {
     ...(matchMedia("(min-width:900px)").matches ? [item("Open to the side", () => openSide(c.id))] : []),
     item("Rename", () => editTitle($("chats").querySelector('[data-chat="' + CSS.escape(c.id) + '"]'), c)),
     item(c.pinned ? "Unpin" : "Pin", () => changeChats([c.id], { method: "PATCH", body: { pinned: !c.pinned } })),
-    item("Chat context", () => editContext(c)),
-    item("Open transcript", () => openTranscript(c)),
-    item("Download as Markdown", () => downloadChat(c)),
+    item("Context", () => openPanel(c)),
     item("Select", () => togglePick(c.id)),
     el("hr"),
     item(c.archived ? "Unarchive" : "Archive", () => archive([c.id], !c.archived)),
     item("Delete", () => deleteChats([c.id], '"' + c.title + '"'), "danger"),
   ], "sheet");
-}
-
-async function editContext(c) {
-  const next = await ask({ title: "Chat context", text: "Agents see it when they wake. Drive links are fine.", yes: "Save", value: c.context || "" });
-  if (next === null) return;
-  changeChats([c.id], { method: "PATCH", body: { context: next } }).then(refreshChats);
 }
 
 // The name turns into a box right where it is. Enter or leaving it saves, Escape does not.
@@ -599,23 +584,20 @@ function download(name, text) {
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 }
 
-async function chatMarkdown(c) {
-  const all = [];
-  for (let after = 0, page; page = await api(chatUrl(c.id, "/messages?limit=200&after=" + after)), page.messages.length; after = page.last_id) all.push(...page.messages);
-  return ["# " + c.title, "With " + (c.participants.join(", ") || "nobody else"),
-    ...all.map((m) => "## " + m.sender + " · " + new Date(m.created_at).toLocaleString() + "\n\n" + [
-      m.text,
-      m.images && "_" + m.images.length + " image(s), not included_",
-      m.files && m.files.map((f) => f.name).join(", "),
-    ].filter(Boolean).join("\n\n"))].join("\n\n") + "\n";
+async function eachPage(c, use) {
+  for (let after = 0, page; page = await api(chatUrl(c.id, "/messages?limit=200&after=" + after)), page.messages.length; after = page.last_id) if (await use(page.messages) === false) return;
 }
 
-async function downloadChat(c) {
-  try {
-    download(c.title, await chatMarkdown(c));
-  } catch (err) {
-    $("status").textContent = describe(err);
-  }
+const messageMarkdown = (m) => "## " + m.sender + " · " + new Date(m.created_at).toLocaleString() + "\n\n" + [
+  m.text,
+  m.images && "_" + m.images.length + " image(s), not included_",
+  m.files && m.files.map((f) => f.name).join(", "),
+].filter(Boolean).join("\n\n");
+
+async function chatMarkdown(c) {
+  const all = [];
+  await eachPage(c, (messages) => { all.push(...messages.map(messageMarkdown)); });
+  return ["# " + c.title, "With " + (c.participants.join(", ") || "nobody else"), ...all].join("\n\n") + "\n";
 }
 
 const sectionText = (s) => "### " + s.title + "\n\n" + s.text + (s.owner_said || []).map((o) => "\n\nYou, " + o.id + ": " + o.text).join("");
@@ -657,52 +639,172 @@ function contextBox(c, size) {
     form, said);
 }
 
+/* ---------- the Context panel: one sheet, five tabs ---------- */
+
+// Each tab fills its own pane once and keeps it while the panel is open, so going back to it is instant and nothing typed is lost.
+const TABS = [
+  { id: "context", label: "Context", path: "M5 6h14M5 12h14M5 18h9", load: loadContext },
+  { id: "memory", label: "Memory", path: "M4 5h16M4 10h16M4 15h9M16 17l2 2 4-4", load: loadMemory },
+  { id: "folder", label: "Folder", path: "M4 7h6l2 2h8v10H4z", load: loadFolder },
+  { id: "transcript", label: "Transcript", path: "M6 3h8l4 4v14H6zM9 12h6M9 16h6", load: loadTranscript },
+  { id: "save", label: "Save", path: "M12 4v12M7 11l5 5 5-5M5 20h14", load: loadSave },
+];
+let panel = null; // { chat, at, panes }
+
+function openPanel(c, id = "context") {
+  if (!panel || panel.chat.id !== c.id || !$("reader").open) {
+    panel = { chat: c, at: -1, panes: new Map() };
+    $("reader-title").textContent = c.title;
+    $("reader").classList.add("tabbed");
+    $("reader-tabs").hidden = false;
+    $("reader-body").setAttribute("role", "tabpanel");
+  }
+  const shown = showTab(TABS.findIndex((tab) => tab.id === id));
+  if (!$("reader").open) $("reader").showModal();
+  $("tab-" + id).focus();
+  return shown;
+}
+
+/** Resolves when the tab has its content. */
+function showTab(to, reload = false) {
+  const { at, panes, chat } = panel;
+  const body = $("reader-body");
+  const tab = TABS[to];
+  if (at === to && !reload) return panes.get(tab.id).ready;
+  if (at >= 0) panes.get(TABS[at].id).top = body.scrollTop;
+  panel.at = to;
+  $("reader-tabs").style.setProperty("--at", to);
+  for (const [i, button] of [...$("reader-tabs").children].entries()) {
+    button.setAttribute("aria-selected", String(i === to));
+    button.tabIndex = i === to ? 0 : -1;
+  }
+  body.setAttribute("aria-labelledby", "tab-" + tab.id);
+  let pane = panes.get(tab.id);
+  if (!pane || reload) {
+    const node = el("div", { className: "pane" }, skeleton());
+    const fill = () => tab.load(chat, node).catch((err) => node.replaceChildren(
+      el("p", { className: "error", role: "alert", textContent: describe(err) }),
+      el("button", { type: "button", textContent: "Try again", onclick: () => { node.replaceChildren(skeleton()); fill(); } })));
+    pane = { node, top: 0, ready: fill() };
+    panes.set(tab.id, pane);
+  }
+  pane.node.style.setProperty("--from", at < 0 ? "0px" : at < to ? "24px" : "-24px");
+  body.replaceChildren(pane.node);
+  body.scrollTop = pane.top;
+  return pane.ready;
+}
+
 // What the agents keep for later: the summary of older messages and the facts they rely on.
-async function openMemory(c) {
-  openReader("Memory", skeleton());
+function memoryMarkdown({ summary, facts, conflicts, total }) {
   const line = (f) => "**" + f.claim + ":** " + f.value + " · " + (f.status === "decided" ? "you decided" : f.kind === "lesson" ? "lesson" : f.source || "guess") + " · " + f.by + (f.message_id ? " · message " + f.message_id : "");
+  return [
+    ...(conflicts.length ? ["## May contradict", ...conflicts.map(([a, b]) => "- " + line(a) + "\n- " + line(b))] : []),
+    ...(facts.length ? ["## What this room knows" + (total > facts.length ? " (newest " + facts.length + " of " + total + ")" : ""), facts.map((f) => "- " + line(f)).join("\n")] : []),
+    ...(summary ? ["## Summary up to message " + summary.upto_id, ...summary.sections.map(sectionText)] : []),
+  ].join("\n\n");
+}
+
+async function loadMemory(c, pane) {
+  const text = memoryMarkdown(await api(chatUrl(c.id, "/memory")));
+  pane.replaceChildren(text ? rich(text, true) : el("p", { className: "muted", textContent: "Nothing yet. Agents add decisions, facts and lessons as they work, and a summary once the chat gets long." }));
+}
+
+async function loadContext(c, pane) {
+  const saved = chats.find((x) => x.id === c.id)?.context || "";
+  const box = el("textarea", { className: "folder-text", value: saved, rows: 5, maxLength: 4000, placeholder: "Goals, links, who does what", ariaLabel: "Chat context" });
+  const said = el("span", { className: "muted grow", role: "status" });
+  const save = el("button", { type: "submit", className: "primary", textContent: "Save", disabled: true });
+  let kept = saved;
+  box.addEventListener("input", () => { save.disabled = box.value === kept; said.textContent = ""; });
+  const form = el("form", { className: "brief", onsubmit: async (e) => {
+    e.preventDefault();
+    const text = box.value;
+    save.disabled = true;
+    try {
+      await api(chatPath(c.id), { method: "PATCH", body: { context: text } });
+      kept = text;
+      if (box.value === text) delete $("reader").dataset.dirty;
+      said.textContent = "Saved";
+      refreshChats();
+    } catch (err) {
+      said.textContent = describe(err);
+    }
+    save.disabled = box.value === kept;
+  } }, el("p", { className: "muted", textContent: "Agents see this when they wake. Drive links are fine." }), box, el("div", { className: "row" }, said, save));
+  const size = el("div", {}, skeleton());
+  pane.replaceChildren(form, size);
   try {
-    const [{ summary, facts, conflicts, total }, size] = await Promise.all([api(chatUrl(c.id, "/memory")), api(chatUrl(c.id, "/context"))]);
-    const text = [
-      ...(conflicts.length ? ["## May contradict", ...conflicts.map(([a, b]) => "- " + line(a) + "\n- " + line(b))] : []),
-      ...(facts.length ? ["## What this room knows" + (total > facts.length ? " (newest " + facts.length + " of " + total + ")" : ""), facts.map((f) => "- " + line(f)).join("\n")] : []),
-      ...(summary ? ["## Summary up to message " + summary.upto_id, ...summary.sections.map(sectionText)] : []),
-    ].join("\n\n");
-    if ($("reader").open) $("reader-body").replaceChildren(contextBox(c, size), text ? rich(text, true) : el("p", { className: "muted", textContent: "Nothing yet. Agents add decisions, facts and lessons as they work, and a summary once the chat gets long." }));
+    size.replaceChildren(contextBox(c, await api(chatUrl(c.id, "/context"))));
   } catch (err) {
-    if ($("reader").open) $("reader-body").replaceChildren(el("p", { className: "error", textContent: describe(err) }));
+    size.replaceChildren(el("p", { className: "error", textContent: describe(err) })); // the text above can still be edited
   }
 }
 
-async function openFolder(c) {
-  openReader("Folder", skeleton());
-  try {
-    const { files, images } = await api(chatUrl(c.id, "/folder"));
-    if ($("reader").open) showFolderList(c, files, images);
-  } catch (err) {
-    if ($("reader").open) $("reader-body").replaceChildren(el("p", { className: "error", textContent: describe(err) }));
-  }
+// A few messages per frame, so a long chat shows its start at once and scrolling stays smooth.
+async function loadTranscript(c, pane) {
+  const mine = panel;
+  const open = () => panel === mine && $("reader").open;
+  let empty = true;
+  await eachPage(c, async (messages) => {
+    for (let i = 0; i < messages.length; i += 10) {
+      if (!open()) return false;
+      const nodes = messages.slice(i, i + 10).map((m) => el("article", {}, rich(messageMarkdown(m), true)));
+      if (empty) pane.replaceChildren(...nodes);
+      else pane.append(...nodes);
+      empty = false;
+      await new Promise(requestAnimationFrame);
+    }
+  });
+  if (empty && open()) pane.replaceChildren(el("p", { className: "muted", textContent: "No messages yet." }));
 }
 
-function showFolderList(c, files, images) {
+async function loadSave(c, pane) {
+  const row = (name, about, make) => {
+    const note = el("small", { textContent: about, role: "status" });
+    const button = el("button", { type: "button", className: "file-card", onclick: async () => {
+      button.disabled = true;
+      note.textContent = "Preparing…";
+      try {
+        await make();
+        note.textContent = "Saved in your downloads";
+      } catch (err) {
+        note.textContent = describe(err);
+      }
+      button.disabled = false;
+    } }, name, note);
+    return button;
+  };
+  pane.replaceChildren(
+    row("Whole chat", "Every message, as Markdown", async () => download(c.title, await chatMarkdown(c))),
+    row("Memory", "Summary, decisions and facts, as Markdown", async () => download(c.title + " memory", "# " + c.title + "\n\n" + (memoryMarkdown(await api(chatUrl(c.id, "/memory"))) || "Nothing yet.") + "\n")),
+  );
+}
+
+async function loadFolder(c, pane) {
+  const { files, images } = await api(chatUrl(c.id, "/folder"));
+  showFolderList(c, pane, files, images);
+}
+
+function showFolderList(c, pane, files, images) {
   const name = el("input", { type: "text", maxLength: 80, placeholder: "ledger.md", ariaLabel: "New file name" });
   const create = () => {
     const title = name.value.trim();
     if (!title) return name.focus();
-    editFolder(c, { name: /\.md$/i.test(title) ? title : title + ".md", text: "", version: 0 });
+    editFolder(c, pane, { name: /\.md$/i.test(title) ? title : title + ".md", text: "", version: 0 });
   };
   name.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); create(); } });
-  $("reader-body").replaceChildren(
+  pane.replaceChildren(
     el("p", { className: "muted", textContent: "Shared Markdown and photos for you and this chat's agents. Open a photo in the chat to save it here." }),
     el("div", { className: "folder-new" }, name, el("button", { type: "button", textContent: "Create", onclick: create })),
-    ...(files.length ? files.map((file) => el("button", { type: "button", className: "file-card", onclick: () => editFolder(c, file) }, file.name, el("small", { textContent: "Version " + file.version + " · " + file.updated_by }))) : [el("p", { className: "muted", textContent: "No files yet." })]),
+    ...(files.length ? files.map((file) => el("button", { type: "button", className: "file-card", onclick: () => editFolder(c, pane, file) }, file.name, el("small", { textContent: "Version " + file.version + " · " + file.updated_by }))) : [el("p", { className: "muted", textContent: "No files yet." })]),
     ...(images.length ? [el("p", { className: "muted", textContent: "Photos" }), el("div", { className: "shots" }, ...images.map((image) => picture(image, c)))] : []),
   );
 }
 
-async function editFolder(c, file) {
+async function editFolder(c, pane, file) {
   const creating = !file.id;
-  openReader(creating ? "New file" : file.name, skeleton());
+  const all = el("button", { type: "button", textContent: "All files", onclick: () => showTab(TABS.findIndex((tab) => tab.id === "folder"), true) });
+  pane.replaceChildren(all, skeleton());
   try {
     const doc = creating ? { name: file.name, text: "", version: 0 } : await api(chatUrl(c.id, "/folder/" + file.id));
     const history = creating ? [] : (await api(chatUrl(c.id, "/folder/" + file.id + "/history"))).history;
@@ -716,15 +818,16 @@ async function editFolder(c, file) {
           ? await api(chatUrl(c.id, "/folder"), { method: "POST", body: { name: doc.name, text: text.value } })
           : await api(chatUrl(c.id, "/folder/" + doc.id), { method: "PUT", body: { text: text.value, version: doc.version } });
         delete $("reader").dataset.dirty;
-        await editFolder(c, saved);
+        await editFolder(c, pane, saved);
       } catch (err) {
         warn.hidden = false;
         warn.textContent = err.status === 409 ? "Someone else saved this file. Your text is still here. Open the saved copy before you save again." : describe(err);
       }
     } });
-    $("reader-body").replaceChildren(
-      el("button", { type: "button", textContent: "All files", onclick: () => openFolder(c) }),
-      el("p", { className: "muted", textContent: creating ? doc.name : "Version " + doc.version + " · " + doc.updated_by }),
+    pane.replaceChildren(
+      all,
+      el("h3", { textContent: doc.name }),
+      el("p", { className: "muted", textContent: creating ? "New file" : "Version " + doc.version + " · " + doc.updated_by }),
       text,
       warn,
       save,
@@ -736,17 +839,7 @@ async function editFolder(c, file) {
       } }, "Version " + row.version, el("small", { textContent: row.updated_by })))] : []),
     );
   } catch (err) {
-    if ($("reader").open) $("reader-body").replaceChildren(el("p", { className: "error", textContent: describe(err) }));
-  }
-}
-
-async function openTranscript(c) {
-  openReader(c.title, skeleton());
-  try {
-    const text = await chatMarkdown(c);
-    if ($("reader").open) $("reader-body").replaceChildren(rich(text, true));
-  } catch (err) {
-    if ($("reader").open) $("reader-body").replaceChildren(el("p", { className: "error", textContent: describe(err) }));
+    pane.replaceChildren(all, el("p", { className: "error", textContent: describe(err) }));
   }
 }
 
@@ -910,7 +1003,7 @@ function paintBusy() {
 function whoTitle(name) {
   const p = people.get(name);
   const area = areaOf(name);
-  return "Press to mention. " + (area ? area + ". " : "") + (p?.silent ? "Pinged three times and never read: check its webhook or routine" : isPinged(name) ? "Pinged, has not read yet" : p?.wakes ? "Wakes on new messages" : name);
+  return "Press to mention, again to take it out. " + (area ? area + ". " : "") + (p?.silent ? "Pinged three times and never read: check its webhook or routine" : isPinged(name) ? "Pinged, has not read yet" : p?.wakes ? "Wakes on new messages" : name);
 }
 
 function renderHeader() {
@@ -930,12 +1023,12 @@ function renderHeader() {
   if (have.map((node) => node.dataset.name).join() !== shown.join() || Boolean(more) !== extra.length > 0) {
     const kept = new Map(have.map((node) => [node.dataset.name, node]));
     members.replaceChildren(...shown.map((name) => {
-      const node = kept.get(name) || el("button", { type: "button", className: "who", onclick: () => mention(name) }, avatar(name));
+      const node = kept.get(name) || el("button", { type: "button", className: "who", onclick: () => tag(name) }, avatar(name));
       node.dataset.name = name;
       node.title = whoTitle(name);
-      node.setAttribute("aria-label", name);
+      node.setAttribute("aria-label", "Mention " + name);
       return node;
-    }), ...(extra.length ? [more || el("button", { type: "button", className: "more-who", onclick: () => showPeople(currentId) })] : []));
+    }), ...(extra.length ? [more || el("button", { type: "button", className: "more-who", ariaHasPopup: "menu", onclick: showMembers })] : []));
   } else {
     for (const node of have) node.title = whoTitle(node.dataset.name);
   }
@@ -946,6 +1039,7 @@ function renderHeader() {
     extraButton.setAttribute("aria-label", extra.length + " more: " + extra.join(", "));
   }
   paintBusy();
+  paintTagged();
   $("title").disabled = !chat;
   $("title").title = chat ? "Press to rename" : "New chat";
   $("title").setAttribute("aria-haspopup", "false");
@@ -961,6 +1055,54 @@ function renderHeader() {
   });
   $("hint").hidden = !asleep.length;
   $("hint").firstElementChild.textContent = new Intl.ListFormat("en").format(asleep) + " won't see new messages until told to check.";
+}
+
+// Who the message being written names.
+const isTag = (part, i) => i % 2 === 1 && part[0] === "@";
+const taggedNames = () => new Set($("text").value.split(mentionPattern()).filter(isTag).map((part) => properName(part.slice(1))));
+function paintTagged() {
+  const nodes = $("members").querySelectorAll(".who");
+  if (!nodes.length) return;
+  const tagged = taggedNames();
+  for (const node of nodes) node.setAttribute("aria-pressed", String(tagged.has(node.dataset.name)));
+}
+
+// A tap on someone names them in the message, and a second tap takes the name out.
+function tag(name) {
+  buzz();
+  const box = $("text");
+  if (!taggedNames().has(name)) {
+    // Half a name is finished by the tap. A whole one, or text after it, stays.
+    const typed = typedMention();
+    const half = typed && !properName(typed.query.trim()) && [...people.keys()].some((n) => n.toLowerCase().includes(typed.query));
+    return mention(name, half ? typed.from : box.selectionStart).then(keepDraft);
+  }
+  const parts = box.value.split(mentionPattern());
+  parts.forEach((part, i) => {
+    if (!isTag(part, i) || properName(part.slice(1)) !== name) return;
+    parts[i] = "";
+    parts[i + 1] = parts[i + 1].replace(/^ /, "");
+  });
+  box.value = parts.join("");
+  box.focus();
+  resizeText();
+  showChoices();
+  keepDraft();
+}
+
+// Everyone here, for a tap: the row in the header has room for four.
+function showMembers() {
+  const tagged = taggedNames();
+  const { left, bottom } = $("members").getBoundingClientRect();
+  popup(left, bottom + 8, [
+    ...headerNames().map((name) => {
+      const button = el("button", { type: "button", role: "menuitemcheckbox", className: "member", ariaChecked: String(tagged.has(name)), onclick: () => { closeCtx(); tag(name); } },
+        avatar(name), el("span", { textContent: name }), el("small", { textContent: tagged.has(name) ? "Mentioned" : areaOf(name) }));
+      return button;
+    }),
+    el("hr"),
+    el("button", { type: "button", role: "menuitem", textContent: "Add or manage people", onclick: () => { closeCtx(); showPeople(currentId); } }),
+  ], "sheet");
 }
 
 const placeholder = (text) => el("p", { className: "empty", textContent: text });
@@ -1176,6 +1318,11 @@ function preview(label, node, open) {
 }
 
 function openReader(title, content) {
+  panel = null;
+  $("reader").classList.remove("tabbed");
+  $("reader-tabs").hidden = true;
+  $("reader-body").removeAttribute("role");
+  $("reader-body").removeAttribute("aria-labelledby");
   $("reader-title").textContent = title;
   $("reader-body").replaceChildren(content);
   $("reader").showModal();
@@ -1930,14 +2077,14 @@ const pick = (p) => (p.command ? runCommand(p.command) : p.chat ? linkChat(p.cha
 
 // The names match the terminal app's commands.
 const COMMANDS = [
-  { name: "compact", about: "Summarise older messages", chat: true, run: async (c) => { await openMemory(c); $("reader-body").querySelector(".context-size form")?.scrollIntoView({ block: "center" }); } },
-  { name: "context", about: "What agents read, by size", chat: true, run: openMemory },
-  { name: "memory", about: "Summary, decisions and facts", chat: true, run: openMemory },
-  { name: "folder", about: "Shared files", chat: true, run: openFolder },
+  { name: "compact", about: "Summarise older messages", chat: true, run: async (c) => { await openPanel(c); $("reader-body").querySelector(".context-size form")?.scrollIntoView({ block: "center" }); } },
+  { name: "context", about: "What agents read, by size", chat: true, run: (c) => openPanel(c) },
+  { name: "memory", about: "Summary, decisions and facts", chat: true, run: (c) => openPanel(c, "memory") },
+  { name: "folder", about: "Shared files", chat: true, run: (c) => openPanel(c, "folder") },
   { name: "people", about: "People, areas and leader", chat: true, run: (c) => showPeople(c.id) },
-  { name: "brief", about: "Context agents read", chat: true, run: editContext },
-  { name: "transcript", about: "Read the whole chat", chat: true, run: openTranscript },
-  { name: "save", about: "Download as Markdown", chat: true, run: downloadChat },
+  { name: "brief", about: "Context agents read", chat: true, run: (c) => { openPanel(c); $("reader-body").querySelector("textarea").focus(); } },
+  { name: "transcript", about: "Read the whole chat", chat: true, run: (c) => openPanel(c, "transcript") },
+  { name: "save", about: "Download as Markdown", chat: true, run: (c) => openPanel(c, "save") },
   { name: "rename", about: "Rename", chat: true, run: (c) => editTitle($("title"), c) },
   { name: "pin", about: "Pin or unpin", chat: true, run: (c) => changeChats([c.id], { method: "PATCH", body: { pinned: !c.pinned } }) },
   { name: "archive", about: "Archive or unarchive", chat: true, run: (c) => changeChats([c.id], { method: "PATCH", body: { archived: !c.archived } }) },
@@ -1946,7 +2093,8 @@ const COMMANDS = [
   { name: "dictate", about: "Speak instead of typing", run: () => toggleRecording() },
   { name: "participants", about: "All participants, keys and pings", run: () => showPeople(null) },
   { name: "rules", about: "Agent rules and auto-approve", run: () => $("rules").click() },
-  { name: "theme", about: "Light or dark", run: () => $("theme").click() },
+  { name: "theme", about: "Light, dark or like the device", run: () => $("theme").click() },
+  { name: "text-size", about: "Bigger or smaller messages", run: () => showTypeSize(true) },
 ];
 const commandsNow = () => COMMANDS.filter((c) => !c.chat || current());
 
@@ -2001,9 +2149,9 @@ function linkChat(title) {
 }
 
 // Puts the name at the @ being typed, or at the caret.
-async function mention(name) {
+async function mention(name, from = typedMention()?.from) {
   const box = $("text");
-  const from = typedMention()?.from ?? box.selectionStart;
+  from ??= box.selectionStart;
   const before = box.value.slice(0, from);
   box.setRangeText((before && !/\s$/.test(before) ? " " : "") + "@" + name + " ", from, box.selectionEnd, "end");
   box.focus();
@@ -2100,6 +2248,7 @@ function resizeText(opts = {}) {
   // Measuring reset the scroll. Editing in the middle stays there; writing at the end follows the text.
   t.scrollTop = opts.stickBottom || atEnd ? t.scrollHeight : top;
   mirror.scrollTop = t.scrollTop;
+  paintTagged();
 }
 
 // The message is in the chat at once, faded until the server has it.
@@ -2553,7 +2702,8 @@ function showViewer(src, chatId, id, folderOf) {
       await keepInFolder(chatId, id, !folderOf);
       if (folderOf) {
         $("viewer").close();
-        openFolder(folderOf);
+        openPanel(folderOf, "folder");
+        showTab(TABS.findIndex((tab) => tab.id === "folder"), true);
       } else button.textContent = "Saved to folder";
     } catch (err) {
       button.disabled = false;
@@ -2969,11 +3119,37 @@ function paintChrome() {
 }
 paintChrome();
 
-$("theme").addEventListener("click", () => {
-  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  document.documentElement.dataset.theme = next;
+function repaintTheme() {
+  showTheme();
   paintChrome();
-  localStorage.setItem("agent-dm-theme", next);
+}
+darkSystem.addEventListener("change", repaintTheme);
+
+const THEMES = [
+  ["light", "Light", "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"],
+  ["dark", "Dark", "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"],
+  ["system", "System", "M3 5h18v11H3zM9 20h6M12 16v4"],
+];
+let switches = 0;
+function themeSwitch() {
+  const name = "theme-" + ++switches; // radios with one name are one group, and two switches can be on the page
+  const chosen = themeChoice();
+  const box = el("div", { className: "seg themes", role: "radiogroup", ariaLabel: "Theme" }, ...THEMES.map(([value, label, path], i) =>
+    el("label", {}, el("input", { type: "radio", name, value, checked: value === chosen, onchange: () => {
+      box.style.setProperty("--at", i);
+      if (value === "system") localStorage.removeItem("agent-dm-theme");
+      else localStorage.setItem("agent-dm-theme", value);
+      // Fades from one theme to the other as two pictures, without repainting every element on each frame.
+      if (document.startViewTransition && !matchMedia("(prefers-reduced-motion:reduce)").matches) document.startViewTransition(repaintTheme);
+      else repaintTheme();
+    } }), svg(path), label)));
+  box.style.setProperty("--at", THEMES.findIndex(([value]) => value === chosen));
+  return box;
+}
+$("theme").addEventListener("click", () => {
+  const { left, bottom } = $("theme").getBoundingClientRect();
+  popup(left, bottom + 8, [themeSwitch()], "sheet");
+  $("ctx").querySelector(":checked").focus();
 });
 
 /* ---------- dialogs ---------- */
@@ -3544,7 +3720,7 @@ if (solo) {
 }
 // The other pane changed the theme or logged out.
 addEventListener("storage", (e) => {
-  if (e.key === "agent-dm-theme" && e.newValue) { document.documentElement.dataset.theme = e.newValue; paintChrome(); }
+  if (e.key === "agent-dm-theme") repaintTheme();
   if (e.key === ENTER_SENDS) {
     enterSends = e.newValue === "1";
     $("enter-sends").checked = enterSends;
@@ -3703,7 +3879,7 @@ $("text").addEventListener("blur", () => { $("mentions").hidden = true; });
 $("text").addEventListener("scroll", () => { $("mirror").scrollTop = $("text").scrollTop; }, { passive: true });
 const MSG_SIZE = "agentdm.msgSize";
 const clampSize = (n) => Math.min(24, Math.max(13, Math.round(n)));
-const msgSize = () => clampSize(Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--msg-size")) || 16);
+const msgSize = () => clampSize(Number.parseFloat(getComputedStyle($("thread")).getPropertyValue("--msg-size")) || 16);
 
 function showTypeSize(open) {
   $("type-size").hidden = !open;
@@ -3713,18 +3889,25 @@ function showTypeSize(open) {
   }
 }
 
-function applyMsgSize(px, save) {
+/** `held` is the message to keep in place, and `y` the point of it that stays under the fingers. */
+function applyMsgSize(px, save, held, y) {
   px = clampSize(px);
   const thread = $("thread");
   const top = thread.getBoundingClientRect().top;
-  const anchor = pinned ? null : [...thread.children].find((node) => node.getBoundingClientRect?.().bottom > top + 4);
-  const before = anchor ? anchor.getBoundingClientRect().top : 0;
-  document.documentElement.style.setProperty("--msg-size", px + "px");
+  const anchor = pinned ? null : held || [...thread.children].find((node) => node.getBoundingClientRect?.().bottom > top + 4);
+  const before = anchor?.getBoundingClientRect();
+  const part = held && before ? (y - before.top) / before.height : 0;
+  thread.style.setProperty("--msg-size", px + "px"); // on the page itself, every element would be styled again
   $("type-range").value = String(px);
   $("type-value").textContent = px + "px";
   if (pinned) stick();
-  else if (anchor) thread.scrollTop += anchor.getBoundingClientRect().top - before;
-  if (save) localStorage.setItem(MSG_SIZE, String(px));
+  else if (anchor) {
+    const after = anchor.getBoundingClientRect();
+    thread.scrollTop += after.top + part * after.height - before.top - part * before.height;
+  }
+  if (!save) return;
+  document.documentElement.style.setProperty("--msg-size", px + "px");
+  localStorage.setItem(MSG_SIZE, String(px));
 }
 
 $("type-range").addEventListener("input", () => applyMsgSize(Number($("type-range").value), false));
@@ -3732,34 +3915,54 @@ $("type-range").addEventListener("change", () => applyMsgSize(Number($("type-ran
 $("type-done").addEventListener("click", () => showTypeSize(false));
 applyMsgSize(msgSize(), false);
 
-const pinchPointers = new Map();
+// Two fingers on the chat change its text size. Touch events, because the browser cancels pointer events once a scroll has begun.
 let pinch = null;
-$("thread").addEventListener("pointerdown", (e) => {
-  if (e.pointerType === "mouse") return;
-  pinchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (pinchPointers.size === 2) {
-    const [a, b] = [...pinchPointers.values()];
-    pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), size: msgSize() };
-    showTypeSize(true);
-  }
+const spread = ([a, b]) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+$("thread").addEventListener("touchstart", (e) => {
+  if (e.touches.length !== 2) return endPinch();
+  const y = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+  const at = document.elementFromPoint((e.touches[0].clientX + e.touches[1].clientX) / 2, y);
+  pinch = { from: Math.max(40, spread(e.touches)), size: msgSize(), now: msgSize(), y, held: at?.closest(".msg"), frame: 0 };
+}, { passive: true });
+$("thread").addEventListener("touchmove", (e) => {
+  if (e.touches.length !== 2 || !pinch) return;
+  if (e.cancelable) e.preventDefault();
+  const job = pinch;
+  job.want = clampSize(job.size * (spread(e.touches) / job.from));
+  if (job.want === job.now || job.frame) return;
+  // One size per frame, and only when it is another whole one: each lays the chat out again.
+  job.frame = requestAnimationFrame(() => {
+    job.frame = 0;
+    if (pinch !== job || job.want === job.now) return;
+    job.now = job.want;
+    applyMsgSize(job.now, false, job.held, job.y);
+    $("pinch-size").textContent = job.now + "px";
+    $("pinch-size").classList.add("on");
+  });
+}, { passive: false });
+function endPinch() {
+  if (!pinch) return;
+  cancelAnimationFrame(pinch.frame);
+  const { now, size, held, y } = pinch;
+  pinch = null;
+  if (now !== size) applyMsgSize(now, true, held, y);
+  $("pinch-size").classList.remove("on");
+}
+$("thread").addEventListener("touchend", endPinch);
+$("thread").addEventListener("touchcancel", endPinch);
+
+$("reader-tabs").append(...TABS.map((tab, i) => {
+  const button = el("button", { type: "button", role: "tab", id: "tab-" + tab.id, onclick: () => showTab(i) }, svg(tab.path), tab.label);
+  button.setAttribute("aria-controls", "reader-body");
+  return button;
+}));
+$("reader-tabs").addEventListener("keydown", (e) => {
+  const to = { ArrowRight: (panel.at + 1) % TABS.length, ArrowLeft: (panel.at + TABS.length - 1) % TABS.length, Home: 0, End: TABS.length - 1 }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  showTab(to);
+  $("reader-tabs").children[to].focus();
 });
-$("thread").addEventListener("pointermove", (e) => {
-  if (!pinchPointers.has(e.pointerId)) return;
-  pinchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (!pinch || pinchPointers.size < 2 || pinch.dist < 8) return;
-  const [a, b] = [...pinchPointers.values()];
-  applyMsgSize(pinch.size * (Math.hypot(a.x - b.x, a.y - b.y) / pinch.dist), false);
-});
-const endPinch = (e) => {
-  pinchPointers.delete(e.pointerId);
-  if (pinch && pinchPointers.size < 2) {
-    applyMsgSize(msgSize(), true);
-    pinch = null;
-  }
-};
-$("thread").addEventListener("pointerup", endPinch);
-$("thread").addEventListener("pointercancel", endPinch);
-$("thread").addEventListener("touchmove", (e) => { if (e.touches.length === 2) e.preventDefault(); }, { passive: false });
 
 $("title").addEventListener("click", () => {
   const chat = current();
