@@ -723,7 +723,7 @@ async function loadContext(c, pane) {
     try {
       await api(chatPath(c.id), { method: "PATCH", body: { context: text } });
       kept = text;
-      if (box.value === text) delete $("reader").dataset.dirty;
+      if (box.value === text) delete pane.dataset.dirty;
       said.textContent = "Saved";
       refreshChats();
     } catch (err) {
@@ -817,7 +817,7 @@ async function editFolder(c, pane, file) {
         const saved = creating
           ? await api(chatUrl(c.id, "/folder"), { method: "POST", body: { name: doc.name, text: text.value } })
           : await api(chatUrl(c.id, "/folder/" + doc.id), { method: "PUT", body: { text: text.value, version: doc.version } });
-        delete $("reader").dataset.dirty;
+        delete pane.dataset.dirty;
         await editFolder(c, pane, saved);
       } catch (err) {
         warn.hidden = false;
@@ -2702,8 +2702,9 @@ function showViewer(src, chatId, id, folderOf) {
       await keepInFolder(chatId, id, !folderOf);
       if (folderOf) {
         $("viewer").close();
+        const stale = $("reader").open; // a fresh panel loads the folder by itself
         openPanel(folderOf, "folder");
-        showTab(TABS.findIndex((tab) => tab.id === "folder"), true);
+        if (stale) showTab(TABS.findIndex((tab) => tab.id === "folder"), true);
       } else button.textContent = "Saved to folder";
     } catch (err) {
       button.disabled = false;
@@ -3820,9 +3821,14 @@ onDrag($("app"), (target, x) => {
 
 // A dialog closes by dragging it down or pressing outside, unless something typed in it would be lost.
 // The key is shown once, and marking up draws with the finger.
-const holds = (dialog) => ["key-dialog", "markup", "viewer"].includes(dialog.id) || dialog.dataset.dirty;
-document.addEventListener("input", (e) => { const dialog = e.target.closest("dialog"); if (dialog) dialog.dataset.dirty = "1"; });
-document.addEventListener("close", (e) => { delete e.target.dataset.dirty; }, true);
+const holds = (dialog) => ["key-dialog", "markup", "viewer"].includes(dialog.id) || dialog.dataset.dirty || (dialog.id === "reader" && typedPanes().length > 0);
+// Each tab of the Context panel keeps its own mark, so saving one does not forget what was typed in another. Hidden tabs are out of the page.
+const typedPanes = () => [...(panel?.panes.values() ?? [])].map((pane) => pane.node).filter((node) => node.dataset.dirty);
+document.addEventListener("input", (e) => { const box = e.target.closest(".pane, dialog"); if (box) box.dataset.dirty = "1"; });
+document.addEventListener("close", (e) => {
+  delete e.target.dataset.dirty;
+  if (e.target.id === "reader") for (const node of typedPanes()) delete node.dataset.dirty;
+}, true);
 addEventListener("pointerdown", (e) => {
   const dialog = e.target;
   if (!(dialog instanceof HTMLDialogElement) || holds(dialog)) return;
