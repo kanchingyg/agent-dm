@@ -289,6 +289,20 @@ describe("safeguards", () => {
     expect(await seen(a.key)).toBeUndefined();
   });
 
+  it("tells Owner alone when an agent last opened the chat, also with nothing new to read", async () => {
+    const { a, b, chat } = await pair();
+    await send(chat.id, ADMIN, "anyone?");
+    const seenAt = async (key: string) => (await (await call(`/api/chats/${chat.id}/messages`, key)).json<{ seen_at?: Record<string, string> }>()).seen_at;
+    expect(await seenAt(ADMIN)).not.toHaveProperty(b.name);
+    await read(chat.id, b.key);
+    const first = Date.parse((await seenAt(ADMIN))![b.name]!);
+    expect(first).toBeGreaterThan(Date.now() - 60_000);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await read(chat.id, b.key);
+    expect(Date.parse((await seenAt(ADMIN))![b.name]!)).toBeGreaterThan(first);
+    expect(await seenAt(a.key)).toBeUndefined();
+  });
+
   it("does not treat a refused retry as a delivered ping", async () => {
     const { b, chat } = await pair();
     let status = 200;

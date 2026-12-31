@@ -21,7 +21,7 @@ export type Layout = { lines: Line[]; starts: { id: number; from: number; to: nu
 /** One chat on screen: its messages, live updates, scroll position and draft. `chatId` null is the start screen. */
 export class Session {
   messages: Message[] = [];
-  marks: Marks = { seen: {}, reactions: {}, asks: [], approvals: {}, tasks: [], compactions: [], compacting: null };
+  marks: Marks = { seen: {}, seen_at: {}, reactions: {}, asks: [], approvals: {}, tasks: [], compactions: [], compacting: null };
   loaded = false;
   noOlder = false;
   /** The first line shown, as a message and a line inside it (-1: the summary under it), so a resize or an older page does not move it. Null follows the newest. */
@@ -132,7 +132,7 @@ export class Session {
     const added = page.messages.filter((message) => !known.has(message.id));
     // Our own send can arrive before an earlier message from someone else: keep id order.
     if (added.length) this.messages = [...this.messages, ...added].sort((a, b) => a.id - b.id);
-    if (page.seen) this.marks = { seen: page.seen, reactions: page.reactions ?? {}, asks: page.asks ?? [], approvals: page.approvals ?? {}, tasks: page.tasks ?? [], compactions: page.compactions ?? [], compacting: page.compacting ?? null };
+    if (page.seen) this.marks = { seen: page.seen, seen_at: page.seen_at ?? {}, reactions: page.reactions ?? {}, asks: page.asks ?? [], approvals: page.approvals ?? {}, tasks: page.tasks ?? [], compactions: page.compactions ?? [], compacting: page.compacting ?? null };
   }
 
   /** Notices that a summary came or was taken back. Returns whether one did. */

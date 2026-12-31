@@ -68,8 +68,8 @@ const toFact = ({ topic: _, source, message_id, created_at, withdrawn, replaced_
 });
 const toEntry = ({ id, claim, value, status, source, message_id }: Fact): Entry => ({ id, claim, value, status, ...(source && { source }), ...(message_id && { message_id }) });
 type MessageRow = Pick<Message, "id" | "sender" | "sender_kind" | "text"> & { created_at: number; reply_to: number | null; mentions: string | null };
-/** What changes after a message is sent: the newest one each participant has read, and reactions and approvals by message. */
-export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions>; approvals: Record<number, Approval>; compactions: Compaction[]; compacting: Compacting | null };
+/** What changes after a message is sent: the newest one each participant has read, when it last opened the chat, and reactions and approvals by message. */
+export type Marks = { seen: Record<string, number>; seen_at: Record<string, string>; reactions: Record<number, Reactions>; approvals: Record<number, Approval>; compactions: Compaction[]; compacting: Compacting | null };
 
 export type SendResult =
   | { message: Message; replied: string | null; replaced?: number[]; repeated?: true }
@@ -120,6 +120,7 @@ export class Chat extends DurableObject<Env> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, sender_kind TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cursors(participant TEXT PRIMARY KEY COLLATE NOCASE, last_read INTEGER NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS last_seen(participant TEXT PRIMARY KEY COLLATE NOCASE, at INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS images(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT 'image.jpg', mime TEXT NOT NULL DEFAULT 'image/jpeg', data BLOB NOT NULL);
       CREATE INDEX IF NOT EXISTS images_by_message ON images(message_id);
       CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL);
@@ -421,6 +422,7 @@ export class Chat extends DurableObject<Env> {
       this.shown = Math.max(this.shown, after);
       if (wait) this.polledAt = Date.now();
     }
+    this.markSeen(reader);
     let rows = this.page(after, limit, only, before);
     if (!rows.length && wait && before === undefined) {
       await new Promise<void>((resolve) => {
@@ -448,6 +450,7 @@ export class Chat extends DurableObject<Env> {
 
   /** Others' messages past the reader's cursor, oldest first; the returned ones become read. */
   unread(reader: string, guest = false): { messages: Message[]; more: boolean } {
+    this.markSeen(reader);
     const only = guest ? reader : null;
     const picked: MessageRow[] = [];
     let cursor = this.sql.exec<{ last_read: number }>("SELECT last_read FROM cursors WHERE participant = ?", reader).toArray()[0]?.last_read ?? 0;
@@ -484,7 +487,13 @@ export class Chat extends DurableObject<Env> {
 
   marks(): Marks {
     const rows = this.sql.exec<{ participant: string; last_read: number }>("SELECT * FROM cursors WHERE participant != 'Owner'");
-    return { seen: Object.fromEntries(rows.toArray().map((r) => [r.participant, r.last_read])), reactions: this.reactions(0, Number.MAX_SAFE_INTEGER), approvals: this.approvals(0, Number.MAX_SAFE_INTEGER), compactions: this.compactions(), compacting: this.compacting() };
+    // Before the first read since times are kept, the newest message an agent wrote says when it was here.
+    const at = this.sql.exec<{ participant: string; at: number | null }>(
+      `SELECT c.participant, COALESCE((SELECT at FROM last_seen s WHERE s.participant = c.participant),
+         (SELECT created_at FROM messages m WHERE m.sender = c.participant ORDER BY id DESC LIMIT 1)) AS at FROM cursors c WHERE c.participant != 'Owner'`,
+    ).toArray();
+    const seen_at = Object.fromEntries(at.flatMap((r) => (r.at === null ? [] : [[r.participant, new Date(r.at).toISOString()]])));
+    return { seen: Object.fromEntries(rows.toArray().map((r) => [r.participant, r.last_read])), seen_at, reactions: this.reactions(0, Number.MAX_SAFE_INTEGER), approvals: this.approvals(0, Number.MAX_SAFE_INTEGER), compactions: this.compactions(), compacting: this.compacting() };
   }
 
   /** Shows Owner at once what changed outside this chat's own data: whose answer is awaited. */
@@ -873,6 +882,10 @@ export class Chat extends DurableObject<Env> {
     const rows = this.sql.exec<{ message_id: number; who: string; emoji: string }>("SELECT * FROM reactions WHERE message_id BETWEEN ? AND ?", from, to);
     for (const { message_id, who, emoji } of rows) ((found[message_id] ??= {})[emoji] ??= []).push(who);
     return found;
+  }
+
+  private markSeen(reader: string): void {
+    if (reader !== "Owner") this.sql.exec("INSERT OR REPLACE INTO last_seen VALUES (?, ?)", reader, Date.now());
   }
 
   private markRead(reader: string, id: number): void {

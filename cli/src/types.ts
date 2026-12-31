@@ -66,6 +66,8 @@ export type Section = { title: string; text: string; from_id?: number; to_id?: n
 export type ContextSize = { parts: { name: string; chars: number }[]; total: number; messages: number; images: number; gathered: { messages: number; chars: number }; auto: { messages: number; chars: number } };
 export type Marks = {
   seen: Record<string, number>;
+  /** When each agent last opened the chat. */
+  seen_at: Record<string, string>;
   reactions: Record<string, Record<string, string[]>>;
   asks: Ask[];
   approvals: Record<string, Approval>;

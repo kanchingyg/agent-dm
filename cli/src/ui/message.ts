@@ -39,20 +39,16 @@ function kept<T>(make: (session: Session, size: number) => T): (session: Session
   };
 }
 
-/** Under each message: the answers still awaited, and who has read up to here and written nothing since. As in the web app. */
-export const footers = kept((session): Map<number, { asks: Waiting[]; seen: string[]; missing: string[] }> => {
+/** Under each message: the answers still awaited, and under the newest one when each agent was last here. As in the web app. */
+export const footers = kept((session): Map<number, { asks: Waiting[]; seen: string[] }> => {
   const { messages, marks, model } = session;
-  const out = new Map<number, { asks: Waiting[]; seen: string[]; missing: string[] }>();
-  const at = (id: number) => out.get(id) ?? out.set(id, { asks: [], seen: [], missing: [] }).get(id)!;
+  const out = new Map<number, { asks: Waiting[]; seen: string[] }>();
+  const at = (id: number) => out.get(id) ?? out.set(id, { asks: [], seen: [] }).get(id)!;
   const ids = new Set(messages.map((m) => m.id));
   const newest = new Map(marks.asks.map((ask) => [ask.target, ask])); // an answer closes them all, so one line each is enough
   for (const ask of newest.values()) {
     const read = ask.state === "waiting" && (marks.seen[ask.target] ?? 0) >= ask.message_id;
     if (ids.has(ask.message_id)) at(ask.message_id).asks.push(read ? { ...ask, state: "read" } : ask);
-  }
-  for (const [name, last] of Object.entries(marks.seen)) {
-    const message = messages.findLast((m) => m.id <= last);
-    if (message && message.sender !== name && newest.get(name)?.message_id !== message.id) at(message.id).seen.push(name);
   }
   // A question to no agent, with nothing from Owner after it, is Owner's to answer.
   const names = [...model.people.keys()].map((name) => `@${name}`.toLowerCase());
@@ -60,8 +56,11 @@ export const footers = kept((session): Map<number, { asks: Waiting[]; seen: stri
   if (yours) at(yours.id).asks.push({ target: yours.sender, state: "you", since: yours.created_at });
   const last = messages.at(-1);
   if (last) {
-    const missing = (session.chat?.participants ?? []).filter((name) => name !== last.sender && model.people.get(name)?.kind === "agent" && !((marks.seen[name] ?? 0) >= last.id) && newest.get(name)?.message_id !== last.id);
-    if (missing.length) at(last.id).missing = missing;
+    const hasRead = (name: string) => Number((marks.seen[name] ?? 0) >= last.id);
+    const here = (session.chat?.participants ?? [])
+      .filter((name) => name !== last.sender && model.people.get(name)?.kind === "agent" && newest.get(name)?.message_id !== last.id)
+      .sort((a, b) => hasRead(a) - hasRead(b) || (marks.seen_at[b] ?? "").localeCompare(marks.seen_at[a] ?? ""));
+    if (here.length) at(last.id).seen = here;
   }
   return out;
 });
@@ -170,7 +169,7 @@ function draw(session: Session, message: Message, size: number, foot: ReturnType
     for (const line of content) out.push([bar, ...line]);
   }
 
-  const { asks, seen, missing } = foot.get(message.id) ?? { asks: [], seen: [], missing: [] };
+  const { asks, seen } = foot.get(message.id) ?? { asks: [], seen: [] };
   const under: Line[] = [];
   const reactions = Object.entries(marks.reactions[message.id] ?? {});
   if (reactions.length) under.push(reactions.map(([emoji, who]) => ({ t: `${emoji} ${who.map((name) => (name === "Owner" ? "You" : name)).join(", ")}   `, c: theme.muted })));
@@ -178,7 +177,7 @@ function draw(session: Session, message: Message, size: number, foot: ReturnType
     const sign = { waiting: "○", read: "◔", working: "◐", stalled: "!", you: "→" }[ask.state];
     under.push([{ t: `${sign} ${ask.target} `, c: model.face(ask.target).color }, { t: askText(model, ask), c: ask.state === "stalled" ? theme.err : ask.state === "you" ? theme.warn : theme.muted }, ...(selected && ask.state === "stalled" ? [{ t: " · a ask again", c: theme.link, k: "a" }] : [])]);
   }
-  if (!asks.length && (missing.length || seen.length)) under.push([{ t: `${missing.length ? "○ Not seen yet by" : "✓ Seen by"} ${(missing.length ? missing : seen.sort()).join(", ")}`, c: theme.muted }]);
+  if (!asks.length && seen.length) under.push([{ t: `Last seen: ${seen.map((name) => `${name} ${marks.seen_at[name] ? when(marks.seen_at[name]!) : "never"}`).join(", ")}`, c: theme.muted }]);
   for (const line of under.flatMap((row) => wrap(row, room))) out.push(mine ? [{ t: " ".repeat(Math.max(0, size - lineWidth(line) - 1)) }, ...line] : [{ t: "  " }, ...line]);
   if (selected) out.push(...menuLines(session, message, room));
   out.push([]);

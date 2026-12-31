@@ -1957,7 +1957,7 @@ function markTurn() {
 }
 
 // What changes after a message is sent: who has read, who reacted, and whose answer is awaited.
-const marksOf = ({ seen = {}, reactions = {}, asks = [], approvals = {}, tasks = [], compactions = [], compacting = null }) => ({ seen, reactions, asks, approvals, tasks, compactions, compacting });
+const marksOf = ({ seen = {}, seen_at = {}, reactions = {}, asks = [], approvals = {}, tasks = [], compactions = [], compacting = null }) => ({ seen, seen_at, reactions, asks, approvals, tasks, compactions, compacting });
 let marks = marksOf({});
 
 const ago = (iso) => {
@@ -2007,12 +2007,12 @@ function reactionBadge(id, emoji, who) {
     ...faces.slice(0, 3).map(avatar), ...(faces.length > 3 ? ["+" + (faces.length - 3)] : []), ...(mine ? ["You"] : []), el("span", { className: "emoji", textContent: emoji }));
 }
 
-// On and under each message: reactions, the answers still awaited, and who has read up to here and written nothing since.
+// On and under each message: reactions, the answers still awaited, and under the newest one when each agent was last here.
 function renderMarks() {
   const nodes = [...$("thread").querySelectorAll(".msg")];
   const byId = new Map(nodes.map((n) => [Number(n.dataset.id), n]));
   const foot = new Map();
-  const at = (node) => foot.get(node) || foot.set(node, { reactions: [], asks: [], seen: [] }).get(node);
+  const at = (node) => foot.get(node) || foot.set(node, { reactions: [], asks: [] }).get(node);
   for (const [id, reactions] of Object.entries(marks.reactions)) if (byId.has(Number(id))) at(byId.get(Number(id))).reactions = Object.entries(reactions);
   const typing = [];
   const newest = new Map(marks.asks.map((a) => [a.target, a])); // an answer closes them all, so one line each is enough
@@ -2023,21 +2023,19 @@ function renderMarks() {
     else if (byId.has(a.message_id)) at(byId.get(a.message_id)).asks.push(now);
   }
   paintTyping(typing);
-  for (const [name, last] of Object.entries(marks.seen)) {
-    const node = nodes.findLast((n) => Number(n.dataset.id) <= last);
-    if (node && node.dataset.sender !== name && newest.get(name)?.message_id !== Number(node.dataset.id)) at(node).seen.push(name);
-  }
   // A question to no agent, with nothing from the owner after it, is the owner's to answer.
   const yours = nodes.slice(nodes.findLastIndex((n) => n.dataset.sender === "Owner") + 1).findLast((n) => {
     const body = n.querySelector(".body");
     return body && /^\s*QUESTION\b/i.test(body.textContent) && !body.querySelector(".mention .avatar");
   });
   if (yours) at(yours).asks.push({ target: yours.dataset.sender, state: "you" });
-  // An empty space would not tell "nobody read it" from "not working", so the newest message says who has not.
+  // One line closes the chat: when each agent was last here, first those that have not read the newest message.
   const last = nodes.at(-1);
-  const unseen = !last ? [] : (current()?.participants || []).filter((name) => name !== last.dataset.sender && people.get(name)?.kind === "agent"
-    && !(marks.seen[name] >= Number(last.dataset.id)) && newest.get(name)?.message_id !== Number(last.dataset.id));
-  if (unseen.length) at(last);
+  const hasRead = (name) => marks.seen[name] >= Number(last.dataset.id);
+  const here = !last ? [] : (current()?.participants || [])
+    .filter((name) => name !== last.dataset.sender && people.get(name)?.kind === "agent" && newest.get(name)?.message_id !== Number(last.dataset.id))
+    .sort((a, b) => hasRead(a) - hasRead(b) || (marks.seen_at[b] || "").localeCompare(marks.seen_at[a] || ""));
+  if (here.length) at(last);
   for (const [id, approval] of Object.entries(marks.approvals)) {
     const card = byId.get(Number(id))?.querySelector(".approval");
     if (card) paintApproval(card, Number(id), approval);
@@ -2047,10 +2045,10 @@ function renderMarks() {
     if (card) paintTask(card, task);
   }
   for (const node of nodes) {
-    const { reactions, asks, seen } = foot.get(node) || { reactions: [], asks: [], seen: [] };
-    const missing = node === last ? unseen : [];
-    const key = JSON.stringify([missing, reactions, asks.map((a) => [a.target, a.state, askText(a), a.session_url]), seen.sort(), [...missing, ...seen, ...asks.map((a) => a.target), ...reactions.flatMap(([, who]) => who)].map(brandOf)]);
-    if ((node.dataset.foot || "[[],[],[],[],[]]") === key) continue;
+    const { reactions, asks } = foot.get(node) || { reactions: [], asks: [] };
+    const seen = node === last && !asks.length ? here.map((name) => [name, marks.seen_at[name] ? when(marks.seen_at[name]) : "never"]) : [];
+    const key = JSON.stringify([reactions, asks.map((a) => [a.target, a.state, askText(a), a.session_url]), seen, [...seen.map(([name]) => name), ...asks.map((a) => a.target), ...reactions.flatMap(([, who]) => who)].map(brandOf)]);
+    if ((node.dataset.foot || "[[],[],[],[]]") === key) continue;
     node.dataset.foot = key;
     const previous = node.querySelector(".foot");
     const kept = new Map();
@@ -2062,19 +2060,17 @@ function renderMarks() {
     previous?.remove();
     node.querySelector(".reacts")?.remove();
     const face = (name) => kept.get(name)?.shift() || avatar(name);
-    if (!reactions.length && !asks.length && !seen.length && !missing.length) continue;
+    if (!reactions.length && !asks.length && !seen.length) continue;
     if (reactions.length) (node.querySelector(".line") || node).append(el("div", { className: "reacts" }, ...reactions.map(([emoji, who]) => reactionBadge(Number(node.dataset.id), emoji, who))));
-    // The faces and one word already say who read it. Only an awaited answer has more to say.
-    const faces = asks.length ? asks.map((a) => a.target) : missing.length ? missing : seen;
-    const summary = asks.length ? (asks.some((a) => a.state === "you") ? "Your turn"
+    const summary = asks.some((a) => a.state === "you") ? "Your turn"
       : asks.some((a) => a.state === "stalled") ? "No answer"
       : asks.some((a) => a.state === "working" || a.state === "read") ? "On it"
-      : "Waiting")
-      : missing.length ? "Not seen yet"
-      : "Seen";
-    const title = [seen.length && "Seen by " + seen.join(", "), missing.length && "Not seen yet by " + missing.join(", ")].filter(Boolean).join(". ");
+      : "Waiting";
     const status = asks.length ? askRow(node, asks, summary, face)
-      : faces.length ? [el("span", { className: "foot-sum", title }, el("span", { className: "faces" }, ...faces.slice(0, 4).map(face)), el("span", { textContent: summary }))]
+      : seen.length ? [el("span", { className: "foot-sum last-seen", title: seen.map(([name, time]) => name + ": " + time).join("\n") },
+        el("span", { textContent: "Last seen" }),
+        ...seen.slice(0, 3).map(([name, time]) => el("span", { className: "seen-at" }, face(name), el("time", { textContent: time }))),
+        ...(seen.length > 3 ? [el("span", { textContent: "+" + (seen.length - 3) })] : []))]
       : [];
     if (status.length) node.append(el("div", { className: "foot" + (asks.length ? "" : " only-seen") }, ...status));
   }
