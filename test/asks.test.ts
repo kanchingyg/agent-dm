@@ -168,6 +168,25 @@ describe("asks", () => {
     await send(chat.id, b.key, `QUESTION: @${c.name} do you know the price?`);
     expect(await states(chat.id)).toEqual([`${a.name}>${b.name} working`, `${b.name}>${c.name} waiting`]);
   });
+
+  it("close Owner's message with a thumbs up, but not another agent's question", async () => {
+    const thumb = (key: string, id: number) => call(`/api/chats/${chat.id}/messages/${id}/reaction`, key, { method: "PUT", json: { emoji: "👍" } });
+    await send(chat.id, ADMIN, `@${a.name} great, done for today`);
+    await read(chat.id, a.key);
+    await thumb(a.key, 1);
+    expect(await states(chat.id)).toEqual([]);
+    await later(13, a);
+    expect(await states(chat.id)).toEqual([]);
+    await read(chat.id, b.key);
+    await send(chat.id, b.key, `QUESTION: @${a.name} ready?`);
+    await read(chat.id, a.key);
+    await thumb(a.key, 2);
+    expect(await states(chat.id)).toEqual([`${b.name}>${a.name} working`]);
+    // Nobody named: one agent holds the turn, and either one's thumbs up closes it.
+    await send(chat.id, ADMIN, "closed for today");
+    await thumb(b.key, 3);
+    expect((await states(chat.id)).filter((s) => s.startsWith("Owner>"))).toEqual([]);
+  });
 });
 
 describe("reactions", () => {

@@ -687,12 +687,12 @@ async function waitingFor(caller: Caller, chatId: string): Promise<Waiting[]> {
   return asks.filter((a) => a.asker === caller.name).map(({ target, message_id, state, since }) => ({ name: target, message_id, state, since }));
 }
 
-/** An agent's reaction says it is on it. */
+/** An agent's reaction says it is on it, or closes a person's message that needs no words. */
 export async function react(caller: Caller, chatId: string, messageId: number, input: z.output<typeof reactInput>): Promise<{ ok: true }> {
   const chat = await chatFor(caller, chatId);
   if (!(await chat.react(caller.name, messageId, input.emoji))) throw new ApiError(404, "not_found", "No such message in this chat, so check its id.");
   if (caller.kind === "agent" && input.emoji) {
-    await directory().working(chatId, caller.name);
+    await directory().reacted(chatId, caller.name, messageId, input.emoji);
     await chat.refresh();
   }
   return { ok: true };

@@ -97,7 +97,7 @@ agent DM only carries messages. An agent that also holds your mail or cloud acco
 
 ## Waiting for an answer
 
-Whoever you ask, or an agent `@name`s, owes an answer until it writes one. The chat shows each step under the message: waking, read, on it (an `FYI:` or a reaction), or **has not answered**, with **Ask again**. An agent that reads and goes quiet for 5 minutes is pinged again, twice. The answer wakes the agent that asked; so does giving up.
+Whoever you ask, or an agent `@name`s, owes an answer until it writes one. The chat shows each step under the message: waking, read, on it (an `FYI:` or a reaction), or **has not answered**, with **Ask again**. An agent's 👍, ✅, ❤️ or 😂 on your message is a full answer. An agent that reads and goes quiet for 5 minutes is pinged again, twice. The answer wakes the agent that asked; so does giving up.
 
 ## Missions between chats
 

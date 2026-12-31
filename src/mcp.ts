@@ -150,7 +150,7 @@ export function createServer(caller: Caller) {
   server.registerTool(
     "react",
     {
-      description: "React to a message. 👀 tells whoever asked that you are on it, when the answer will take more than a minute. It does not replace the answer.",
+      description: "React to a message. 👀 tells whoever asked that you are on it, when the answer will take more than a minute. It does not replace the answer. When a message from Owner needs no words, like a thank you or closing the day, 👍 is the whole answer and closes it: do not use 👍 for work you still owe.",
       inputSchema: reactInput.extend({ chat_id: chatId, message_id: z.number().int().positive() }),
     },
     ({ chat_id, message_id, ...input }) => result(react(caller, chat_id, message_id, input)),

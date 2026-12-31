@@ -1235,6 +1235,28 @@ export class Directory extends DurableObject<Env> {
     return { owed: of("target"), waiting: of("asker") };
   }
 
+  private settleShared(chatId: string, messageId: number): boolean {
+    const others = this.sql.exec<{ target: string }>("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND shared = 1 RETURNING target", chatId, messageId).toArray();
+    for (const { target } of others) {
+      this.sql.exec("DELETE FROM wake_queue WHERE chat_id = ? AND message_id = ? AND participant = ? AND delivered = 0", chatId, messageId, target);
+      this.release(target);
+    }
+    return others.length > 0;
+  }
+
+  /** An agent's 👍, ✅, ❤️ or 😂 is its whole answer to a person's message. On anything else, or with 👀 or 👎, it is still on it. */
+  reacted(chatId: string, name: string, messageId: number, emoji: string): void {
+    if (["👍", "✅", "❤️", "😂"].includes(emoji)) {
+      const ask = this.sql.exec<{ asker: string }>("SELECT asker FROM asks WHERE chat_id = ? AND message_id = ? LIMIT 1", chatId, messageId).toArray()[0];
+      if (ask && !this.sql.exec("SELECT 1 FROM participants WHERE name = ? AND kind = 'agent'", ask.asker).toArray().length) {
+        const own = this.sql.exec("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND target = ? RETURNING target", chatId, messageId, name).toArray();
+        if (own.length) this.release(name);
+        if (this.settleShared(chatId, messageId) || own.length) return;
+      }
+    }
+    this.working(chatId, name);
+  }
+
   /**
    * Opens and closes asks for a new message, and returns the agents whose question it answers.
    * An FYI:, or a message to someone else, says the sender is still on it. An ANSWER: or DONE: settles what a
@@ -1255,12 +1277,7 @@ export class Directory extends DurableObject<Env> {
     // Where Owner set areas, a message that named nobody is for whoever it fits, so one answer settles it for all.
     if (settles) {
       // Only the message it replies to, or the newest it owed: an earlier one may fit another agent.
-      const settled = replyTo ?? answered.at(-1)?.message_id ?? 0;
-      const others = this.sql.exec<{ target: string }>("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND shared = 1 RETURNING target", chatId, settled).toArray();
-      for (const { target } of others) {
-        this.sql.exec("DELETE FROM wake_queue WHERE chat_id = ? AND message_id = ? AND participant = ? AND delivered = 0", chatId, settled, target);
-        this.release(target);
-      }
+      this.settleShared(chatId, replyTo ?? answered.at(-1)?.message_id ?? 0);
     }
     const askers = answered.map((a) => a.asker);
     // An agent's update asks for nothing back, nor does its answer unless it also asks a question. Otherwise two agents would owe each other forever.
