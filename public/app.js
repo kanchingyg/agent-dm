@@ -991,12 +991,14 @@ function openSide(id) {
   localStorage.setItem("agent-dm-side", id);
   $("pane").src = "/?solo=" + encodeURIComponent(id);
   $("pane").hidden = false;
+  $("app").classList.add("side"); // a class, because :has() is worked out again at every change inside #app
 }
 
 function closeSide() {
   sideId = null;
   localStorage.removeItem("agent-dm-side");
   $("pane").hidden = true;
+  $("app").classList.remove("side");
   $("pane").removeAttribute("src");
 }
 
@@ -1004,7 +1006,7 @@ function closeSide() {
 const SPLIT = "agent-dm-split";
 function setSplit(share, keep = true) {
   const at = Math.min(0.75, Math.max(0.25, Number(share) || 0.5)); // the least width of each pane is in index.html
-  $("app").style.setProperty("--split", at);
+  for (const pane of [document.querySelector("main"), $("pane")]) pane.style.setProperty("--split", at);
   $("split").setAttribute("aria-valuenow", Math.round(at * 100));
   if (keep) localStorage.setItem(SPLIT, at);
 }
@@ -1013,17 +1015,46 @@ function splitNow() {
   return left.width / ($("pane").getBoundingClientRect().right - left.left);
 }
 setSplit(localStorage.getItem(SPLIT), false);
+// While the line moves, messages out of sight keep their width, so each frame lays out only what shows. Both panes run this.
+function holdFar(on) {
+  const thread = $("thread");
+  const nodes = [...thread.children];
+  const { top, height } = thread.getBoundingClientRect();
+  const boxes = nodes.map((node) => node.getBoundingClientRect());
+  if (on) {
+    thread.style.overflowX = "hidden"; // a held message can be wider than the pane
+    boxes.forEach((box, i) => { if (box.bottom < top - height || box.top > top + 2 * height) nodes[i].style.width = box.width + "px"; });
+    return;
+  }
+  const at = boxes.findIndex((box) => box.bottom > top + 4);
+  thread.style.overflowX = "";
+  for (const node of nodes) node.style.width = "";
+  if (pinned) stick();
+  else if (at >= 0) thread.scrollTop += nodes[at].getBoundingClientRect().top - boxes[at].top;
+}
+const holdBoth = (on) => { holdFar(on); $("pane").contentWindow?.holdFar?.(on); };
+// One width per frame, measured once at the press: reading the page after each move would lay both chats out again.
+let splitFrame = 0, splitTo = 0, splitBox = null;
 $("split").addEventListener("pointerdown", (e) => {
   if (!e.isPrimary || e.button) return;
   $("split").setPointerCapture(e.pointerId); // or the second pane, a frame, takes the pointer
   $("split").classList.add("moving");
+  const { left } = document.querySelector("main").getBoundingClientRect();
+  splitBox = { left, width: $("pane").getBoundingClientRect().right - left };
+  holdBoth(true);
 });
 $("split").addEventListener("pointermove", (e) => {
   if (!$("split").hasPointerCapture(e.pointerId)) return;
-  const left = document.querySelector("main").getBoundingClientRect().left;
-  setSplit((e.clientX - left) / ($("pane").getBoundingClientRect().right - left), false);
+  splitTo = (e.clientX - splitBox.left) / splitBox.width;
+  timeFrames();
+  splitFrame ||= requestAnimationFrame(() => { splitFrame = 0; setSplit(splitTo, false); });
 });
-$("split").addEventListener("lostpointercapture", () => { $("split").classList.remove("moving"); setSplit(splitNow()); });
+$("split").addEventListener("lostpointercapture", () => {
+  $("split").classList.remove("moving");
+  if (splitFrame) { cancelAnimationFrame(splitFrame); splitFrame = 0; setSplit(splitTo, false); }
+  setSplit(splitNow());
+  holdBoth(false);
+});
 $("split").addEventListener("dblclick", () => setSplit(0.5));
 $("split").addEventListener("keydown", (e) => {
   const step = { ArrowLeft: -0.03, ArrowRight: 0.03 }[e.key];
@@ -2421,7 +2452,11 @@ function composerMaxPx() {
   return mobile ? Math.min(vhCap, lineCap) : Math.min(200, lineCap);
 }
 
+// Nothing to send yet. A class: the same rule with :has() was worked out again for every letter.
+const paintBlank = () => $("composer").querySelector(".bar").classList.toggle("blank", !$("text").value && $("shots").hidden && $("notes").hidden);
+
 function resizeText(opts = {}) {
+  paintBlank();
   const t = $("text");
   const mirror = $("mirror");
   const maxH = composerMaxPx();
@@ -2631,6 +2666,7 @@ async function shrink(file) {
 function setShots(next) {
   shots = next;
   $("shots").hidden = !shots.length;
+  paintBlank();
   $("shots").replaceChildren(...shotNodes());
   // On a phone the images pile up on the image button instead of taking a row; pressing it shows them.
   $("attach").querySelector(".pile")?.remove();
@@ -2790,6 +2826,7 @@ let notes = []; // waiting to be sent: { name, text }
 function setNotes(next) {
   notes = next;
   $("notes").hidden = !notes.length;
+  paintBlank();
   $("notes").replaceChildren(...notes.map((note, i) => el("div", { className: "chip-file" },
     note.name,
     el("button", { type: "button", textContent: "\u2715", ariaLabel: "Remove " + note.name, onclick: () => {
@@ -3963,21 +4000,30 @@ if (window.visualViewport) {
 // After syncVisualViewport, which moves the header the panel hangs from.
 for (const target of [window, window.visualViewport]) target?.addEventListener("resize", () => { if ($("people-dialog").matches(".pop[open]")) placePeople(); });
 
-// Weak GPUs cannot keep blurred glass over a live thread at 60 fps.
-// Sample frames once; if they run slow, switch to lite: same features, solid panels instead of blur.
-{
-  const gaps = [];
-  let last = 0;
-  const sample = (now) => {
-    if (document.hidden) { last = 0; requestAnimationFrame(sample); return; }
-    if (last) gaps.push(now - last);
-    last = now;
-    if (gaps.length < 120) { requestAnimationFrame(sample); return; }
-    gaps.sort((a, b) => a - b);
-    if (gaps[60] > 20 || gaps.filter((gap) => gap > 34).length > 18) document.documentElement.classList.add("lite");
-  };
-  requestAnimationFrame(sample);
+// Weak GPUs cannot keep blurred glass over a live thread at 60 fps. A still page is always fast, so frames are timed
+// while something moves; if they run slow, switch both panes to lite: same features, solid panels instead of blur.
+const gaps = [];
+let gapAt = 0, movedAt = 0, timing = 0;
+function goLite() {
+  document.documentElement.classList.add("lite");
+  $("pane").contentDocument?.documentElement.classList.add("lite");
 }
+function timeFrames() {
+  movedAt = performance.now();
+  if (timing || document.documentElement.classList.contains("lite")) return;
+  gapAt = 0;
+  timing = requestAnimationFrame(function sample(now) {
+    if (gapAt) gaps.push(now - gapAt);
+    gapAt = now;
+    if (gaps.length >= 90) {
+      gaps.sort((a, b) => a - b);
+      if (gaps[45] > 20 || gaps[76] > 34) goLite();
+      gaps.length = 0;
+    }
+    timing = now - movedAt < 100 && !document.documentElement.classList.contains("lite") ? requestAnimationFrame(sample) : 0;
+  });
+}
+$("thread").addEventListener("scroll", timeFrames, { passive: true });
 
 // Pointer sheen on glass: at most one style write per frame, none in lite mode.
 let sheen = 0, sheenTarget = null, sheenX = 0, sheenY = 0;
