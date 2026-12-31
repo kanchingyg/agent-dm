@@ -1629,12 +1629,31 @@ function askText({ target, state, since }) {
   if (state === "you") return " is waiting for your answer";
   if (state === "stalled") return " has not answered";
   if (state === "working") return " is on it, since " + when(since);
-  if (state === "read") return " read it, no answer yet · " + ago(since);
+  if (state === "read") return " read it " + ago(since) + ", no answer yet";
   const pause = people.get(target)?.wake_gap_min ? " · pausa auto " + people.get(target).wake_gap_min + " min" : "";
   if (people.get(target)?.wake_retry_at) return " rate limited until " + when(people.get(target).wake_retry_at) + pause;
   if (people.get(target)?.next_wake_at) return " next wake " + clock(people.get(target).next_wake_at) + pause;
   if (people.get(target)?.wake_failed) return " wake failed, retrying" + pause;
   return (people.get(target)?.wakes ? " wake pending" : " must be told to check its inbox") + pause;
+}
+
+// One face per awaited answer, moving the way its state does. A tap says the rest beside them, on the same line.
+// What needs the owner is already picked; node.dataset.pick keeps a tap through repaints, and "" is none.
+function askRow(node, asks, summary, face) {
+  const say = el("span", { className: "pip-say" });
+  const picked = () => asks.find((a) => a.target === (node.dataset.pick ?? asks.find((b) => b.state === "you" || b.state === "stalled")?.target));
+  const pips = asks.map((a) => el("button", { type: "button", className: "pip " + a.state, title: a.target + askText(a), ariaLabel: a.target + askText(a),
+    onclick: () => { node.dataset.pick = picked() === a ? "" : a.target; paint(); } }, face(a.target)));
+  const paint = () => {
+    const a = picked();
+    pips.forEach((pip, i) => pip.setAttribute("aria-pressed", String(asks[i] === a)));
+    say.replaceChildren(el("span", { textContent: a ? a.target + askText(a) : summary }),
+      ...(a?.session_url ? [el("a", { className: "session", href: a.session_url, target: "_blank", rel: "noopener noreferrer", textContent: "Open", title: "Open session", ariaLabel: "Open " + a.target + "'s session" })] : []),
+      ...(a?.state === "you" ? [el("button", { type: "button", textContent: "Reply", onclick: () => node.querySelector('.acts [aria-label="Reply"]').click() })] : []),
+      ...(a?.state === "stalled" ? [el("button", { type: "button", textContent: "Ask again", onclick: (e) => askAgain(a.target, e.currentTarget) })] : []));
+  };
+  paint();
+  return [el("span", { className: "asking" }, el("span", { className: "pips" }, ...pips), say)];
 }
 
 // Under each message: reactions, the answers still awaited, and who has read up to here and written nothing since.
@@ -1695,7 +1714,7 @@ function renderMarks() {
       chip.setAttribute("aria-pressed", String(mine));
       return chip;
     });
-    // The faces and one word already say who read it. Only an awaited answer has more to open.
+    // The faces and one word already say who read it. Only an awaited answer has more to say.
     const faces = asks.length ? asks.map((a) => a.target) : missing.length ? missing : seen;
     const summary = asks.length ? (asks.some((a) => a.state === "you") ? "Your turn"
       : asks.some((a) => a.state === "stalled") ? "No answer"
@@ -1704,21 +1723,9 @@ function renderMarks() {
       : missing.length ? "Not seen yet"
       : "Seen";
     const title = [seen.length && "Seen by " + seen.join(", "), missing.length && "Not seen yet by " + missing.join(", ")].filter(Boolean).join(". ");
-    const sum = [el("span", { className: "faces" }, ...faces.slice(0, 4).map(face)), el("span", { textContent: summary })];
-    const status = [];
-    if (asks.length) {
-      const detail = el("div", { className: "foot-detail", hidden: true },
-        ...asks.map((a) => el("span", { className: "ask " + a.state }, el("span", { className: "mention" }, face(a.target), a.target), el("span", { textContent: askText(a) }),
-          ...(a.session_url ? [el("a", { className: "session", href: a.session_url, target: "_blank", rel: "noopener noreferrer", textContent: "Open session" })] : []),
-          ...(a.state === "you" ? [el("button", { type: "button", textContent: "Reply", onclick: () => node.querySelector('.acts [aria-label="Reply"]').click() })] : []),
-          ...(a.state === "stalled" ? [el("button", { type: "button", textContent: "Ask again", onclick: (e) => askAgain(a.target, e.currentTarget) })] : []))));
-      const toggle = el("button", { type: "button", className: "foot-sum", title, ariaExpanded: "false", ariaLabel: summary + ". Show details",
-        onclick: () => {
-          detail.hidden = !detail.hidden;
-          toggle.setAttribute("aria-expanded", String(!detail.hidden));
-        } }, ...sum);
-      status.push(toggle, detail);
-    } else if (faces.length) status.push(el("span", { className: "foot-sum", title }, ...sum));
+    const status = asks.length ? askRow(node, asks, summary, face)
+      : faces.length ? [el("span", { className: "foot-sum", title }, el("span", { className: "faces" }, ...faces.slice(0, 4).map(face)), el("span", { textContent: summary }))]
+      : [];
     node.append(el("div", { className: "foot" + (reactions.length || asks.length ? "" : " only-seen") },
       ...chips, ...status));
   }

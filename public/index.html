@@ -366,19 +366,30 @@ header.menu-open #head-menu{opacity:1;visibility:visible;transform:none;transiti
 .faces{display:inline-flex;align-items:center}
 .faces .avatar{margin-left:3px}
 .faces .avatar:first-child{margin-left:0}
-.foot-detail{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);flex:1 0 100%;max-width:100%;min-width:0}
 .msg:not(.mine) .foot{margin-left:36px}
 .mine .foot{justify-content:flex-end}
 .foot .avatar,.mention .avatar{display:inline-grid;width:18px;height:18px;border-radius:5px;font-size:10px;box-shadow:none}
-.ask{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%;color:var(--fg)}
 /* Alone, who has read it sits in the gap between messages, so nothing moves when it comes or goes. */
 .foot.only-seen{position:absolute;top:100%;left:0;right:0;min-height:28px;margin-top:2px;flex-wrap:wrap}
 .at-end .msg:last-of-type .foot{z-index:2;color:var(--fg);filter:drop-shadow(0 1px 2px rgb(0 0 0/.22))}
 .at-end .msg:last-of-type .foot:not(.only-seen){position:relative}
 .foot button{height:24px;padding:0 var(--s2);font-size:var(--t-xs)}
 .chip[aria-pressed="true"]{border-color:var(--mark);background:color-mix(in srgb,var(--mark) 16%,transparent)}
-.ask:is(.waiting,.read,.working) .avatar{animation:ping 1.6s ease-out infinite}
-.ask.stalled{color:var(--err)}
+/* Each face is the state: asleep while its wake is pending, awake once it read or is working, still when it did not answer. The dot repeats it in colour. */
+.asking{display:inline-flex;align-items:center;gap:var(--s2);min-width:0;max-width:100%}
+.pips{display:inline-flex;flex:none}
+.foot .pip{--dot:var(--muted);position:relative;width:32px;height:32px;padding:0;border-color:transparent;background:transparent}
+.foot .pip[aria-pressed="true"]{background:color-mix(in srgb,var(--fg) 9%,transparent)}
+.pip::after{content:"";position:absolute;right:3px;bottom:3px;width:8px;height:8px;border-radius:50%;background:var(--dot);box-shadow:0 0 0 2px var(--bg)}
+.foot .pip .avatar{width:22px;height:22px}
+.pip.waiting .avatar{animation:pulse-lite 2.4s ease-in-out infinite}
+.pip:is(.read,.working) .avatar{animation:busy 1.18s ease-in-out infinite}
+.pip.read{--dot:var(--link)}.pip.working{--dot:var(--t-prompt)}.pip.stalled{--dot:var(--err)}.pip.you{--dot:var(--focus)}
+.pip:nth-child(2) .avatar{animation-delay:-.28s}
+.pip:nth-child(3) .avatar{animation-delay:-.54s}
+:root.away .pip .avatar{animation:none}
+.pip-say{display:inline-flex;align-items:center;gap:var(--s2);min-width:0;color:var(--fg);line-height:1.3}
+.pip-say>:not(:first-child){flex:none}
 /* Hover, focus or tap shows what can be done with a message. */
 .acts{position:absolute;z-index:3;top:-20px;right:var(--s2);display:flex;padding:2px;border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);box-shadow:var(--shadow);opacity:0;pointer-events:none;transform:translateY(4px);transition:opacity var(--fast),transform var(--slow) var(--spring)}
 /* Clear of the sender's name, which sits just above. */
@@ -451,7 +462,7 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 .avatar[data-icon-at][data-brand]{background:none}
 .avatar[data-icon-at][data-brand]::after{display:none}
 @media (prefers-reduced-motion:reduce){.avatar img{animation:none}}
-.ask:is(.waiting,.read,.working) .avatar[data-brand],.who.pinged .avatar[data-brand]{animation-name:pulse-lite}
+.who.pinged .avatar[data-brand]{animation-name:pulse-lite}
 [data-brand="claude"],[data-brand="duet"]{--logo:url(/logos/claude.svg);--mark:#d97757;--bubble:#f0eee6;--ink:#1f1e1d;--edge:transparent;--round:16px;--face:ui-serif,Georgia,"Times New Roman",serif}
 [data-brand="grok"]{--logo:url(/logos/grok.svg);--mark:#000;--bubble:#efeff0;--ink:#0f0f10;--edge:transparent;--round:22px;--face:Geist,system-ui,sans-serif}
 [data-brand="cursor"]{--logo:url(/logos/cursor.svg);--mark:#14120b;--bubble:#f7f7f4;--ink:#26251e;--edge:#e2e1da;--round:8px;--face:Geist,system-ui,sans-serif}
@@ -515,7 +526,7 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 /* Lite: desktop GPUs that cannot afford blur (set from app.js frame sampling). Same UI, solid panels, compositor-only pulses. */
 :root.lite :is(header,.bar,dialog,#login form,main:not(.is-home) #veil),:root.lite dialog::backdrop{-webkit-backdrop-filter:none;backdrop-filter:none}
 :root.lite :is(header,.bar,dialog,#login form){background-color:var(--panel);background-image:none}
-:root.lite :is(.ask:is(.waiting,.read,.working) .avatar,.who.pinged .avatar,#mic[aria-pressed="true"]){animation-name:pulse-lite}
+:root.lite :is(.who.pinged .avatar,#mic[aria-pressed="true"]){animation-name:pulse-lite}
 @keyframes pulse-lite{50%{opacity:.5}}
 /* Rain repaints every 90 ms. Blur over it forces that canvas through the glass on every frame. */
 main.is-home :is(header,.bar,#login form){-webkit-backdrop-filter:none;backdrop-filter:none;background-color:var(--panel)}
@@ -524,7 +535,7 @@ main.is-home :is(header,.bar,#login form){-webkit-backdrop-filter:none;backdrop-
   header,.bar,dialog,#login form,main:not(.is-home) #veil{-webkit-backdrop-filter:none;backdrop-filter:none}
   header,.bar,dialog,#login form{background-color:var(--panel);background-image:none}
   dialog::backdrop{backdrop-filter:none}
-  .ask:is(.waiting,.read,.working) .avatar,.who.pinged .avatar{animation:none}
+  .who.pinged .avatar{animation:none}
 }
 html.vv-lock{overflow:hidden}
 html.vv-lock body{overflow:hidden;overscroll-behavior:none}
@@ -545,6 +556,9 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   #status,#paused,#composer,#hint{padding-left:max(var(--s2),env(safe-area-inset-left));padding-right:max(var(--s2),env(safe-area-inset-right))}
   #dock{padding-bottom:max(var(--s2),env(safe-area-inset-bottom))}
   .foot-sum{min-height:36px;height:36px}
+  .foot .pip{width:40px;height:44px}
+  .foot .pip::after{right:7px;bottom:9px}
+  .pip-say :is(a,button){display:inline-flex;align-items:center;height:44px}
   /* The time goes up beside the name, and the bubble gets its room. */
   .msg:not(.mine) .line-row>time{position:absolute;top:0;right:0;padding:0;line-height:var(--h-s)}
   /* Title beside the back arrow, so a long one gets the room. */
