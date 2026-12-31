@@ -491,3 +491,17 @@ test("chats open side by side, numbers move between them, and only those on scre
   model.gone("c1");
   expect([model.panes.map((pane) => pane.chatId), model.session.chatId]).toEqual([["c3"], "c3"]);
 });
+
+test("a failed message stays, and Enter sends it again under the same client_id", async () => {
+  backend.refuse(true);
+  await type("hello", "\r");
+  await until("Your message is still here");
+  backend.refuse(false);
+  await type("\r");
+  await settle(200);
+  const ids = sent().map((call) => (call.body as { client_id: string }).client_id);
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toBeTruthy();
+  expect(ids[1]).toBe(ids[0]!);
+  expect(model.prefs.drafts.c1).toBeUndefined();
+});

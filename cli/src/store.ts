@@ -6,7 +6,9 @@ import type { Note } from "./types";
 export type SavedMark = { n: number; x: number; y: number; x2?: number; y2?: number; note: string };
 /** Images waiting to be sent, as files in the drafts folder. `base` is the image before any mark. */
 export type Shot = { name: string; path: string; base?: string; marks?: SavedMark[]; lines?: string };
-export type Draft = { text: string; title?: string; notes?: Note[]; shots?: Shot[]; reply?: { id: number; sender: string; text: string } };
+export type Draft = { text: string; title?: string; notes?: Note[]; shots?: Shot[]; reply?: { id: number; sender: string; text: string }; attempt?: Attempt };
+/** The last send of a draft: its client_id and what it held, so only the same message reuses it. */
+export type Attempt = { id: string; of: string };
 /** As many open chats as there are number keys. */
 export const MOST_PANES = 9;
 export type Prefs = {

@@ -62,11 +62,13 @@ export class Api {
   // Messages
   messages = (id: string, query: { after?: number; before?: number; limit?: number; wait?: number } = {}, signal?: AbortSignal) =>
     this.#json<Page>(`/api/chats/${seg(id)}/messages?${new URLSearchParams(Object.entries(query).map(([k, v]): [string, string] => [k, String(v)]))}`, { signal });
-  async send(id: string, { text, reply, images = [], files = [] }: { text: string; reply?: number; images?: Uint8Array[]; files?: Note[] }): Promise<Message> {
-    let body: unknown = { text, ...(reply && { reply_to: reply }) };
+  /** Sending again with the same `client` within a day returns the first message instead of posting it twice. */
+  async send(id: string, { text, reply, images = [], files = [], client = crypto.randomUUID() }: { text: string; reply?: number; images?: Uint8Array[]; files?: Note[]; client?: string }): Promise<Message> {
+    let body: unknown = { text, ...(reply && { reply_to: reply }), client_id: client };
     if (images.length || files.length) {
       const form = new FormData();
       form.append("text", text);
+      form.append("client_id", client);
       if (reply) form.append("reply_to", String(reply));
       for (const image of images) form.append("images", new Blob([image as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }), "image.jpg");
       for (const file of files) form.append("files", new Blob([file.text], { type: "text/markdown" }), file.name);
