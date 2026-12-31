@@ -33,12 +33,13 @@ it("delivers a mission to another chat, wakes one agent there, and brings the an
   spy.mockRestore();
 });
 
-it("finds the way back for an answer that replies to nothing, and sends nothing else back", async () => {
+it("sends back only an answer that replies to the mission", async () => {
   const { a, b, title, from, to, spy } = await setup();
   await send(from.id, a.key, `MISSION: #${title} help`);
-  await read(to.id, b.key);
+  const there = (await read(to.id, b.key)).messages;
   await send(to.id, b.key, "FYI: looking");
-  await send(to.id, b.key, "ANSWER: use the other key");
+  await send(to.id, b.key, "ANSWER: private note about something else");
+  await call(`/api/chats/${to.id}/messages`, b.key, { method: "POST", json: { text: "ANSWER: use the other key", reply_to: there[0]!.id } });
   await send(to.id, b.key, "ANSWER: unrelated");
   expect((await read(from.id, ADMIN)).messages.map((m) => m.text)).toEqual([`MISSION: #${title} help`, `ANSWER: From #${title}: use the other key`]);
   spy.mockRestore();

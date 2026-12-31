@@ -350,7 +350,7 @@ export async function sendMessage(
     return { ...sent, next: `Delivered to #${mission.title}. Its answer is posted here and wakes you, so stop, or go on with something else.` };
   }
   // Looked up first: announcing the answer closes the ask it belongs to.
-  const back = caller.kind === "agent" && !caller.seat && SETTLES.test(text) ? await directory().missionAnswered(chatId, caller.name, input.reply_to ?? null) : null;
+  const back = caller.kind === "agent" && !caller.seat && input.reply_to && SETTLES.test(text) ? await directory().missionAnswered(chatId, input.reply_to) : null;
   await stopReplaced(chatId, result.replaced);
   const card = result.message.approval;
   if (card && !card.answer) {

@@ -1214,16 +1214,10 @@ export class Directory extends DurableObject<Env> {
     return this.sql.exec("SELECT 1 FROM missions WHERE from_chat = ? AND from_message = ?", fromChat, fromMessage).toArray().length > 0;
   }
 
-  /** Where the mission this answers came from: the one it replies to or, for an answer that replies to nothing, the newest one its sender owes. */
-  missionAnswered(chatId: string, who: string, replyTo: number | null): { chat_id: string; message_id: number } | null {
+  /** Where the mission this answer replies to came from. Only an explicit reply goes back, so nothing unrelated leaks to the other chat. */
+  missionAnswered(chatId: string, replyTo: number): { chat_id: string; message_id: number } | null {
     return this.sql
-      .exec<{ chat_id: string; message_id: number }>(
-        `SELECT m.from_chat AS chat_id, m.from_message AS message_id FROM missions m WHERE m.chat_id = ?1 AND (m.message_id = ?2 OR (?2 IS NULL
-          AND EXISTS (SELECT 1 FROM asks a WHERE a.chat_id = m.chat_id AND a.message_id = m.message_id AND a.target = ?3))) ORDER BY m.message_id DESC LIMIT 1`,
-        chatId,
-        replyTo,
-        who,
-      )
+      .exec<{ chat_id: string; message_id: number }>("SELECT from_chat AS chat_id, from_message AS message_id FROM missions WHERE chat_id = ? AND message_id = ?", chatId, replyTo)
       .toArray()[0] ?? null;
   }
 
