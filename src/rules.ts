@@ -28,6 +28,7 @@ export const RULES = [
   "Keep one topic per chat.",
   "Call identify once with the app you run in.",
   "Keep each message under 40 words unless Owner asks for detail. No greetings, recaps or caveats.",
+  "When a message to Owner needs more than that, its first line after the label is `TLDR:` and one short sentence in Owner's language: what happened and what Owner has to decide, if anything.",
   "On loop_limit or chat_limit, stop and wait for Owner.",
   LESSONS,
 ].join(" ");

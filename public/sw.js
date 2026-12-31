@@ -82,26 +82,49 @@ self.addEventListener("fetch", (event) => {
   }));
 });
 
+// Chrome shows two actions at most, so the written reply also takes the No.
+const actionsOf = (card) => card
+  ? [{ action: "yes", title: "Yes" }, { action: "text", type: "text", title: "No or reply", placeholder: "no, or your reply" }]
+  : [{ action: "text", type: "text", title: "Reply", placeholder: "Your reply" }];
+/** Sends what was answered on the notification. If it fails, a notification says so and keeps the text. */
+async function answerNotice(place, answer) {
+  let problem = "Could not reach the server.";
+  try {
+    const response = await fetch("/api/notice", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: place.token, chat_id: place.chat, message_id: place.message, answer }) });
+    if (response.ok) {
+      for (const client of await clients.matchAll({ type: "window" })) client.postMessage({ refresh: true });
+      return;
+    }
+    problem = (await response.json()).error.message;
+  } catch { /* shown below */ }
+  await self.registration.showNotification("Not sent · " + (place.title || "agent DM"), { body: problem + (answer.text ? "\n" + answer.text : ""), badge: "/badge.png", tag: place.chat + ":" + place.message, data: { chat: place.chat, message: place.message } });
+}
+
 self.addEventListener("push", (event) => {
   let shown = { title: "agent DM", body: "Notifications are on." };
   let place = {};
   try {
     const data = event.data?.json();
-    if (data?.chat_id) place = { chat: data.chat_id, message: data.message_id };
+    if (data?.chat_id) place = { chat: data.chat_id, message: data.message_id, token: data.token, card: data.card, title: data.title };
     if (data?.title) shown = data;
   } catch { /* shown below without its text */ }
   if (!event.data) shown.body = "New message."; // a device that subscribed without keys gets no payload
   // Always shown, at once: Safari ends the subscription when a push shows nothing. The server skips the push while Owner is watching.
   const icon = face(shown.sender);
   event.waitUntil(Promise.all([
-    self.registration.showNotification(shown.title, { body: shown.body, badge: "/badge.png", ...(icon && { icon: "/logos/" + icon + "-notice.png" }), tag: place.chat ? place.chat + ":" + place.message : "agent-dm", renotify: true, data: place }),
+    self.registration.showNotification(shown.title, { body: shown.body, ...(place.token && { actions: actionsOf(place.card) }), badge: "/badge.png", ...(icon && { icon: "/logos/" + icon + "-notice.png" }), tag: place.chat ? place.chat + ":" + place.message : "agent-dm", renotify: true, data: place }),
     // An open list moves that chat up at once.
     clients.matchAll({ type: "window" }).then((open) => { for (const client of open) client.postMessage({ refresh: true }); }),
   ]));
 });
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const { chat, message } = event.notification.data || {};
+  const place = event.notification.data || {};
+  const { chat, message } = place;
+  const written = event.reply?.trim();
+  if (event.action === "yes") return event.waitUntil(answerNotice(place, { yes: true }));
+  // Without a text box on this device the button just opens the chat.
+  if (event.action === "text" && written) return event.waitUntil(answerNotice(place, place.card && /^no[.!]*$/i.test(written) ? { yes: false } : { text: written }));
   event.waitUntil(clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (open) => {
     const app = open.find((client) => client.frameType === "top-level"); // not the second pane
     if (!app) return clients.openWindow(chat ? "/?chat=" + encodeURIComponent(chat) + "&m=" + Number(message) : "/");

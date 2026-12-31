@@ -19,7 +19,25 @@ const concat = (...parts: Uint8Array[]) => {
 
 export type Notice = "done" | "question" | "reply";
 /** What the notification shows. Android already shows the app's name above it. */
-export type Shown = { title: string; body: string; sender?: string };
+export type Shown = { title: string; body: string; sender?: string; card?: true; token?: string };
+
+/** One line for the chat list: the agent's own TLDR if it wrote one, else how the message starts. */
+export const tldrOf = (text: string): string => shownOf("", "", /\bTL;?DR\b\**\s*:?\**\s*(\S.*)/i.exec(text)?.[1] ?? text).body;
+
+const TOKEN_MS = 24 * 60 * 60_000;
+const tokenKey = (secret: string) => crypto.subtle.importKey("raw", utf8(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+const signed = (chatId: string, messageId: number, expires: string) => utf8(JSON.stringify(["notice", chatId, messageId, expires]));
+
+/** Lets one notification answer the message it shows, for a day, so the service worker never holds Owner's key. */
+export async function noticeToken(secret: string, chatId: string, messageId: number, now = Date.now()): Promise<string> {
+  const expires = String(now + TOKEN_MS);
+  return `${expires}.${b64(await crypto.subtle.sign("HMAC", await tokenKey(secret), signed(chatId, messageId, expires)))}`;
+}
+export async function noticeAllows(secret: string, token: string, chatId: string, messageId: number): Promise<boolean> {
+  const found = /^(\d{1,15})\.([\w-]{43})$/.exec(token);
+  if (!found || Number(found[1]) <= Date.now()) return false;
+  return crypto.subtle.verify("HMAC", await tokenKey(secret), unb64(found[2]!), signed(chatId, messageId, found[1]!));
+}
 
 /** `DONE:` and Markdown marks are noise on a lock screen. Cut by characters, so the payload stays far below the 4 KB limit. */
 export function shownOf(chat: string, sender: string, text: string, images = 0): Shown {

@@ -305,12 +305,24 @@ export class Chat extends DurableObject<Env> {
     return "error" in sent ? sent : { ...sent, card };
   }
 
-  /** For the chat list: what the reader has not read, without marking it read, and the open card. */
-  glance(reader: string, card: boolean): { unread: number; waiting: { message_id: number; action: string } | null } {
+  /** For the chat list: what the reader has not read, without marking it read, the open card and the open question. */
+  glance(reader: string, card: boolean): { unread: number; waiting: { message_id: number; action: string } | null; turn: { message_id: number; sender: string; text: string } | null } {
     const { unread } = this.sql
       .exec<{ unread: number }>("SELECT count(*) AS unread FROM messages WHERE id > COALESCE((SELECT last_read FROM cursors WHERE participant = ?1), 0) AND sender != ?1", reader)
       .one();
-    return { unread, waiting: card ? this.openCard() : null };
+    return { unread, waiting: card ? this.openCard() : null, turn: card ? this.openQuestion(reader) : null };
+  }
+
+  /** The newest question to the reader since they last wrote. One that names only agents is not theirs, and a card is answered with Yes or No. */
+  private openQuestion(reader: string): { message_id: number; sender: string; text: string } | null {
+    return this.sql
+      .exec<{ message_id: number; sender: string; text: string }>(
+        `SELECT id AS message_id, sender, text FROM messages WHERE id > COALESCE((SELECT MAX(id) FROM messages WHERE sender = ?1), 0)
+         AND sender_kind = 'agent' AND ltrim(text) LIKE 'QUESTION%' AND (COALESCE(mentions, '[]') = '[]' OR EXISTS (SELECT 1 FROM json_each(mentions) WHERE value = ?1))
+         AND id NOT IN (SELECT message_id FROM approvals) ORDER BY id DESC LIMIT 1`,
+        reader,
+      )
+      .toArray()[0] ?? null;
   }
 
   /** The newest card, if it still waits for Owner's Yes or No. An older one left open is stale, so it is answered only in the chat. */

@@ -357,7 +357,14 @@ function chatItem(c) {
   button.addEventListener("click", (e) => { if (!button.dataset.held) return; e.preventDefault(); e.stopPropagation(); }, true);
   const more = el("button", { type: "button", className: "more", textContent: "⋯", ariaLabel: "Actions for " + c.title,
     onclick: (e) => { const box = e.currentTarget.getBoundingClientRect(); showMenu(c, box.left, box.bottom); } });
-  return el("li", {}, button, more, ...(c.waiting && !selecting ? [waitingCard(c)] : []));
+  return el("li", {}, button, more, ...(selecting ? [] : c.waiting ? [waitingCard(c)] : c.turn ? [turnRow(c)] : []));
+}
+
+/** An agent asked Owner something here: whose turn it is and the question in short. */
+function turnRow(c) {
+  const { message_id, sender, text } = c.turn;
+  return el("div", { className: "waiting-card turn" },
+    el("button", { type: "button", className: "what", title: sender + ": " + text, onclick: () => goTo(c.id, message_id) }, el("b", { textContent: "Your turn" }), " " + text));
 }
 
 /** The chat's open card, to answer without opening it. Its text opens the chat at the card. */
@@ -603,13 +610,15 @@ async function chatMarkdown(c) {
 }
 
 const sectionText = (s) => "### " + s.title + "\n\n" + s.text + (s.owner_said || []).map((o) => "\n\nYou, " + o.id + ": " + o.text).join("");
-const PARTS = { fixed: "Fixed block: decisions, open tasks, conflicts, lessons", messages: "Recent messages", files: "Attached files", summary: "Summary", memory: "Closest facts", rules: "Rules", saved_context: "Chat context", room: "Room details" };
+const PARTS = { fixed: "Decisions and open tasks", messages: "Recent messages", files: "Attached files", summary: "Summary", memory: "Closest facts", rules: "Rules", saved_context: "Chat context", room: "Room details" };
 const count = (n) => n.toLocaleString("en");
+// The server measures characters. Each model splits text its own way, so this is an estimate and always shown with ≈.
+const tokens = (chars) => { const n = chars / 4; return n < 950 ? String(Math.max(1, Math.round(n / 10) * 10)) : (n / 1000).toFixed(n < 9950 ? 1 : 0) + "k"; };
 
 // What an agent reads before it starts, and a summary by hand.
 function contextBox(c, size) {
   const note = el("input", { type: "text", maxLength: 500, placeholder: "What to keep in detail (optional)", ariaLabel: "What the summary should keep in detail" });
-  const said = el("p", { className: "muted", role: "status", textContent: "Summarises messages from before today or, if none are left, today's older ones. The newest 15 stay in full. It uses the agent's plan. Next automatic summary: " + count(size.gathered.messages) + " of " + size.auto.messages + " messages or " + count(size.gathered.chars) + " of " + count(size.auto.chars) + " characters." });
+  const said = el("p", { className: "muted", role: "status", textContent: "Summarises messages from before today or, if none are left, today's older ones. The newest 15 stay in full. It uses the agent's plan." });
   const names = c.participants.filter((name) => people.get(name)?.kind === "agent" && people.get(name).wakes);
   const first = names.includes(c.leader) ? c.leader : names[0];
   const who = el("div", { className: "pick-one", role: "radiogroup", ariaLabel: "Who summarises" },
@@ -630,14 +639,18 @@ function contextBox(c, size) {
       button.disabled = false;
     }
   });
+  const parts = size.parts.filter((p) => p.chars).sort((a, b) => b.chars - a.chars);
+  const swatch = (p) => { const i = el("i", { ariaHidden: "true" }); i.style.background = "var(--c" + (Object.keys(PARTS).indexOf(p.name) + 1) + ")"; return i; };
+  const share = (part) => (part < 0.01 ? "<1%" : Math.round(part * 100) + "%");
+  const full = Math.min(1, Math.max(size.gathered.messages / size.auto.messages, size.gathered.chars / size.auto.chars));
   return el("section", { className: "context-size" },
-    el("h4", { textContent: "What a new session reads: " + count(size.total) + " characters" }),
-    el("dl", {}, ...size.parts.filter((p) => p.chars).sort((a, b) => b.chars - a.chars).flatMap((p) => {
-      const bar = el("i", { ariaHidden: "true" });
-      bar.style.width = Math.max(1, (100 * p.chars) / size.total) + "%";
-      return [el("dt", { textContent: PARTS[p.name] + (p.name === "messages" ? " (" + size.messages + ")" : "") }), el("dd", {}, count(p.chars), bar)];
-    })),
+    el("p", { className: "total" }, "≈" + tokens(size.total) + " tokens ", el("small", { textContent: "read by each new session" })),
+    el("div", { className: "stacked", ariaHidden: "true" }, ...parts.map((p) => { const bar = swatch(p); bar.style.flex = p.chars + " 1 0"; return bar; })),
+    el("ul", {}, ...parts.map((p) => el("li", {}, swatch(p), el("span", { textContent: PARTS[p.name] + (p.name === "messages" ? " (" + size.messages + ")" : "") }),
+      el("span", { textContent: tokens(p.chars) }), el("span", { textContent: share(p.chars / size.total) })))),
     ...(size.images ? [el("p", { className: "muted", textContent: "Plus " + size.images + (size.images > 1 ? " images." : " image.") })] : []),
+    el("h4", { textContent: "Next automatic summary: " + Math.round(full * 100) + "%" }),
+    el("progress", { max: 1, value: full, ariaLabel: "Until the next automatic summary", title: count(size.gathered.messages) + " of " + size.auto.messages + " messages, ≈" + tokens(size.gathered.chars) + " of " + tokens(size.auto.chars) + " tokens" }),
     form, said);
 }
 
@@ -1943,7 +1956,26 @@ function actions(m) {
       const target = e.currentTarget;
       try { await navigator.clipboard.writeText(m.text); toast("Copied"); target.title = "Copied"; target.classList.add("done"); setTimeout(() => { target.title = "Copy"; target.classList.remove("done"); }, 1200); }
       catch { $("status").textContent = "Could not copy. Select the text instead."; }
-    })] : []));
+    })] : []),
+    ...(solo ? [] : [button("Forward", "M15 7l5 5-5 5M20 12h-9a7 7 0 0 0-7 7", () => forward(m))]));
+}
+
+/** Another chat gets the message as a quote in its draft. The # brings this chat's context along; the @ signs go, so the quote wakes nobody. */
+async function forward(m) {
+  const from = current();
+  if (!from) return;
+  const get = async (kind, { id, name }, i) => {
+    const res = await fetch(chatUrl(from.id, "/" + kind + "/" + id), { headers: { Authorization: "Bearer " + adminKey } });
+    if (!res.ok) throw new Notice("Could not load what is attached, so nothing was forwarded.");
+    const blob = await res.blob();
+    return new File([blob], name || "image-" + (i + 1) + ".jpg", { type: kind === "files" ? "text/markdown" : blob.type });
+  };
+  try {
+    const files = await Promise.all([...(m.images || []).map((image, i) => get("images", image.id ? image : { id: image }, i)), ...(m.files || []).map((file, i) => get("files", file, i))]);
+    const said = (m.text || "").split(mentionPattern()).map((part, i) => (isTag(part, i) ? part.slice(1) : part)).join("");
+    const text = "From " + (m.sender === "Owner" ? "me" : m.sender) + " in #" + from.title + ":\n" + said.split("\n").map((line) => "> " + line).join("\n") + "\n";
+    offerChats({ text, files }, "Forward to which chat?", from.id);
+  } catch (err) { $("status").textContent = describe(err); }
 }
 
 // Without a mouse there is no hover: a tap on the message shows its actions.
@@ -4443,7 +4475,12 @@ async function offerShared() {
   const shared = await sharedStore("readonly", (store) => store.get("last")).catch(() => null);
   if (!shared) return;
   await refreshChats();
-  if (!adminKey) return;
+  if (adminKey) offerChats(shared, "Add to which chat?");
+}
+
+/** Picks the chat whose draft gets this. Nothing is sent by itself. */
+function offerChats(shared, title, except) {
+  $("share-h").textContent = title;
   const pick = async (open) => {
     $("share-dialog").close();
     open();
@@ -4458,7 +4495,7 @@ async function offerShared() {
   const row = (title, sub, open) => el("button", { type: "button", onclick: () => pick(open) }, el("span", { textContent: title }), el("span", { className: "sub", textContent: sub }));
   $("share-what").textContent = [shared.files.length && shared.files.map((f) => f.name).join(", "), shared.text && snippet(shared.text)].filter(Boolean).join(" · ");
   $("share-list").replaceChildren(row("New chat", "Start one with this", startNewChat),
-    ...chats.filter((c) => !c.archived).map((c) => row(c.title, c.participants.join(", ") || "Only you", () => openChat(c.id))));
+    ...chats.filter((c) => !c.archived && c.id !== except).map((c) => row(c.title, c.participants.join(", ") || "Only you", () => openChat(c.id))));
   $("share-dialog").showModal();
 }
 $("share-dialog").addEventListener("close", takeShared);

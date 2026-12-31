@@ -1,3 +1,4 @@
+import { noticeAllows } from "./push";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import {
@@ -99,6 +100,13 @@ const pushInput = z.object({
   endpoint: z.url({ protocol: /^https$/ }).max(2_000),
   keys: z.object({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }).optional(),
 });
+/** What a notification sends back: Yes or No on its card, or a written reply. */
+const noticeInput = z.object({
+  token: z.string().max(100),
+  chat_id: z.string().min(1).max(80),
+  message_id: z.number().int().positive(),
+  answer: z.union([z.object({ yes: z.boolean() }).strict(), z.object({ text: z.string().trim().min(1).max(20_000) }).strict()]),
+});
 const memberInput = z.object({ name: z.string().trim().min(1) });
 const inviteInput = z.object({ name: participantInput.shape.name, role: z.enum(["session", "guest"]) });
 
@@ -168,6 +176,15 @@ function seatGate(request: Request, url: URL, caller: Caller) {
       ? route === "POST /api/transcript"
       : route === `GET ${chat}/messages` || route === `POST ${chat}/messages` || route.startsWith(`GET ${chat}/images/`) || route.startsWith(`GET ${chat}/files/`) || ((request.method === "GET" || request.method === "PUT") && url.pathname === "/api/session");
   if (!allowed) throw seatOnly();
+}
+
+/** Answers from a notification. Its token stands in for Owner's key, for that one message only. */
+async function answerNotice(request: Request, env: Env): Promise<Response> {
+  const { token, chat_id, message_id, answer } = await body(request, noticeInput);
+  if (!env.ADMIN_KEY || !(await noticeAllows(env.ADMIN_KEY, token, chat_id, message_id))) throw new ApiError(401, "unauthorized", "This notification is too old to answer, so open the chat.");
+  const owner: Caller = { name: OWNER, kind: "human", owner: true };
+  if ("yes" in answer) return json(await answerApproval(owner, chat_id, message_id, answer.yes));
+  return json(await sendMessage(owner, chat_id, parse(sendInput, { text: answer.text, reply_to: message_id })), 201);
 }
 
 async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -495,6 +512,7 @@ export default {
       }
       // The service worker keeps a share. Without one yet (first launch, cleared storage), open the app instead of a JSON 404.
       if (request.method === "POST" && url.pathname === "/share") return Response.redirect(new URL("/", url).href, 303);
+      if (request.method === "POST" && url.pathname === "/api/notice") return await answerNotice(request, env);
       if (url.pathname.startsWith("/api/")) {
         return await api(request, url, await authenticate(bearer(request), env, true), env, ctx);
       }

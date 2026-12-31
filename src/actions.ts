@@ -8,7 +8,7 @@ import { linkedTitles, mentioned } from "./mentions";
 import { currentStep, type failInput, type finishInput, type leaderInput, lessonHow, lessonIn, type retryInput, type Task, type taskAction, type taskInput } from "./tasks";
 import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
 import { dropChatSession, readSession, sentNotes, sessionProblem, writeSession } from "./session";
-import { type Notice, push, type Shown, shownOf } from "./push";
+import { noticeToken, type Notice, push, type Shown, shownOf, tldrOf } from "./push";
 import { FILES_MAX, folderProblem, noteProblem, type Note } from "./files";
 import { decodeIconBase64, validateIcon } from "./icons";
 import { decodeImages, type ImageAttach, imagePath, IMAGES_MAX } from "./images";
@@ -220,8 +220,8 @@ export async function deleteChat(chatId: string): Promise<{ ok: true }> {
   return { ok: true };
 }
 
-/** Owner also gets, for each chat, how many messages are unread and the newest card waiting, to answer it from the list. */
-export async function listChats(caller: Caller): Promise<{ chats: (Chat & { unread?: number; waiting?: { message_id: number; action: string } })[] }> {
+/** Owner also gets, for each chat, how many messages are unread, the newest card waiting, to answer it from the list, and the newest question to Owner. */
+export async function listChats(caller: Caller): Promise<{ chats: (Chat & { unread?: number; waiting?: { message_id: number; action: string }; turn?: { message_id: number; sender: string; text: string } })[] }> {
   const chats = await directory().listChats(memberName(caller));
   if (caller.owner) {
     // A chat quiet for longer than a card lasts cannot have an open one, so it is not asked.
@@ -230,8 +230,8 @@ export async function listChats(caller: Caller): Promise<{ chats: (Chat & { unre
     return {
       chats: await Promise.all(chats.map(async (row) => {
         if (row.archived || !row.last_message_id) return row;
-        const { unread, waiting } = await chatObject(row.id).glance(OWNER, Boolean(recent(row))).catch((error) => (console.error(error), { unread: 0, waiting: null }));
-        const chat = unread ? { ...row, unread } : row;
+        const { unread, waiting, turn } = await chatObject(row.id).glance(OWNER, Boolean(recent(row))).catch((error) => (console.error(error), { unread: 0, waiting: null, turn: null }));
+        const chat = { ...row, ...(unread && { unread }), ...(turn && { turn: { ...turn, text: tldrOf(turn.text) } }) };
         if (!waiting) return chat;
         // A stopped plan leaves its card unanswered, and a Yes on it is refused.
         const task = await directory().taskOf(chat.id, waiting.message_id);
@@ -404,7 +404,11 @@ async function announce(caller: Caller, chatId: string, { message, replied }: { 
             if (saw) return;
             if (message.approval && (message.approval.answer || (await directory().approvalRule(chatId, message.approval)))) return;
             const title = (await directory().chat(chatId))?.title ?? "agent DM";
-            await notifyOwner(kind, chatId, message.id, shownOf(title, message.sender, message.text, message.images?.length));
+            await notifyOwner(kind, chatId, message.id, {
+              ...shownOf(title, message.sender, message.text, message.images?.length),
+              ...(message.approval && { card: true as const }),
+              ...(env.ADMIN_KEY && { token: await noticeToken(env.ADMIN_KEY, chatId, message.id) }),
+            });
           }),
         );
       }
