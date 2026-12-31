@@ -5,7 +5,7 @@ import { entryText, taskText } from "./tasks";
 
 /** Why an agent is woken: there is news, it read a message and has not answered, whoever it asked is not answering, its step of a task starts, that step failed twice and needs a lesson, or Owner wants a summary. */
 export type Ring = "message" | "step" | "lesson" | "nudge" | "stalled" | "compact" | "test";
-export type WakeNote = { id: number; sender: string; sender_kind?: string; text: string };
+export type WakeNote = { id: number; sender: string; sender_kind?: string; trust?: "untrusted"; text: string };
 export type WakeFile = { id: number; name: string };
 export type Wake = {
   chat_id: string | null;
@@ -94,7 +94,10 @@ export function wakeText(event: Ring, wake: Wake): string {
   if (notes.length) {
     lines.push(wake.messages?.length ? "messages:" : "recent:");
     if (notes.some((note) => note.room)) lines.push("A line marked with another room belongs to that chat: read and answer it there.");
-    for (const note of notes) lines.push(`${note.room ? `[room ${note.room}, chat_id ${note.chat_id}] ` : ""}${note.sender}${note.sender_kind ? ` (${note.sender_kind})` : ""}: ${note.text}`);
+    for (const original of notes) {
+      const note = original.trust === "untrusted" ? { ...original, sender_kind: "client, untrusted", text: JSON.stringify(original.text).replace(/[\u2028\u2029\u0085]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")) } : original;
+      lines.push(`${note.room ? `[room ${note.room}, chat_id ${note.chat_id}] ` : ""}${note.sender}${note.sender_kind ? ` (${note.sender_kind})` : ""}: ${note.text}`);
+    }
   }
   if (wake.chat_id) lines.push(wake.read_first ?? READ_FIRST);
   const text = lines.join("\n");

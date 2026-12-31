@@ -1830,7 +1830,7 @@ function addMessages(messages, arriving = false) {
   if (messages.length) { paintDays(); paintQuotes(); if (!pinned) thread.scrollTop = top; }
   paintOutbox();
   const tail = [...thread.querySelectorAll(".msg")].slice(-20);
-  $("paused").hidden = !(tail.length === 20 && tail.every((n) => n.dataset.kind !== "human"));
+  $("paused").hidden = !(tail.length === 20 && tail.every((n) => !["human", "client"].includes(n.dataset.kind)));
   stick();
   paintJump();
   if (messages.length) { drawTurns(); askTitles(); }

@@ -2,6 +2,7 @@
 // The page a client gets: one chat, entered with a key and no account. It shares nothing with Owner's app but the look.
 const STORE = "agentdm.guestKey";
 const DRAFT = "agentdm.guestDraft";
+const DRAFT_CHAT = "agentdm.guestDraftChat";
 const KEY = /adm_[0-9a-f]{64}/;
 const PAGE = 100;
 const SHOTS = 3;
@@ -107,9 +108,19 @@ async function enter(value) {
   try {
     const who = await api("/api/me", { as: found });
     if (!who.seat?.weight) { $("enter-error").textContent = t.ownerKey; return show("enter"); }
+    const previous = me?.seat?.chat_id ?? localStorage.getItem(DRAFT_CHAT);
     stop();
     key = found;
     me = who;
+    if (previous !== who.seat.chat_id) {
+      localStorage.removeItem(DRAFT);
+      $("text").value = "";
+      $("problem").textContent = "";
+      $("typing").hidden = true;
+      $("typing").replaceChildren();
+      delete $("typing").dataset.names;
+    }
+    localStorage.setItem(DRAFT_CHAT, who.seat.chat_id);
     localStorage.setItem(STORE, key);
     $("key").value = "";
     await openRoom();
@@ -218,6 +229,33 @@ function picture({ url }) {
   return img;
 }
 
+function documentLink({ id, name }) {
+  const button = el("button", { type: "button", className: "document", textContent: name });
+  button.onclick = async () => {
+    const session = key;
+    button.disabled = true;
+    try {
+      const res = await fetch(room("/files/" + id), { headers: { Authorization: "Bearer " + session }, cache: "no-store" });
+      if (session !== key) return;
+      if (res.status === 401) return end();
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const blob = new Blob([await res.text()], { type: "text/plain;charset=utf-8" });
+      if (session !== key) return;
+      const url = URL.createObjectURL(blob);
+      const a = el("a", { href: url, download: name });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      if (session === key) $("problem").textContent = t.offline;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  return button;
+}
+
 function row(m, fresh) {
   const mine = m.sender === me.name;
   const name = m.sender === "Owner" ? t.host : m.sender;
@@ -228,6 +266,7 @@ function row(m, fresh) {
     ...(mine ? [] : [el("div", { className: "meta" }, avatar(name), el("b", { textContent: name }))]),
     ...(m.images?.length ? [el("div", { className: "shots" }, ...m.images.map(picture))] : []),
     ...(text ? [el("div", { className: "body" }, rich(text))] : []),
+    ...(m.files || []).map(documentLink),
     el("time", { dateTime: m.created_at, textContent: at.toLocaleString(lang, { ...(!today && { day: "numeric", month: "short" }), hour: "2-digit", minute: "2-digit" }) }));
   node.dataset.id = m.id;
   if (!mine) node.dataset.brand = brandOf(name);

@@ -363,7 +363,7 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
       headers: {
         "Content-Type": mime,
         "Content-Disposition": `inline; filename="${safe}"; filename*=UTF-8''${encodeURIComponent(name)}`,
-        "Cache-Control": "private, max-age=86400, immutable",
+        "Cache-Control": caller.seat ? "private, no-store" : "private, max-age=86400, immutable",
         "X-Content-Type-Options": "nosniff",
         Vary: "Authorization",
       },
@@ -376,7 +376,7 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
       headers: {
         "Content-Type": "text/markdown; charset=utf-8",
         "Content-Disposition": `inline; filename="${file.name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
-        "Cache-Control": "private, max-age=86400, immutable",
+        "Cache-Control": caller.seat ? "private, no-store" : "private, max-age=86400, immutable",
         "X-Content-Type-Options": "nosniff",
         Vary: "Authorization",
       },
@@ -464,7 +464,10 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     const chatId = decode(chat[1]!);
     if (chat[2] === "messages" && request.method === "GET") {
       const query = parse(readInput, Object.fromEntries(url.searchParams));
-      return json(await readMessages(caller, chatId, query));
+      const result = await readMessages(caller, chatId, query);
+      // A long poll may outlive the key that started it. Seats have no MCP, so this is their only one.
+      if (caller.seat) await authenticate(bearer(request), env, true);
+      return json(result);
     }
     if (chat[2] === "messages" && request.method === "POST") {
       if (!isForm(request)) return json(await sendMessage(caller, chatId, await body(request, sendInput)), 201);

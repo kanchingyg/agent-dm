@@ -267,6 +267,12 @@ export class Chat extends DurableObject<Env> {
     return { message: this.complete([row])[0]!, replied, ...(replaced.length && { replaced }) };
   }
 
+  /** True when the latest person to write here is a client. */
+  lastPersonIsClient(): boolean {
+    const row = this.sql.exec<{ sender_kind: SenderKind }>("SELECT sender_kind FROM messages WHERE sender_kind IN ('human','client') ORDER BY id DESC LIMIT 1").toArray()[0];
+    return row?.sender_kind === "client";
+  }
+
   /** True when agents have talked here without a person for as long as they may. */
   looping(): boolean {
     const recent = this.sql.exec<{ sender_kind: SenderKind }>("SELECT sender_kind FROM messages ORDER BY id DESC LIMIT ?", LOOP_LIMIT).toArray();
@@ -528,9 +534,9 @@ export class Chat extends DurableObject<Env> {
   search(wanted: string[]): Hit[] {
     const hits: Hit[] = [];
     // shortcut: reads every message, add an FTS5 index past some tens of thousands per chat
-    for (const row of this.sql.exec<{ id: number; sender: string; text: string; created_at: number }>("SELECT id, sender, text, created_at FROM messages ORDER BY id DESC")) {
+    for (const row of this.sql.exec<{ id: number; sender: string; sender_kind: SenderKind; text: string; created_at: number }>("SELECT id, sender, sender_kind, text, created_at FROM messages ORDER BY id DESC")) {
       const text = snippet(row.text, wanted);
-      if (text !== null) hits.push({ id: row.id, sender: row.sender, created_at: new Date(row.created_at).toISOString(), text });
+      if (text !== null) hits.push({ id: row.id, sender: row.sender, created_at: new Date(row.created_at).toISOString(), text, ...(row.sender_kind === "client" && { sender_kind: "client", trust: "untrusted" as const }) });
       if (hits.length === HITS_PER_CHAT) break;
     }
     return hits;
@@ -543,8 +549,8 @@ export class Chat extends DurableObject<Env> {
   }
 
   /** Last lines and Markdown file names, without marking anything read. */
-  brief(limit = 8, guest: string | null = null): { recent: { id: number; sender: string; sender_kind: SenderKind; text: string }[]; files: { id: number; name: string }[] } {
-    const recent = this.page(undefined, limit, guest).map(({ id, sender, sender_kind, text }) => ({ id, sender, sender_kind, text: text.slice(0, 400) }));
+  brief(limit = 8, guest: string | null = null): { recent: { id: number; sender: string; sender_kind: SenderKind; trust?: "untrusted"; text: string }[]; files: { id: number; name: string }[] } {
+    const recent = this.page(undefined, limit, guest).map(({ id, sender, sender_kind, trust, text }) => ({ id, sender, sender_kind, ...(trust && { trust }), text: text.slice(0, 400) }));
     const files = guest ? this.guestFiles(guest) : this.sql.exec<{ id: number; name: string }>("SELECT id, name FROM files ORDER BY id DESC LIMIT 12").toArray();
     return { recent, files };
   }

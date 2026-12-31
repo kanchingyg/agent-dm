@@ -4,7 +4,7 @@ export const searchInput = z.object({
   q: z.string().trim().min(2).max(100).describe("Words to look for. Every word must appear; accents and capitals do not matter."),
 });
 /** One message that matches, with the part of its text around the first match. */
-export type Hit = { id: number; sender: string; created_at: string; text: string };
+export type Hit = { id: number; sender: string; created_at: string; text: string; sender_kind?: string; trust?: "untrusted" };
 
 /** Per chat, and in all. */
 export const HITS_PER_CHAT = 20;

@@ -695,13 +695,24 @@ export class Directory extends DurableObject<Env> {
     this.sql.exec("UPDATE wake_batch SET batch_id = ?, due_at = ? WHERE participant = ?", batchId, Date.now() + 60_000, participant);
     const guest = this.seat(participant)?.role === "guest";
     const wake = await this.briefWake(chatId, participant, rows.filter((row) => row.chat_id === chatId).map((row) => row.text).join("\n").slice(-2_000));
+    // Provenance comes from the stored message, which remains when its sender is removed.
+    const fromClient = new Set<string>();
+    if (!guest) {
+      const rooms = [...new Set(rows.map((row) => row.chat_id))];
+      await Promise.all(rooms.map(async (id) => {
+        const stored = await this.env.CHAT.getByName(id).messages(rows.filter((row) => row.chat_id === id).map((row) => row.message_id));
+        for (const m of stored) if (m.sender_kind === "client") fromClient.add(id + "/" + m.id);
+      }));
+    }
+    const clients = guest ? [] : [...new Set([chatId, ...rows.map((row) => row.chat_id)].flatMap((id) => this.clientsOf(id)))];
     // One package can hold more than one room, and Claude reads only the text, so lines from another room say so.
     const room = (id: string) => (id === chatId ? {} : { room: this.chat(id)?.title ?? id });
     const ping = await this.deliver(hook, "message", {
       ...wake,
       batch_id: batchId,
+      ...clientNote(clients),
       // A guest must not receive lines its own read would hide.
-      ...(guest ? {} : { messages: rows.map((row) => ({ id: row.message_id, chat_id: row.chat_id, ...room(row.chat_id), sender: row.sender, ...(this.seat(row.sender)?.weight && { sender_kind: "client" }), text: row.text })) }),
+      ...(guest ? {} : { messages: rows.map((row) => ({ id: row.message_id, chat_id: row.chat_id, ...room(row.chat_id), sender: row.sender, ...(fromClient.has(row.chat_id + "/" + row.message_id) && { sender_kind: "client", trust: "untrusted" as const }), text: row.text })) }),
     });
     if (!ping.ok) return;
     for (const row of rows) {
@@ -1288,6 +1299,9 @@ export class Directory extends DurableObject<Env> {
 
   /** An agent's 👍, ✅, ❤️ or 😂 is its whole answer to a person's message. On anything else, or with 👀 or 👎, it is still on it. */
   reacted(chatId: string, name: string, messageId: number, emoji: string): void {
+    // Clients never see reactions, so a reaction cannot answer them.
+    const asking = this.sql.exec<{ asker: string }>("SELECT asker FROM asks WHERE chat_id = ? AND message_id = ? LIMIT 1", chatId, messageId).toArray()[0];
+    if (asking && this.seat(asking.asker)?.weight) return this.working(chatId, name);
     if (["👍", "✅", "❤️", "😂"].includes(emoji)) {
       const ask = this.sql.exec<{ asker: string }>("SELECT asker FROM asks WHERE chat_id = ? AND message_id = ? LIMIT 1", chatId, messageId).toArray()[0];
       if (ask && !this.sql.exec("SELECT 1 FROM participants WHERE name = ? AND kind = 'agent'", ask.asker).toArray().length) {
@@ -1312,7 +1326,10 @@ export class Directory extends DurableObject<Env> {
     const settles = /^\s*(ANSWER|DONE)\b/i.test(text);
     const answered = progress
       ? []
-      : open.filter(({ asker }) => (!named.length && !replied) || named.includes(asker) || replied === asker || (settles && !agents.has(asker)));
+      : open.filter(({ asker }) => {
+          if (agents.has(sender) && this.seat(asker)?.weight) return named.includes(asker) || replied === asker;
+          return (!named.length && !replied) || named.includes(asker) || replied === asker || (settles && !agents.has(asker));
+        });
     for (const a of answered) this.sql.exec("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND target = ?", chatId, a.message_id, sender);
     if (answered.length) this.release(sender);
     if (answered.length < open.length) this.working(chatId, sender);
