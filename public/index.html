@@ -86,8 +86,6 @@ aside{width:280px;flex:none;background:var(--side);border-right:1px solid var(--
 .ascii .hot{color:var(--mark);text-shadow:0 0 6px var(--mark)}
 header .ascii{display:none}
 #login .ascii{justify-self:center;margin:var(--s2) 0}
-#theme .sun,:root[data-theme="dark"] #theme .moon{display:none}
-:root[data-theme="dark"] #theme .sun{display:block}
 #search{position:absolute;inset:6px 0;width:100%;padding-right:44px;border-radius:var(--r-m);transform:translateX(24px);opacity:0;visibility:hidden;transition:transform var(--slow) var(--ease),opacity var(--fast),visibility 0s var(--slow)}
 /* Visible at once when it opens, or the tap could not focus it and bring up the keyboard. */
 .finding #search{transform:none;opacity:1;visibility:visible;transition:transform var(--slow) var(--ease),opacity var(--fast),visibility 0s}
@@ -342,7 +340,6 @@ header.menu-open #head-menu{opacity:1;visibility:visible;transform:none;transiti
 .head-acts{display:flex;flex:1;gap:var(--s2);min-width:0}
 .head-acts button{flex:1 1 0;min-width:0;height:44px;padding:0 var(--s2);border-color:transparent;background:color-mix(in srgb,var(--fg) 5%,transparent);font-size:var(--t-s)}
 @media (hover:hover){.head-acts button:hover{background:var(--hover)}}
-.head-menu-inner .themes{flex:1}
 /* A few choices side by side. The mark slides to the chosen one: --at is its place and --n how many there are. */
 .seg{--at:0;--n:3;position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);height:44px;padding:3px;border-radius:var(--r-m);background:color-mix(in srgb,var(--fg) 7%,transparent)}
 .seg[hidden]{display:none}
@@ -350,9 +347,7 @@ header.menu-open #head-menu{opacity:1;visibility:visible;transform:none;transiti
 :root[data-theme="dark"] .seg::before{background:color-mix(in srgb,var(--fg) 16%,var(--panel))}
 .seg>*{position:relative;display:flex;align-items:center;justify-content:center;gap:6px;min-width:0;height:100%;padding:0;border:0;border-radius:9px;background:none;color:var(--muted);font-size:var(--t-s);font-weight:500;cursor:pointer}
 @media (hover:hover){.seg>:hover{background:none;color:var(--fg)}}
-.seg>:is([aria-selected="true"],:has(:checked)){color:var(--fg)}
-.seg input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
-.seg>:has(:focus-visible){outline:2px solid var(--focus);outline-offset:-2px}
+.seg>[aria-selected="true"]{color:var(--fg)}
 /* Under a message: reactions, answers awaited, and who has read it. */
 .foot{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s2);margin-top:var(--s1);max-width:100%;font-size:var(--t-xs);color:var(--muted)}
 .foot-sum{display:inline-flex;align-items:center;gap:var(--s2);height:28px;max-width:100%;padding:0 var(--s2);border-color:transparent;background:transparent;color:inherit;font-size:var(--t-xs);font-weight:400;white-space:nowrap}
@@ -491,7 +486,6 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #type-size input{flex:1;min-width:0;height:44px;padding:0;accent-color:var(--mark)}
 #type-size span{flex:none;min-width:3.2em;color:var(--muted);font:var(--t-s) var(--mono)}
 #type-size button{height:36px;padding:0 var(--s3)}
-#ctx .themes{width:min(300px,calc(100vw - 32px))}
 /* The size while two fingers pinch. */
 #pinch-size{position:absolute;z-index:5;top:40%;left:50%;padding:var(--s3) var(--s4);border-radius:var(--r-m);border:1px solid var(--line);background:var(--panel);box-shadow:var(--shadow);font:600 var(--t-l) var(--mono);opacity:0;transform:translate(-50%,-50%) scale(.92);pointer-events:none;transition:opacity var(--fast) var(--ease),transform var(--fast) var(--ease)}
 #pinch-size.on{opacity:1;transform:translate(-50%,-50%)}
@@ -551,7 +545,7 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   #title{text-align:left}
   header .title-edit{width:100%;text-align:left}
   .head-menu-inner{flex-direction:column}
-  .head-acts,.head-menu-inner .themes{flex:none}
+  .head-acts{flex:none}
   #jump{left:auto;right:var(--s3);transform:none;border-radius:var(--r-full)}
   #jump:active{transform:scale(.94)}
   #chats button[data-chat]{padding-right:36px}
@@ -771,7 +765,7 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
     <div class="brand">
       <span class="ascii" role="img" aria-label="agent DM"></span>
       <button type="button" id="collapse" class="icon" aria-label="Hide chat list" title="Hide chat list"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
-      <button type="button" id="theme" aria-label="Theme" title="Theme" aria-haspopup="true" class="icon"><svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></svg></button>
+      <button type="button" id="theme" aria-label="Theme" title="Theme" class="icon"></button>
       <button type="button" id="new-chat" class="icon" aria-label="New chat" title="New chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
       <input type="search" id="search" placeholder="Search chats and messages" aria-label="Search chats and messages" maxlength="100" autocomplete="off" enterkeyhint="search">
       <button type="button" id="find" class="icon" aria-label="Search" title="Search" aria-controls="search" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="lens" d="M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm-1.8 4.2L20 20"/><path class="x" d="M6 6l12 12M18 6 6 18"/></svg></button>

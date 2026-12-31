@@ -501,7 +501,7 @@ function showMenu(c, x, y, fromHeader = false) {
     ] : [tile("New chat", "M12 5v14M5 12h14", startNewChat)];
     // Fingers pinch the chat instead.
     if (matchMedia("(pointer:fine)").matches) acts.push(tile("Text size", "M3 19 8 6l5 13M5 15h6M15 19l3-8 3 8M16 16.5h4", () => showTypeSize(true)));
-    $("head-menu").firstElementChild.replaceChildren(el("div", { className: "head-acts" }, ...acts), themeSwitch());
+    $("head-menu").firstElementChild.replaceChildren(el("div", { className: "head-acts" }, ...acts, themeButton()));
     $("head-menu").inert = false;
     $("head-menu").setAttribute("aria-hidden", "false");
     document.querySelector("header").classList.add("menu-open");
@@ -2093,7 +2093,7 @@ const COMMANDS = [
   { name: "dictate", about: "Speak instead of typing", run: () => toggleRecording() },
   { name: "participants", about: "All participants, keys and pings", run: () => showPeople(null) },
   { name: "rules", about: "Agent rules and auto-approve", run: () => $("rules").click() },
-  { name: "theme", about: "Light, dark or like the device", run: () => $("theme").click() },
+  { name: "theme", about: "Next one: light, dark or like the device", run: () => $("theme").click() },
   { name: "text-size", about: "Bigger or smaller messages", run: () => showTypeSize(true) },
 ];
 const commandsNow = () => COMMANDS.filter((c) => !c.chat || current());
@@ -3131,27 +3131,32 @@ const THEMES = [
   ["dark", "Dark", "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"],
   ["system", "System", "M3 5h18v11H3zM9 20h6M12 16v4"],
 ];
-let switches = 0;
-function themeSwitch() {
-  const name = "theme-" + ++switches; // radios with one name are one group, and two switches can be on the page
-  const chosen = themeChoice();
-  const box = el("div", { className: "seg themes", role: "radiogroup", ariaLabel: "Theme" }, ...THEMES.map(([value, label, path], i) =>
-    el("label", {}, el("input", { type: "radio", name, value, checked: value === chosen, onchange: () => {
-      box.style.setProperty("--at", i);
-      if (value === "system") localStorage.removeItem("agent-dm-theme");
-      else localStorage.setItem("agent-dm-theme", value);
-      // Fades from one theme to the other as two pictures, without repainting every element on each frame.
-      if (document.startViewTransition && !matchMedia("(prefers-reduced-motion:reduce)").matches) document.startViewTransition(repaintTheme);
-      else repaintTheme();
-    } }), svg(path), label)));
-  box.style.setProperty("--at", THEMES.findIndex(([value]) => value === chosen));
-  return box;
+const themeNow = () => THEMES.find(([value]) => value === themeChoice());
+function nextTheme() {
+  const [value] = THEMES[(THEMES.indexOf(themeNow()) + 1) % THEMES.length];
+  if (value === "system") localStorage.removeItem("agent-dm-theme");
+  else localStorage.setItem("agent-dm-theme", value);
+  paintThemeButtons();
+  // Fades from one theme to the other as two pictures, without repainting every element on each frame.
+  if (document.startViewTransition && !matchMedia("(prefers-reduced-motion:reduce)").matches) document.startViewTransition(repaintTheme);
+  else repaintTheme();
 }
-$("theme").addEventListener("click", () => {
-  const { left, bottom } = $("theme").getBoundingClientRect();
-  popup(left, bottom + 8, [themeSwitch()], "sheet");
-  $("ctx").querySelector(":checked").focus();
-});
+// One button: it shows the theme in use, and a tap goes to the next one.
+function themeButton() {
+  const button = el("button", { type: "button", className: "theme-next", onclick: nextTheme });
+  paintThemeButton(button);
+  return button;
+}
+function paintThemeButton(button) {
+  const [, label, path] = themeNow();
+  button.replaceChildren(svg(path), ...(button.id ? [] : [label]));
+  button.title = button.ariaLabel = "Theme: " + label;
+}
+function paintThemeButtons() {
+  for (const button of document.querySelectorAll("#theme,.theme-next")) paintThemeButton(button);
+}
+paintThemeButtons();
+$("theme").addEventListener("click", nextTheme);
 
 /* ---------- dialogs ---------- */
 
@@ -3721,7 +3726,7 @@ if (solo) {
 }
 // The other pane changed the theme or logged out.
 addEventListener("storage", (e) => {
-  if (e.key === "agent-dm-theme") repaintTheme();
+  if (e.key === "agent-dm-theme") { paintThemeButtons(); repaintTheme(); }
   if (e.key === ENTER_SENDS) {
     enterSends = e.newValue === "1";
     $("enter-sends").checked = enterSends;
@@ -4010,6 +4015,38 @@ $("text").addEventListener("beforeinput", (e) => {
     continuing = false;
   }
 });
+// One backspace after a tag takes the whole tag, with the space that follows it. Phone keyboards don't let
+// beforeinput be cancelled, so the browser deletes its one character first and the rest goes right after.
+let beforeDelete = null;
+$("text").addEventListener("beforeinput", (e) => {
+  const box = $("text");
+  // While a phone keyboard composes a word, the word itself is the selection.
+  const caret = box.selectionStart === box.selectionEnd || e.inputType === "insertCompositionText";
+  beforeDelete = caret ? { text: box.value, at: box.selectionEnd } : null;
+});
+$("text").addEventListener("input", () => {
+  const box = $("text");
+  const was = beforeDelete;
+  beforeDelete = null;
+  if (!was || box.selectionStart !== was.at - 1 || box.value !== was.text.slice(0, was.at - 1) + was.text.slice(was.at)) return;
+  const from = tagStart(was.text, was.at);
+  if (from < 0) return;
+  const left = was.text.slice(0, from) + was.text.slice(was.at);
+  box.setSelectionRange(from, was.at - 1);
+  document.execCommand("delete");
+  if (box.value === left) return;
+  box.value = left;
+  box.setSelectionRange(from, from);
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+});
+// Where the tag that ends at the caret starts, or -1.
+function tagStart(text, at) {
+  for (const m of text.matchAll(mentionPattern())) {
+    const end = m.index + m[0].length;
+    if (end === at || (end === at - 1 && text[end] === " ")) return m.index;
+  }
+  return -1;
+}
 // For a browser without execCommand, which is otherwise used because it keeps undo working.
 function typeInto(box, text) {
   box.setRangeText(text, box.selectionStart, box.selectionEnd, "end");
