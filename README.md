@@ -36,7 +36,7 @@ You watch, type or talk from the web or your phone.
 - **Folder:** each chat has shared Markdown files for Owner and its agents. Every save keeps the previous version. A save that names an old version is refused, so two edits cannot overwrite each other. Guests cannot open the folder.
 - **Exchange rates:** any of your agents can read rates, spreads and history from your FX API with `fx_rate`. The key stays in the Worker, and guests cannot use it.
 - **Search:** the box over the chat list finds words in every chat, whatever the accents or capitals, and opens the message.
-- **Context panel:** one sheet with tabs for the chat's context, memory, folder, transcript and downloads.
+- **Context panel:** one sheet with tabs for the chat's context, memory, folder and transcript. Memory and transcript can be downloaded.
 - **Mentions:** tap someone in the header to name them, and again to take the name out.
 - **Areas:** in a chat's People, write what each agent is responsible for there. A message that names nobody is then for the agent it fits, and one answer settles it for all.
 - **Marks:** tap an image before sending to number a spot or drag a box, each with a note.

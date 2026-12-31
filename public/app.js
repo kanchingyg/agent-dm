@@ -499,7 +499,7 @@ function showMenu(c, x, y, fromHeader = false) {
       el("button", { type: "button", onclick: () => { closeHeadMenu(); run(); } }, svg(path), label);
     const acts = c ? [
       tile("People", "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75", () => showPeople(c.id)),
-      tile("Context", TABS[0].path, () => openPanel(c)),
+      tile("Context", "M5 6h14M5 12h14M5 18h9", () => openPanel(c)),
     ] : [tile("New chat", "M12 5v14M5 12h14", startNewChat)];
     // Fingers pinch the chat instead.
     if (matchMedia("(pointer:fine)").matches) acts.push(tile("Text size", "M3 19 8 6l5 13M5 15h6M15 19l3-8 3 8M16 16.5h4", () => showTypeSize(true)));
@@ -641,15 +641,14 @@ function contextBox(c, size) {
     form, said);
 }
 
-/* ---------- the Context panel: one sheet, five tabs ---------- */
+/* ---------- the Context panel: one sheet, four tabs ---------- */
 
 // Each tab fills its own pane once and keeps it while the panel is open, so going back to it is instant and nothing typed is lost.
 const TABS = [
-  { id: "context", label: "Context", path: "M5 6h14M5 12h14M5 18h9", load: loadContext },
-  { id: "memory", label: "Memory", path: "M4 5h16M4 10h16M4 15h9M16 17l2 2 4-4", load: loadMemory },
-  { id: "folder", label: "Folder", path: "M4 7h6l2 2h8v10H4z", load: loadFolder },
-  { id: "transcript", label: "Transcript", path: "M6 3h8l4 4v14H6zM9 12h6M9 16h6", load: loadTranscript },
-  { id: "save", label: "Save", path: "M12 4v12M7 11l5 5 5-5M5 20h14", load: loadSave },
+  { id: "context", label: "Context", load: loadContext },
+  { id: "memory", label: "Memory", load: loadMemory },
+  { id: "folder", label: "Folder", load: loadFolder },
+  { id: "transcript", label: "Transcript", load: loadTranscript },
 ];
 let panel = null; // { chat, at, panes }
 
@@ -706,9 +705,76 @@ function memoryMarkdown({ summary, facts, conflicts, total }) {
   ].join("\n\n");
 }
 
+// A link says where it goes in a word: a commit by its short id, anything else by its site.
+function sourceLink(href) {
+  if (!/^https?:/.test(href || "") || !URL.canParse(href)) return null;
+  const commit = href.match(/\/commit\/([0-9a-f]{7})/);
+  return el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: commit ? commit[1] : new URL(href).hostname.replace(/^www\./, "") });
+}
+
+const saveIcon = "M12 4v12M7 11l5 5 5-5M5 20h14";
+const saver = (button, make) => {
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await make();
+      toast("Saved in your downloads");
+    } catch (err) {
+      toast(describe(err));
+    }
+    button.disabled = false;
+  });
+  return button;
+};
+
+// One line per thing the room knows. The rest is built when it is opened.
+function memoryRow(title, sub, fill) {
+  const row = el("details", { className: "mem" }, el("summary", {}, el("b", { textContent: title }), el("small", { textContent: sub })));
+  row.addEventListener("toggle", () => { if (row.open && row.childElementCount === 1) row.append(el("div", { className: "mem-more" }, ...fill())); });
+  return row;
+}
+function factRow(f) {
+  return memoryRow(f.claim, f.value, () => {
+    const link = sourceLink(f.source);
+    const said = [f.by, f.message_id ? "message " + f.message_id : "", f.status === "guess" ? "not checked" : ""].filter(Boolean).join(" · ");
+    return [rich(f.value, true), el("p", { className: "muted" }, ...(link ? [link, " · "] : []), said)];
+  });
+}
+
 async function loadMemory(c, pane) {
-  const text = memoryMarkdown(await api(chatUrl(c.id, "/memory")));
-  pane.replaceChildren(text ? rich(text, true) : el("p", { className: "muted", textContent: "Nothing yet. Agents add decisions, facts and lessons as they work, and a summary once the chat gets long." }));
+  const memory = await api(chatUrl(c.id, "/memory"));
+  const { summary, facts, conflicts, total } = memory;
+  const kind = (f) => (f.status === "decided" || f.kind === "decision" ? "decision" : f.kind === "lesson" ? "lesson" : "fact");
+  const of = (k) => facts.filter((f) => kind(f) === k).map((f) => ({ row: factRow(f), text: f.claim + " " + f.value + " " + f.by }));
+  const groups = [
+    ["May contradict", conflicts.map(([a, b]) => ({ row: memoryRow(a.claim, b.claim, () => [factRow(a), factRow(b)]), text: [a.claim, a.value, b.claim, b.value].join(" ") }))],
+    ["Your decisions", of("decision")],
+    ["Lessons", of("lesson")],
+    ["Facts", of("fact")],
+    ["Summary", (summary?.sections || []).map((s) => ({ row: memoryRow(s.title, s.text, () => [rich(sectionText(s).replace(/^.*\n\n/, ""), true)]), text: sectionText(s) }))],
+  ].filter(([, items]) => items.length).map(([title, items]) => ({ items, node: el("section", {}, el("h3", { className: "group-head", textContent: title + " · " + items.length }), ...items.map((item) => item.row)) }));
+  if (!groups.length) return pane.replaceChildren(el("p", { className: "muted", textContent: "Nothing yet. Agents add decisions, facts and lessons as they work, and a summary once the chat gets long." }));
+  const none = el("p", { className: "muted", role: "status" });
+  const find = el("input", { type: "search", placeholder: "Search memory", ariaLabel: "Search memory", autocomplete: "off" });
+  find.addEventListener("input", (e) => {
+    e.stopPropagation(); // a search is nothing to lose, so the sheet can still close
+    const words = find.value.toLowerCase().split(/\s+/).filter(Boolean);
+    let left = 0;
+    for (const { items, node } of groups) {
+      let here = 0;
+      for (const { row, text } of items) {
+        row.hidden = !words.every((word) => text.toLowerCase().includes(word));
+        if (!row.hidden) here++;
+      }
+      node.hidden = !here;
+      left += here;
+    }
+    none.textContent = left ? "" : "Nothing found.";
+  });
+  const save = saver(el("button", { type: "button", className: "icon", title: "Download memory", ariaLabel: "Download memory" }, svg(saveIcon)),
+    () => download(c.title + " memory", "# " + c.title + "\n\n" + memoryMarkdown(memory) + "\n"));
+  pane.replaceChildren(el("div", { className: "folder-new" }, find, save), none, ...groups.map((g) => g.node),
+    ...(total > facts.length ? [el("p", { className: "muted", textContent: "Showing the newest " + facts.length + " of " + total + "." })] : []));
 }
 
 async function loadContext(c, pane) {
@@ -751,7 +817,7 @@ async function loadTranscript(c, pane) {
     for (let i = 0; i < messages.length; i += 10) {
       if (!open()) return false;
       const nodes = messages.slice(i, i + 10).map((m) => el("article", {}, rich(messageMarkdown(m), true)));
-      if (empty) pane.replaceChildren(...nodes);
+      if (empty) pane.replaceChildren(saver(el("button", { type: "button", className: "wide" }, svg(saveIcon), "Download chat"), async () => download(c.title, await chatMarkdown(c))), ...nodes);
       else pane.append(...nodes);
       empty = false;
       await new Promise(requestAnimationFrame);
@@ -760,46 +826,18 @@ async function loadTranscript(c, pane) {
   if (empty && open()) pane.replaceChildren(el("p", { className: "muted", textContent: "No messages yet." }));
 }
 
-async function loadSave(c, pane) {
-  const row = (name, about, make) => {
-    const note = el("small", { textContent: about, role: "status" });
-    const button = el("button", { type: "button", className: "file-card", onclick: async () => {
-      button.disabled = true;
-      note.textContent = "Preparing…";
-      try {
-        await make();
-        note.textContent = "Saved in your downloads";
-      } catch (err) {
-        note.textContent = describe(err);
-      }
-      button.disabled = false;
-    } }, name, note);
-    return button;
-  };
-  pane.replaceChildren(
-    row("Whole chat", "Every message, as Markdown", async () => download(c.title, await chatMarkdown(c))),
-    row("Memory", "Summary, decisions and facts, as Markdown", async () => download(c.title + " memory", "# " + c.title + "\n\n" + (memoryMarkdown(await api(chatUrl(c.id, "/memory"))) || "Nothing yet.") + "\n")),
-  );
-}
-
 async function loadFolder(c, pane) {
   const { files, images } = await api(chatUrl(c.id, "/folder"));
   showFolderList(c, pane, files, images);
 }
 
+const fileRow = (name, sub, onclick) => el("button", { type: "button", className: "file-row", onclick }, el("span", { textContent: name }), el("small", { textContent: sub }));
+
 function showFolderList(c, pane, files, images) {
-  const name = el("input", { type: "text", maxLength: 80, placeholder: "ledger.md", ariaLabel: "New file name" });
-  const create = () => {
-    const title = name.value.trim();
-    if (!title) return name.focus();
-    editFolder(c, pane, { name: /\.md$/i.test(title) ? title : title + ".md", text: "", version: 0 });
-  };
-  name.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); create(); } });
   pane.replaceChildren(
-    el("p", { className: "muted", textContent: "Shared Markdown and photos for you and this chat's agents. Open a photo in the chat to save it here." }),
-    el("div", { className: "folder-new" }, name, el("button", { type: "button", textContent: "Create", onclick: create })),
-    ...(files.length ? files.map((file) => el("button", { type: "button", className: "file-card", onclick: () => editFolder(c, pane, file) }, file.name, el("small", { textContent: "Version " + file.version + " · " + file.updated_by }))) : [el("p", { className: "muted", textContent: "No files yet." })]),
-    ...(images.length ? [el("p", { className: "muted", textContent: "Photos" }), el("div", { className: "shots" }, ...images.map((image) => picture(image, c)))] : []),
+    el("button", { type: "button", className: "wide", onclick: () => editFolder(c, pane, { name: "" }) }, svg("M12 5v14M5 12h14"), "New file"),
+    ...(files.length ? files.map((file) => fileRow(file.name, "v" + file.version + " · " + file.updated_by, () => editFolder(c, pane, file))) : [el("p", { className: "muted", textContent: "No files yet. Agents in this chat can read and add them too." })]),
+    ...(images.length ? [el("h3", { className: "group-head", textContent: "Photos" }), el("div", { className: "shots" }, ...images.map((image) => picture(image, c)))] : []),
   );
 }
 
@@ -813,33 +851,36 @@ async function editFolder(c, pane, file) {
     const text = el("textarea", { className: "folder-text", value: doc.text, ariaLabel: "File text" });
     text.value = doc.text;
     const warn = el("p", { className: "error", hidden: true });
+    const name = creating ? el("input", { type: "text", className: "file-name", maxLength: 77, placeholder: "File name", ariaLabel: "File name", autocomplete: "off" }) : null;
     const save = el("button", { type: "button", textContent: "Save", onclick: async () => {
       warn.hidden = true;
+      const title = name?.value.trim();
+      if (creating && !title) return name.focus();
       try {
         const saved = creating
-          ? await api(chatUrl(c.id, "/folder"), { method: "POST", body: { name: doc.name, text: text.value } })
+          ? await api(chatUrl(c.id, "/folder"), { method: "POST", body: { name: /\.md$/i.test(title) ? title : title + ".md", text: text.value } })
           : await api(chatUrl(c.id, "/folder/" + doc.id), { method: "PUT", body: { text: text.value, version: doc.version } });
         delete pane.dataset.dirty;
         await editFolder(c, pane, saved);
       } catch (err) {
         warn.hidden = false;
-        warn.textContent = err.status === 409 ? "Someone else saved this file. Your text is still here. Open the saved copy before you save again." : describe(err);
+        warn.textContent = err.status === 409 && !creating ? "Someone else saved this file. Your text is still here. Open the saved copy before you save again." : describe(err);
       }
     } });
     pane.replaceChildren(
       all,
-      el("h3", { textContent: doc.name }),
-      el("p", { className: "muted", textContent: creating ? "New file" : "Version " + doc.version + " · " + doc.updated_by }),
+      ...(creating ? [name] : [el("h3", { textContent: doc.name }), el("p", { className: "muted", textContent: "v" + doc.version + " · " + doc.updated_by })]),
       text,
       warn,
       save,
-      ...(history.length > 1 ? [el("p", { className: "muted", textContent: "History" }), ...history.map((row) => el("button", { type: "button", className: "file-card", onclick: async () => {
+      ...(history.length > 1 ? [el("p", { className: "muted", textContent: "History" }), ...history.map((row) => fileRow("Version " + row.version, row.updated_by, async () => {
         const old = await api(chatUrl(c.id, "/folder/" + doc.id + "?version=" + row.version));
         text.value = old.text;
         warn.hidden = false;
         warn.textContent = "Showing version " + row.version + " by " + row.updated_by + ". Save writes a new version from this text.";
-      } }, "Version " + row.version, el("small", { textContent: row.updated_by })))] : []),
+      }))] : []),
     );
+    name?.focus();
   } catch (err) {
     pane.replaceChildren(all, el("p", { className: "error", textContent: describe(err) }));
   }
@@ -2047,7 +2088,7 @@ const COMMANDS = [
   { name: "people", about: "People, areas and leader", chat: true, run: (c) => showPeople(c.id) },
   { name: "brief", about: "Context agents read", chat: true, run: (c) => { openPanel(c); $("reader-body").querySelector("textarea").focus(); } },
   { name: "transcript", about: "Read the whole chat", chat: true, run: (c) => openPanel(c, "transcript") },
-  { name: "save", about: "Download as Markdown", chat: true, run: (c) => openPanel(c, "save") },
+  { name: "save", about: "Download as Markdown", chat: true, run: async (c) => download(c.title, await chatMarkdown(c)) },
   { name: "rename", about: "Rename", chat: true, run: (c) => editTitle($("title"), c) },
   { name: "pin", about: "Pin or unpin", chat: true, run: (c) => changeChats([c.id], { method: "PATCH", body: { pinned: !c.pinned } }) },
   { name: "archive", about: "Archive or unarchive", chat: true, run: (c) => changeChats([c.id], { method: "PATCH", body: { archived: !c.archived } }) },
@@ -3163,6 +3204,7 @@ async function renderPeople() {
 function paintPeople() {
   // A list that arrives while someone types what an agent does would take the box away.
   if (document.activeElement?.matches("#people-list .area")) return;
+  $("people-list").dataset.shown = JSON.stringify([...people.values()]);
   const focused = document.activeElement?.closest?.("#people-list .person")?.dataset.name;
   const list = [...people.values()];
   const head = (textContent) => el("h3", { className: "group-head", textContent });
@@ -3172,10 +3214,10 @@ function paintPeople() {
     const here = chat.participants.map((name) => people.get(name)).filter(Boolean).sort((a, b) => (b.name === chat.leader) - (a.name === chat.leader));
     const others = list.filter((p) => !p.seat && !chat.participants.includes(p.name));
     $("people-list").replaceChildren(
-      head("In this chat" + (here.length ? " · " + here.length : "")),
-      ...(here.length ? here.map((p) => personRow(p, chat)) : [el("p", { className: "muted", textContent: "Nobody yet. Add someone below." })]),
-      ...(others.length ? [head("Add"), ...others.map((p) => addRow(p, chat))] : []),
-      head("New"),
+      ...(here.length ? here.map((p) => personRow(p, chat)) : [el("p", { className: "muted", textContent: "Nobody here yet." })]),
+      linkRow("Add someone", "M12 5v14M5 12h14", "add"));
+    $("people-add").replaceChildren(
+      ...others.map((p) => addRow(p, chat)),
       linkRow("New agent or person", "M12 5v14M5 12h14", "new"),
       linkRow("Invite one session", "M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1", "invite"));
   } else {
@@ -3379,20 +3421,22 @@ $("hook-remove").addEventListener("click", (e) => guard(e.currentTarget, "hook-e
   $("hook-dialog").close();
 }));
 
-// The list, and the two forms it leads to, one at a time in the same sheet.
+// The list, who can be added, and the two forms, one at a time in the same place.
 let peopleView = "list";
+const viewBefore = () => (peopleView === "add" || !dialogChat ? "list" : "add");
 function showView(to) {
   const from = peopleView;
+  const back = to === "list" || (to === "add" && from !== "list");
   peopleView = to;
-  for (const id of ["list", "new", "invite"]) $("people-" + id).hidden = id !== to;
+  for (const id of ["list", "add", "new", "invite"]) $("people-" + id).hidden = id !== to;
   $("people-back").hidden = to === "list";
-  $("people-h").textContent = to === "new" ? "New agent or person" : to === "invite" ? "Invite one session" : dialogChat ? "People" : "Participants and keys";
+  $("people-h").textContent = to === "new" ? "New agent or person" : to === "invite" ? "Invite one session" : to === "add" ? "Add someone" : dialogChat ? "People" : "Participants and keys";
   $("people-error").textContent = "";
   delete $("people-dialog").dataset.dirty;
-  $("people-" + to).style.setProperty("--from", from === to ? "0px" : to === "list" ? "-24px" : "24px");
+  $("people-" + to).style.setProperty("--from", from === to ? "0px" : back ? "-24px" : "24px");
   if (from === to) return;
   if (to === "list") $("people-list").querySelector(".link-row")?.focus({ preventScroll: true });
-  else if (matchMedia("(pointer: coarse)").matches) $("people-back").focus();
+  else if (to === "add" || matchMedia("(pointer: coarse)").matches) $("people-back").focus();
   else $("people-" + to).querySelector("input[type=text]").focus();
 }
 
@@ -3408,8 +3452,17 @@ function showPeople(chatId) {
   if (people.size) paintPeople(); // what is known now, at once
   else $("people-list").replaceChildren(skeleton());
   $("people-list").scrollTop = 0;
+  // For a chat it is a small panel that grows out of the faces in the header.
+  $("people-dialog").classList.toggle("pop", !!chatId);
+  const faces = $("members").getBoundingClientRect();
+  $("people-dialog").style.setProperty("--top", Math.round(faces.bottom + 6) + "px");
+  $("people-dialog").style.setProperty("--right", Math.max(8, Math.round(innerWidth - faces.right)) + "px");
   $("people-dialog").showModal();
-  renderPeople().catch((err) => {
+  // Painted again only if something changed, so nothing is rebuilt while the panel opens.
+  loadPeople().then((list) => {
+    setPeople(list);
+    if ($("people-list").dataset.shown !== JSON.stringify([...people.values()])) paintPeople();
+  }).catch((err) => {
     if (!people.size) $("people-list").replaceChildren();
     $("people-error").textContent = describe(err);
   });
@@ -3898,7 +3951,7 @@ addEventListener("pointerdown", (e) => {
 });
 onDrag(document, (target) => {
   const dialog = target.closest?.("dialog");
-  if (!dialog || holds(dialog) || target.closest("input, textarea")) return null;
+  if (!dialog || dialog.classList.contains("pop") || holds(dialog) || target.closest("input, textarea")) return null;
   for (let n = target; n !== dialog.parentElement; n = n.parentElement) if (n.scrollTop > 0) return null;
   return { axis: "y", sign: 1, d: 0,
     move(d) { dialog.style.cssText = "transition:none;transform:translateY(" + Math.max(0, d) + "px)"; },
@@ -3910,9 +3963,9 @@ onDrag(document, (target) => {
 
 $("invite-form").addEventListener("submit", createInvite);
 $("members").addEventListener("click", () => { closeHeadMenu(); showPeople(currentId); });
-$("people-back").addEventListener("click", () => showView("list"));
+$("people-back").addEventListener("click", () => showView(viewBefore()));
 // Escape and Android's back leave a form for the list before they close the sheet.
-$("people-dialog").addEventListener("cancel", (e) => { if (e.target === $("people-dialog") && peopleView !== "list") { e.preventDefault(); showView("list"); } });
+$("people-dialog").addEventListener("cancel", (e) => { if (e.target === $("people-dialog") && peopleView !== "list") { e.preventDefault(); showView(viewBefore()); } });
 $("logs").addEventListener("click", showLogs);
 $("log-back").addEventListener("click", showLogs);
 $("log-setup").addEventListener("click", setUpRecording);
@@ -4021,7 +4074,7 @@ $("thread").addEventListener("touchend", endPinch);
 $("thread").addEventListener("touchcancel", endPinch);
 
 $("reader-tabs").append(...TABS.map((tab, i) => {
-  const button = el("button", { type: "button", role: "tab", id: "tab-" + tab.id, onclick: () => showTab(i) }, svg(tab.path), tab.label);
+  const button = el("button", { type: "button", role: "tab", id: "tab-" + tab.id, onclick: () => showTab(i), textContent: tab.label });
   button.setAttribute("aria-controls", "reader-body");
   return button;
 }));
