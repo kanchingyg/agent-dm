@@ -34,7 +34,8 @@ const DRAFTS = "agentdm.drafts";
 const ENTER_SENDS = "agentdm.enterSends";
 const PLACE = "agentdm.place";
 let loginTimer = 0;
-const desktopKeys = matchMedia("(pointer:fine)").matches && !matchMedia("(max-width:700px)").matches;
+// By pointer, not width: the second pane is a narrow frame, and a computer all the same.
+const desktopKeys = matchMedia("(pointer:fine)").matches;
 let enterSends = (localStorage.getItem(ENTER_SENDS) ?? (desktopKeys ? "1" : "")) === "1";
 
 function draftStore() {
