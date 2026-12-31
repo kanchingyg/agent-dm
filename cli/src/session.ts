@@ -26,6 +26,8 @@ export class Session {
   noOlder = false;
   /** The first line shown, as a message and a line inside it (-1: the summary under it), so a resize or an older page does not move it. Null follows the newest. */
   top: { id: number; line: number } | null = null;
+  /** `top` before each jump to a message, newest last: End returns there first. */
+  backs: Session["top"][] = [];
   selected: number | null = null;
   /** Messages shown whole, and open summaries as minus the last message they cover. */
   expanded = new Set<number>();
@@ -180,6 +182,7 @@ export class Session {
 
   /** Shows one message, loading older pages until it is there. */
   async reveal(id: number): Promise<void> {
+    const reading = this.loaded; // a chat just opened for this message has nowhere to return to
     for (let tries = 0; !this.loaded && tries < 100 && !this.#closed; tries++) await Bun.sleep(100);
     while (!this.message(id) && !this.noOlder && !this.#closed) {
       const before = this.messages.length;
@@ -188,6 +191,7 @@ export class Session {
     }
     if (!this.message(id) || this.#closed) return;
     this.selected = id;
+    if (reading && this.top?.id !== id) this.backs.push(this.top);
     this.top = { id, line: 0 };
     this.model.focus = "thread";
     this.model.changed();
@@ -229,11 +233,12 @@ export class Session {
     if (target < height && by < 0) void this.older();
     const block = starts.findLast((start) => start.from <= target);
     this.top = target >= last || !block ? null : { id: block.id, line: target - block.from };
+    if (target >= last && by > 0) this.backs = [];
     this.model.changed();
   }
 
   toEnd(): void {
-    this.top = null;
+    this.top = this.backs.pop() ?? null;
     this.selected = null;
     this.model.changed();
   }

@@ -332,10 +332,16 @@ export class Chat extends DurableObject<Env> {
 
   /** For the chat list: what the reader has not read, without marking it read, the open card and the open question. */
   glance(reader: string, card: boolean): { unread: number; waiting: { message_id: number; action: string } | null; turn: { message_id: number; sender: string; text: string } | null } {
-    const { unread } = this.sql
-      .exec<{ unread: number }>("SELECT count(*) AS unread FROM messages WHERE id > COALESCE((SELECT last_read FROM cursors WHERE participant = ?1), 0) AND sender != ?1", reader)
-      .one();
+    const unread = this.unseen(reader)?.count ?? 0;
     return { unread, waiting: card ? this.openCard() : null, turn: card ? this.openQuestion(reader) : null };
+  }
+
+  /** The reader's first unread message and how many there are, without marking them read. */
+  unseen(reader: string): { first: number; count: number } | null {
+    const row = this.sql
+      .exec<{ first: number; count: number }>("SELECT min(id) AS first, count(*) AS count FROM messages WHERE id > COALESCE((SELECT last_read FROM cursors WHERE participant = ?1), 0) AND sender != ?1", reader)
+      .one();
+    return row.count ? row : null;
   }
 
   /** The newest question to the reader since they last wrote. One that names only agents is not theirs, and a card is answered with Yes or No. */

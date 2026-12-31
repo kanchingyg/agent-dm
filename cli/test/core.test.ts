@@ -4,6 +4,8 @@ import { clean, cleanAll } from "../src/clean";
 import { edit, newLine, press, rowOf, rows, typedChat, typedMention } from "../src/edit";
 import { cut, fit, lineWidth, paintLine, plainText, width, wrap } from "../src/lines";
 import { markdown, math } from "../src/markdown";
+import type { Model } from "../src/model";
+import { Session } from "../src/session";
 import { THEMES } from "../src/theme";
 import { mask } from "../src/ui/app";
 import { KEYS } from "../src/ui/help";
@@ -125,4 +127,19 @@ test("only the chats that fit are shown, and always the active one", () => {
 test("the README lists the same keys as the app", async () => {
   const readme = await Bun.file(`${import.meta.dir}/../README.md`).text();
   for (const [key, does] of KEYS.flatMap(([, keys]) => keys)) expect(readme).toContain(`| ${key} | ${does.replaceAll("|", "\\|")} |`);
+});
+
+test("End returns from each jump to a message before it goes to the newest", async () => {
+  const session = new Session({ prefs: { drafts: {} }, changed() {} } as unknown as Model, "c1");
+  session.loaded = true;
+  session.messages = [1, 2, 3].map((id) => ({ id }) as Session["messages"][number]);
+  session.top = { id: 3, line: 4 };
+  await session.reveal(2);
+  await session.reveal(1);
+  session.toEnd();
+  expect(session.top as unknown).toEqual({ id: 2, line: 0 });
+  session.toEnd();
+  expect(session.top as unknown).toEqual({ id: 3, line: 4 });
+  session.toEnd();
+  expect(session.top).toBeNull();
 });

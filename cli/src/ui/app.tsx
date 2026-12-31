@@ -165,7 +165,7 @@ function Main() {
     if (key.upArrow && rowOf(list, session.box.at) === 0) return session.scroll(-3);
     if (key.downArrow && rowOf(list, session.box.at) === list.length - 1) return session.scroll(3);
     if (key.backspace && !session.box.text && session.reply) return session.setReply(null);
-    if (key.end && session.top && session.box.at === session.box.text.length) return session.toEnd();
+    if (key.end && (session.top || session.backs.length) && session.box.at === session.box.text.length) return session.toEnd();
     const next = press(session.box, input, key, boxWidth - 1);
     if (!next) return;
     setChosen(0);
@@ -247,7 +247,8 @@ function notices(session: Session, active: boolean, tick: number): [string, "err
     return person?.kind === "agent" && !person.wakes && !person.seat;
   });
   if (asleep.length) out.push([`${asleep.join(" and ")} won't see new messages until told to check. Set up pings with /people.`, "muted"]);
-  if (session.top) out.push(["↓ Newer messages below. End jumps there.", "link", () => session.toEnd()]);
+  if (session.backs.length) out.push(["↩ End: volver a donde estabas.", "link", () => session.toEnd()]);
+  else if (session.top) out.push(["↓ Newer messages below. End jumps there.", "link", () => session.toEnd()]);
   return out;
 }
 

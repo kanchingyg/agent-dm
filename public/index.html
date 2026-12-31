@@ -17,7 +17,7 @@
 /* Tokens. Every size, radius and motion below comes from here. */
 :root{
   --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s6:24px;
-  --r-s:8px;--r-m:12px;--r-l:18px;--r-xl:26px;--r-full:999px;--bar:52px;
+  --r-s:8px;--r-m:12px;--r-l:18px;--r-xl:26px;--bar:52px;
   --h:40px;--h-s:28px;
   --t-xs:12px;--t-s:13px;--t-m:15px;--t-l:17px;--t-xl:28px;--msg-size:16px;
   --fast:.14s;--slow:.28s;--ease:cubic-bezier(.2,.8,.2,1);
@@ -265,9 +265,17 @@ header{position:absolute;z-index:4;inset:0 0 auto;display:grid;grid-template:var
 #thread{position:absolute;inset:0;overflow-y:auto;padding:calc(var(--head) + var(--s6)) var(--s4) calc(var(--dock) + var(--s2));touch-action:pan-y}
 #dock{position:absolute;z-index:4;left:0;right:0;bottom:0;padding-bottom:max(var(--s6),env(safe-area-inset-bottom))}
 #jump{position:absolute;z-index:5;left:50%;bottom:calc(var(--dock) + var(--s2));transform:translateX(-50%);width:44px;height:44px;padding:0;border-radius:var(--r-s)}
-#jump.new::after{content:"";position:absolute;top:-3px;right:-3px;width:12px;height:12px;border:2px solid var(--bg);border-radius:50%;background:var(--focus)}
+#jump.new::after{content:"";position:absolute;top:-3px;right:-3px;width:12px;height:12px;border:2px solid var(--bg);border-radius:3px;background:var(--focus)}
 #jump:active{transform:translateX(-50%) scale(.97)}
 main.is-home #jump{display:none!important}
+#jump.up svg{transform:rotate(180deg)}
+/* How many messages were unread on opening: under the header and over the thread, so nothing moves. */
+#unread{position:absolute;z-index:3;top:calc(var(--head) + var(--s1));left:0;right:0;display:flex;justify-content:center;pointer-events:none}
+#unread button{height:36px;padding:0 var(--s3);border-color:var(--focus);border-radius:var(--r-s);color:var(--focus);font-size:var(--t-xs);font-variant-numeric:tabular-nums;box-shadow:var(--shadow);pointer-events:auto}
+#unread button[hidden]{display:none}
+.msg.first-unread{scroll-margin-top:calc(var(--head) + 52px)}
+#thread.seeking{visibility:hidden}
+.skeleton.seek{position:absolute;left:var(--s4);right:var(--s4);top:calc(var(--head) + var(--s6))}
 .bar:focus-within{border-color:color-mix(in srgb,var(--fg) 26%,transparent)}
 #send svg{transition:transform var(--slow) var(--spring)}
 #hint button{height:var(--h-s);margin-left:var(--s1);padding:0 var(--s3);font-size:var(--t-xs);vertical-align:middle;border-color:var(--mark)}
@@ -404,7 +412,7 @@ a.typing-name:hover{text-decoration:underline;text-underline-offset:2px}
 .reacts{position:absolute;z-index:1;top:calc(100% - 9px);left:var(--s3);display:flex;gap:var(--s1);width:max-content}
 .mine .reacts{left:auto;right:var(--s3)}
 .line-row:has(.reacts){padding-bottom:14px}
-.react{position:relative;display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 7px 0 5px;border:2px solid var(--bg);border-radius:var(--r-full);background:var(--hover);color:var(--fg);font-size:11px;font-weight:600;line-height:1;cursor:default}
+.react{position:relative;display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 7px 0 5px;border:2px solid var(--bg);border-radius:var(--r-s);background:var(--hover);color:var(--fg);font-size:11px;font-weight:600;line-height:1;cursor:default}
 button.react{padding-left:8px;cursor:pointer}
 button.react::after{content:"";position:absolute;inset:-9px -2px}
 .react .avatar{display:inline-grid;flex:none;width:16px;height:16px;border-radius:5px;font-size:9px;box-shadow:none}
@@ -654,7 +662,7 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   header .title-edit{width:100%;text-align:left}
   .head-menu-inner{flex-direction:column}
   .head-acts{flex:none}
-  #jump{left:auto;right:var(--s3);transform:none;border-radius:var(--r-full)}
+  #jump{left:auto;right:var(--s3);transform:none}
   #jump:active{transform:scale(.94)}
   /* The dots end where the row padding ends, like the title starts, and the tap area stays 44px. */
   #chats .more{right:0;width:44px;height:44px;padding-right:var(--s3);text-align:right}
@@ -666,7 +674,7 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   #ctx-shade{display:block;position:fixed;inset:0;z-index:20;background:rgb(0 0 0/.45);opacity:0;pointer-events:none;transition:opacity var(--slow) var(--ease)}
   #ctx.sheet:not([hidden])+#ctx-shade{opacity:1;pointer-events:auto}
   #ctx.sheet button{height:48px;border-radius:var(--r-m);font-size:var(--msg-size)}
-  dialog:not(#viewer,#markup,#key-dialog)::before,#ctx.sheet::before{content:"";position:absolute;z-index:1;top:8px;left:calc(50% - 18px);width:36px;height:4px;border-radius:var(--r-full);background:color-mix(in srgb,var(--fg) 24%,transparent)}
+  dialog:not(#viewer,#markup,#key-dialog)::before,#ctx.sheet::before{content:"";position:absolute;z-index:1;top:8px;left:calc(50% - 18px);width:36px;height:4px;border-radius:1px;background:color-mix(in srgb,var(--fg) 24%,transparent)}
   /* Dialogs rise from the bottom, under the thumb. */
   dialog:not(#viewer){width:100%!important;max-width:100%;max-height:92dvh;margin:auto 0 0;border-width:1px 0 0;border-radius:var(--r-xl) var(--r-xl) 0 0;padding-bottom:max(var(--s6),env(safe-area-inset-bottom));transform:translateY(100%);opacity:1;transition-duration:var(--slow)}
   dialog[open]:not(#viewer){transform:none}
@@ -814,8 +822,8 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 .setting{display:flex;align-items:center;gap:var(--s4);min-height:60px;cursor:pointer}
 .setting span{flex:1;min-width:0;overflow-wrap:anywhere}
 .setting small{display:block;color:var(--muted);font-size:var(--t-s)}
-input[role=switch]{appearance:none;-webkit-appearance:none;position:relative;width:44px;height:26px;padding:0;border:0;border-radius:var(--r-full);background:color-mix(in srgb,var(--fg) 26%,transparent);cursor:pointer;transition:background-color var(--fast)}
-input[role=switch]::before{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:var(--panel);transition:transform var(--slow) var(--ease)}
+input[role=switch]{appearance:none;-webkit-appearance:none;position:relative;width:44px;height:26px;padding:0;border:0;border-radius:var(--r-s);background:color-mix(in srgb,var(--fg) 26%,transparent);cursor:pointer;transition:background-color var(--fast)}
+input[role=switch]::before{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:5px;background:var(--panel);transition:transform var(--slow) var(--ease)}
 input[role=switch]:checked{background:var(--accent)}
 input[role=switch]:checked::before{transform:translateX(18px)}
 @media (max-width:700px){
@@ -846,14 +854,14 @@ input[role=switch]:checked::before{transform:translateX(18px)}
 .context-size .total{margin:0;font-size:var(--t-xl,28px);font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums}
 .context-size .total small{color:var(--muted);font-size:var(--t-s);font-weight:400}
 .context-size{--c1:#3b82f6;--c2:#e07a3f;--c3:#1f9d78;--c4:#a868d8;--c5:#c99a17;--c6:#d9558b;--c7:#2aa3b8;--c8:#8a8f98}
-.context-size .stacked{display:flex;gap:2px;height:12px;margin:var(--s3) 0;border-radius:var(--r-full);overflow:hidden}
+.context-size .stacked{display:flex;gap:2px;height:12px;margin:var(--s3) 0;border-radius:2px;overflow:hidden}
 .context-size .stacked i{min-width:3px}
 .context-size ul{display:grid;margin:0 0 var(--s3);padding:0;list-style:none;font-size:var(--t-s)}
 .context-size ul li{margin:0;padding:0;display:grid;grid-template-columns:10px minmax(0,1fr) auto 3em;align-items:center;gap:var(--s2);min-height:32px;font-variant-numeric:tabular-nums}
 .context-size li i{width:10px;height:10px;border-radius:3px}
 .context-size li span:nth-of-type(n+2){text-align:right}
 .context-size li span:last-child{color:var(--muted)}
-.context-size progress{display:block;flex:1;min-width:0;height:6px;margin:0;border:0;border-radius:var(--r-full);overflow:hidden;appearance:none;background:var(--line)}
+.context-size progress{display:block;flex:1;min-width:0;height:6px;margin:0;border:0;border-radius:2px;overflow:hidden;appearance:none;background:var(--line)}
 .context-size progress::-webkit-progress-bar{background:var(--line)}
 .context-size progress::-webkit-progress-value{background:var(--fg)}
 .context-size progress::-moz-progress-bar{background:var(--fg)}
@@ -1024,6 +1032,7 @@ input[role=switch]:checked::before{transform:translateX(18px)}
       <div class="home-notify"><button type="button" id="notify-home" hidden>Notify me when an agent replies</button><p class="muted" id="notify-note" role="status"></p></div>
       <div id="recent"></div>
     </div>
+    <div id="unread" role="status"><button type="button" hidden></button></div>
     <div id="thread" class="at-end" aria-live="polite"></div>
     <button type="button" id="jump" hidden aria-label="Jump to latest message" title="Jump to latest message"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
     <nav id="turns" aria-label="Your messages" hidden></nav>

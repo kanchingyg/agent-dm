@@ -848,7 +848,7 @@ export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; areas?: Record<string, string>; files?: { id: number; name: string }[]; session?: Record<string, string>; old_notes?: string; leader?: string; tasks?: Task[]; read_first?: string; summary?: SummaryShown; fixed?: Fixed; ledger?: Known; linked_chats?: Linked[]; rules?: string; read_before?: number } & Partial<Marks>> {
+): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; areas?: Record<string, string>; files?: { id: number; name: string }[]; session?: Record<string, string>; old_notes?: string; leader?: string; tasks?: Task[]; read_first?: string; summary?: SummaryShown; fixed?: Fixed; ledger?: Known; linked_chats?: Linked[]; rules?: string; read_before?: number; unread?: { first: number; count: number } } & Partial<Marks>> {
   const chat = await chatFor(caller, chatId);
   const guest = caller.seat?.role === "guest";
   const first = input.after === undefined && input.before === undefined;
@@ -857,6 +857,8 @@ export async function readMessages(
   const after = input.before === undefined ? (input.after ?? start?.after) : undefined;
   // Attachments of messages up to here were shown to this agent before, so they come back by id only.
   const seen: number = caller.owner ? 0 : await chat.lastRead(caller.name);
+  // Asked before the read marks them: the page opens a chat at Owner's first unread message.
+  const unread = caller.owner && input.before === undefined && !input.wait ? await chat.unseen(OWNER) : null;
   const messages: Message[] = await chat.read(caller.name, after, start ? READ_MAX : input.limit, input.before === undefined ? input.wait : 0, guest, input.before);
   const last_id = messages.at(-1)?.id ?? after ?? 0;
   // What a session needs once. Repeating it on every poll only fills the agent's context.
@@ -866,7 +868,7 @@ export async function readMessages(
   const rules = first && (caller.seat?.role === "session" || guest) ? rulesText(await directory().rules(), guest) : undefined;
   if (caller.owner) {
     const [marks, asks, icons, tasks]: [Marks, Ask[], Record<string, string>, Task[]] = await Promise.all([chat.marks(), directory().asks(chatId), iconsForChat(chatId), directory().tasks(chatId)]);
-    return { messages: withImageUrls(chatId, messages), last_id, ...brief, ...marks, asks, icons, tasks };
+    return { messages: withImageUrls(chatId, messages), last_id, ...brief, ...marks, asks, icons, tasks, ...(unread && { unread }) };
   }
   if (messages.length && input.before === undefined) await directory().read(caller.name, [{ id: chatId, last: last_id }]);
   const waiting = await waitingFor(caller, chatId);

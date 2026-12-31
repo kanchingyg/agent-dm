@@ -33,17 +33,19 @@ let refreshTimer = 0;
 const DRAFTS = "agentdm.drafts";
 const ENTER_SENDS = "agentdm.enterSends";
 const PLACE = "agentdm.place";
+const PLACES = "agentdm.places"; // chat id -> where it was being read, for the chats not left at the end
 let loginTimer = 0;
 // By pointer, not width: the second pane is a narrow frame, and a computer all the same.
 const desktopKeys = matchMedia("(pointer:fine)").matches;
 let enterSends = (localStorage.getItem(ENTER_SENDS) ?? (desktopKeys ? "1" : "")) === "1";
 
-function draftStore() {
+function stored(key) {
   try {
-    const parsed = JSON.parse(localStorage.getItem(DRAFTS) || "{}");
+    const parsed = JSON.parse(localStorage.getItem(key) || "{}");
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch { return {}; }
 }
+const draftStore = () => stored(DRAFTS);
 
 function draftKey(id = currentId) {
   return id || "";
@@ -116,6 +118,7 @@ const describe = (err) => (err.status || err instanceof Notice ? err.message : "
 /* ---------- session ---------- */
 
 function rememberPlace() {
+  saveSpot();
   if (!solo && currentId) localStorage.setItem(PLACE, currentId);
 }
 
@@ -196,6 +199,7 @@ function logout(message = "") {
   $("key-rows").replaceChildren();
   $("log-list").replaceChildren();
   closeChat();
+  localStorage.removeItem(PLACES);
   chats = [];
   forgetKept();
   for (const url of pictures.values()) URL.revokeObjectURL(url);
@@ -1051,12 +1055,172 @@ for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) $("thread")
   if (type === "pointerdown" ? e.target === $("thread") : type !== "keydown" || SCROLL_KEYS.includes(e.key)) touchedAt = Date.now();
 }, { passive: true });
 const byHand = () => Date.now() - touchedAt < 1500;
-const stick = () => { if (pinned) $("thread").scrollTop = $("thread").scrollHeight; };
+/* reading-place-start */
+let held = null;    // { id, offset }: the message kept at that height until Owner touches the chat
+let backs = [];     // where Owner was before each jump, newest last; null is the end
+let opening = null; // { place, count, unread, aimed }: until the open chat is where it should open
+let unreadFrom = 0;
+const messageNode = (id) => $("thread").querySelector('[data-id="' + Number(id) + '"]');
+const offsetOf = (node) => node.getBoundingClientRect().top - $("thread").getBoundingClientRect().top;
+const marginOf = (node) => parseFloat(getComputedStyle(node).scrollMarginTop) || 0;
+
+/** The message at the top of what is being read and how far down it sits, or null at the end. */
+function readingPlace() {
+  if (pinned || atEnd()) return null;
+  const head = $("thread").getBoundingClientRect().top + document.querySelector("header").offsetHeight;
+  const node = [...$("thread").querySelectorAll(".msg[data-id]")].find((n) => n.getBoundingClientRect().bottom > head);
+  return node ? { id: Number(node.dataset.id), offset: offsetOf(node) } : null;
+}
+
+function saveSpot() {
+  if (!currentId || !history || !$("thread").querySelector(".msg")) return;
+  const all = stored(PLACES);
+  const place = readingPlace();
+  if (place) all[currentId] = place;
+  else delete all[currentId];
+  localStorage.setItem(PLACES, JSON.stringify(all));
+}
+
+function putAt({ id, offset }) {
+  const node = messageNode(id);
+  if (node) $("thread").scrollTop += offsetOf(node) - offset;
+}
+
+function stick() {
+  if (pinned) {
+    held = null;
+    $("thread").scrollTop = $("thread").scrollHeight;
+  } else if (held) putAt(held);
+}
+
+// Messages off screen only estimate their height, so the end is judged after they are drawn.
+function hold(place) {
+  clearTimeout(jumping);
+  jumping = 0;
+  pinned = false;
+  held = place;
+  putAt(place);
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (held !== place) return;
+    putAt(place);
+    if (atEnd()) { pinned = true; stick(); }
+    paintJump();
+  }));
+}
+
+// A long glide would pass the top, load older messages and stop short.
+function glide(place) {
+  const thread = $("thread");
+  const by = offsetOf(messageNode(place.id)) - place.offset;
+  const instant = Math.abs(by) > 2 * thread.clientHeight || matchMedia("(prefers-reduced-motion:reduce)").matches;
+  touchedAt = Date.now();
+  pinned = false;
+  clearTimeout(jumping);
+  held = instant ? place : null;
+  if (instant) putAt(place);
+  else thread.scrollBy({ top: by, behavior: "smooth" });
+  jumping = setTimeout(() => {
+    jumping = 0;
+    held = place;
+    putAt(place);
+    if (atEnd()) { pinned = true; stick(); }
+    paintJump();
+  }, 1200);
+}
+
+function showMessage(node, keep = true) {
+  const id = Number(node.dataset.id);
+  if (id === unreadFrom) node.classList.add("first-unread"); // lands below the count
+  const place = { id, offset: marginOf(node) };
+  if (keep && Math.abs(offsetOf(node) - place.offset) > 8) backs.push(readingPlace());
+  glide(place);
+  paintJump();
+}
+
+function goBack() {
+  const place = backs.pop();
+  if (!place || !messageNode(place.id)) return jumpToLatest();
+  glide(place);
+  paintJump();
+}
+
+function paintJump() {
+  const thread = $("thread");
+  const jump = $("jump");
+  const below = thread.scrollHeight - thread.scrollTop - thread.clientHeight >= 40;
+  jump.hidden = !currentId || (!below && !backs.length);
+  if (!below) jump.classList.remove("new");
+  const back = backs.at(-1);
+  const node = back && messageNode(back.id);
+  jump.classList.toggle("up", Boolean(node) && offsetOf(node) < back.offset);
+  jump.ariaLabel = jump.title = backs.length ? "Volver a donde estabas" : "Jump to latest message";
+}
+
+function jumpToLatest() {
+  clearTimeout(jumping);
+  jumping = 0;
+  pinned = true;
+  stick();
+  paintJump();
+}
+
+// It lies over the thread, so showing it moves nothing.
+function showUnread(first, count) {
+  unreadFrom = first;
+  const mark = $("unread").firstElementChild;
+  mark.textContent = count === 1 ? "1 mensaje nuevo" : count + " mensajes nuevos";
+  mark.hidden = false;
+}
+
+// At most two older pages: past that the chat opens at the oldest one rather than make Owner wait.
+async function seek(id) {
+  const above = () => !messageNode(id) && !noOlder && Number($("thread").querySelector(".msg")?.dataset.id) > id;
+  if (!above()) return;
+  const cover = skeleton();
+  cover.classList.add("seek");
+  $("thread").before(cover);
+  $("thread").classList.add("seeking");
+  try {
+    for (let page = 0; page < 2 && above(); page++) await loadOlder();
+  } finally {
+    cover.remove();
+    $("thread").classList.remove("seeking");
+  }
+}
+
+/** Once the server has answered: the first unread message, else where the chat was left, else the end. */
+async function land() {
+  const { place, count, unread, aimed, touched } = opening;
+  const chat = currentId;
+  const since = touchedAt;
+  opening = null;
+  if (unread) showUnread(unread.first, count || unread.count);
+  const to = unread?.first ?? place?.id;
+  if (aimed || touched || !to) return; // a link to one message, or Owner already scrolling, decides
+  await seek(to);
+  if (currentId !== chat || touchedAt !== since) return;
+  const node = messageNode(to) ?? (unread && $("thread").querySelector(".msg"));
+  if (!node) return;
+  if (unread) node.classList.add("first-unread");
+  hold({ id: Number(node.dataset.id), offset: unread ? marginOf(node) : place.offset });
+}
+/* reading-place-end */
+
+// Any touch of the chat takes over from a place being held or a jump on its way.
+for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) $("thread").addEventListener(type, () => {
+  held = null;
+  clearTimeout(jumping);
+  jumping = 0;
+  if (opening && history) opening.touched = true;
+}, { passive: true });
 const growth = new ResizeObserver(stick);
 growth.observe($("thread"));
 $("thread").addEventListener("scroll", () => {
   const { scrollTop, scrollHeight, clientHeight } = $("thread");
-  if (!jumping && atEnd()) pinned = true;
+  if (!jumping && !held && atEnd()) {
+    pinned = true;
+    if (scrollTop > lastTop && byHand()) backs = []; // back at the end by hand: nothing to return to
+  }
   else if (scrollTop < lastTop && byHand()) pinned = false;
   else if (pinned) setTimeout(() => { if (byHand()) pinned = false; else stick(); }, 80); // Safari can report the wheel after the scroll
   lastTop = scrollTop;
@@ -1068,21 +1232,6 @@ $("thread").addEventListener("scroll", () => {
 
 // Drawing what the phone already has starts a screen early, so the scroll never meets an end.
 const olderHere = () => kept.get(currentId)?.messages[0]?.id < Number($("thread").querySelector(".msg")?.dataset.id);
-
-function paintJump() {
-  const thread = $("thread");
-  const away = Boolean(currentId) && thread.scrollHeight - thread.scrollTop - thread.clientHeight >= 40;
-  $("jump").hidden = !away;
-  if (!away) $("jump").classList.remove("new");
-}
-
-function jumpToLatest() {
-  clearTimeout(jumping);
-  jumping = 0;
-  pinned = true;
-  stick();
-  paintJump();
-}
 
 // With no chat open, the composer starts a new one.
 const skipped = new Set(); // agents unticked on the start screen
@@ -1237,6 +1386,7 @@ function setSending(sending) {
 }
 
 function closeChat() {
+  saveSpot();
   if (kept.has(currentId)) kept.set(currentId, newestPage(kept.get(currentId)));
   poll?.abort();
   poll = null;
@@ -1249,6 +1399,11 @@ function closeChat() {
   clearTimeout(jumping);
   jumping = 0;
   pinned = true;
+  held = null;
+  backs = [];
+  opening = null;
+  unreadFrom = 0;
+  $("unread").firstElementChild.hidden = true;
   setReply(null);
   $("text").value = "";
   if ($("chat-title")) $("chat-title").value = "";
@@ -1272,6 +1427,8 @@ function openChat(id) {
   abortVoiceSession();
   closeChat();
   currentId = id;
+  const count = chats.find((c) => c.id === id)?.unread || 0;
+  opening = { place: stored(PLACES)[id], count };
   chats = chats.map((c) => (c.id === id ? { ...c, unread: 0 } : c)); // read from here on
   chatsKey = "";
   rememberPlace();
@@ -1282,10 +1439,11 @@ function openChat(id) {
   setReply(null);
   restoreDraft();
   if (flying.has(id)) { setSending(true); $("text").readOnly = false; }
-  if (drawKept(id)) return void startPoll();
+  // With unread messages the copy on the phone would open in the wrong place, so the server goes first.
+  if (!count && drawKept(id)) return void startPoll();
   recall(id).then(() => {
     if (currentId !== id || history) return;
-    drawKept(id);
+    if (!count) drawKept(id);
     startPoll();
   });
 }
@@ -1298,10 +1456,16 @@ function drawKept(id) {
   if (!chat) return false;
   history = true;
   lastId = chat.last_id;
-  noOlder = chat.noOlder && chat.messages.length <= pageHere();
+  // Enough of the copy to include the message the chat opens at.
+  const to = opening && !opening.aimed ? opening.unread?.first ?? opening.place?.id : undefined;
+  const at = chat.messages.findIndex((m) => m.id === to);
+  const from = at >= 0 ? Math.min(at - 5, chat.messages.length - pageHere()) : chat.messages[0]?.id > to ? 0 : chat.messages.length - pageHere();
+  const drawn = chat.messages.slice(Math.max(0, from));
+  noOlder = chat.noOlder && drawn.length === chat.messages.length;
   marks = marksOf(chat.marks);
-  addMessages(chat.messages.slice(-pageHere()));
+  addMessages(drawn);
   renderMarks();
+  if (at >= 0 && !opening.unread) hold(opening.place);
   if (!chat.messages.length) $("thread").querySelector(".empty")?.replaceWith(placeholder("No messages yet. Write the first one."));
   $("thread").animate({ opacity: [0, 1] }, { duration: still.matches ? 0 : 160, easing: "ease-out" });
   showAwaited();
@@ -1630,16 +1794,6 @@ function paintDays() {
     node.before(el("div", { className: "day", textContent: back === 0 ? "Today" : back === 1 ? "Yesterday"
       : at.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" }) }));
   }
-}
-
-function showMessage(node) {
-  touchedAt = Date.now();
-  pinned = false;
-  clearTimeout(jumping);
-  jumping = setTimeout(() => { jumping = 0; pinned = atEnd(); }, 1200);
-  // A long glide would pass the top, load older messages and stop short.
-  const far = Math.abs(node.getBoundingClientRect().top) > 2 * $("thread").clientHeight;
-  node.scrollIntoView({ block: "start", behavior: far || matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" });
 }
 
 function turnLabel(node) {
@@ -2233,9 +2387,9 @@ async function loadOlder() {
   try { await job; } finally { if (olderJob === job) olderJob = null; }
 }
 
-async function reveal(id) {
+async function reveal(id, keep = true) {
   const chat = currentId;
-  const find = () => $("thread").querySelector('[data-id="' + Number(id) + '"]');
+  const find = () => messageNode(id);
   let node = find();
   while (!node && !noOlder && currentId === chat) {
     const oldest = $("thread").querySelector(".msg")?.dataset.id;
@@ -2244,7 +2398,7 @@ async function reveal(id) {
     if ($("thread").querySelector(".msg")?.dataset.id === oldest) break;
   }
   if (!node || currentId !== chat) return;
-  showMessage(node);
+  showMessage(node, keep);
   node.classList.add("found");
   setTimeout(() => node.classList.remove("found"), 2500);
 }
@@ -2252,10 +2406,13 @@ async function reveal(id) {
 // Opens a chat at one message, from a notification or a search result.
 let arrival = null; // where a notification pointed before login
 let awaited = 0;    // a message to show once the open chat has loaded up to it
+let awaitedBack = false; // whether the arrow returns from it: only if this chat was already being read
 
 function goTo(chat, message) {
   setSide(false);
-  if (currentId !== chat) openChat(chat);
+  awaitedBack = currentId === chat;
+  if (!awaitedBack) openChat(chat);
+  if (opening && message) opening.aimed = true;
   awaited = message;
   showAwaited();
 }
@@ -2264,7 +2421,7 @@ function showAwaited() {
   if (!awaited || !history || awaited > lastId) return;
   const id = awaited;
   awaited = 0;
-  reveal(id);
+  reveal(id, awaitedBack);
 }
 
 /* ---------- mentions ---------- */
@@ -2421,11 +2578,13 @@ async function startPoll() {
       }
       applyIcons(data.icons);
       marks = marksOf(data);
+      if (opening) opening.unread ||= data.unread;
       if (live) {
         addMessages(data.messages, wait > 0);
         renderMarks();
       } else drawKept(id);
       if (live && data.messages.length && !pinned) $("jump").classList.add("new");
+      if (opening && !(opening.unread?.first > lastId)) land();
       showAwaited();
       if (!wait || data.messages.length) readUsageSoon();
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
@@ -2444,6 +2603,7 @@ async function startPoll() {
         renderHeader();
         return;
       }
+      if (!history) drawKept(id); // without the network, the copy on the phone
       await sleep(3000);
     }
   }
@@ -4061,7 +4221,8 @@ $("menu").addEventListener("click", () => (phone.matches ? setSide(!$("app").cla
 document.querySelector("main").addEventListener("click", (e) => { if (!e.target.closest("#menu")) setSide(false); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSide(false); });
 $("new-chat").addEventListener("click", startNewChat);
-$("jump").addEventListener("click", jumpToLatest);
+$("jump").addEventListener("click", () => (backs.length ? goBack() : jumpToLatest()));
+$("unread").addEventListener("click", () => reveal(unreadFrom));
 $("ctx-shade").addEventListener("click", closeCtx);
 $("chat-more").addEventListener("click", () => {
   if (headOpen()) return closeHeadMenu();
