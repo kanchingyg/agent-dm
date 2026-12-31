@@ -388,6 +388,25 @@ header.menu-open #head-menu{opacity:1;visibility:visible;transform:none;transiti
 .foot.only-seen{position:absolute;top:100%;left:0;right:0;min-height:28px;margin-top:2px;flex-wrap:wrap}
 .at-end .msg:last-of-type .foot{z-index:2;color:var(--fg);filter:drop-shadow(0 1px 2px rgb(0 0 0/.22))}
 .at-end .msg:last-of-type .foot:not(.only-seen){position:relative}
+/* Nothing comes after the last message, so its footer closes the chat. */
+#thread>.msg:last-of-type{margin-bottom:0}
+#thread>.msg:last-of-type .foot.only-seen{position:relative;top:auto}
+/* Agents at work, at the end of the chat. Only opacity moves, so waiting costs nothing. */
+.typing{display:grid;gap:var(--s1);max-width:760px;margin:var(--s4) auto 0}
+.at-end .typing{position:relative;z-index:2}
+.typing-row{display:flex;align-items:center;gap:var(--s2);min-width:0;min-height:32px;font-size:var(--t-s);animation:in var(--slow) var(--ease)}
+.typing-row .avatar{flex:none}
+.typing-row b{flex:none;font-weight:600}
+.typing-say{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.typing-say span{animation:fade var(--slow) var(--ease)}
+.typing-row small{flex:none;color:var(--muted);font-size:var(--t-xs);font-variant-numeric:tabular-nums}
+.typing-dots{display:inline-flex;flex:none;gap:3px}
+.typing-dots i{width:4px;height:4px;border-radius:50%;background:var(--muted);animation:typing 1.2s ease-in-out infinite}
+.typing-dots i:nth-child(2){animation-delay:.16s}
+.typing-dots i:nth-child(3){animation-delay:.32s}
+:root.away .typing-dots i{animation:none}
+@keyframes typing{0%,60%,100%{opacity:.25}30%{opacity:1}}
+@keyframes fade{from{opacity:0}}
 .foot button{height:24px;padding:0 var(--s2);font-size:var(--t-xs)}
 /* Reactions sit over the bottom corner of the bubble, on the side it starts from. */
 .reacts{position:absolute;z-index:1;top:calc(100% - 9px);left:var(--s3);display:flex;gap:var(--s1);width:max-content}
@@ -498,7 +517,7 @@ header .who::before{content:"";position:absolute;bottom:-6px;left:6px;right:6px;
 header .who.tagged::before{transform:none}
 @media (hover:hover){header #members:hover{background:var(--hover)}}
 /* A wide window gives the conversation more room. */
-@container (min-width:1100px){.msg,.sending,.day,.compaction{max-width:880px}#composer{max-width:912px}}
+@container (min-width:1100px){.msg,.sending,.day,.compaction,.typing{max-width:880px}#composer{max-width:912px}}
 .who.silent{color:var(--err)}
 .who.silent .avatar{outline:2px solid var(--err);outline-offset:1px}
 .who.pinged{color:var(--fg)}
@@ -584,6 +603,11 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 #split{position:relative;z-index:6;flex:none;width:1px;background:var(--line);cursor:col-resize;touch-action:none;outline:none;transition:background var(--fast)}
 #split::before{content:"";position:absolute;inset:0 -6px}
 #split::after{content:"";position:absolute;top:50%;left:50%;width:5px;height:36px;border-radius:var(--r-full);background:var(--muted);box-shadow:0 0 0 3px var(--bg);opacity:.55;transform:translate(-50%,-50%);transition:height var(--slow) var(--spring),opacity var(--fast)}
+/* While the line moves: nothing is selected, the second pane does not take the mouse, and no glass is blurred again at each width. */
+.splitting body{-webkit-user-select:none;user-select:none;cursor:col-resize}
+.splitting #pane{pointer-events:none}
+.splitting :is(header,.bar,#veil){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+#split{-webkit-user-select:none;user-select:none}
 #split.moving,#split:focus-visible{background:var(--mark)}
 #split.moving::after,#split:focus-visible::after{height:64px;opacity:1}
 @media (hover:hover){#split:hover{background:var(--mark)}#split:hover::after{height:64px;opacity:1}}
@@ -825,7 +849,14 @@ input[role=switch]:checked::before{transform:translateX(18px)}
 .context-size{margin-bottom:var(--s4);white-space:normal}
 .pick-one{display:flex;flex-wrap:wrap;gap:var(--s2);font-size:var(--t-s)}
 .context-size .pick-one label{min-height:44px;white-space:nowrap}
-.context-size .pick-one input{flex:none;width:18px;height:18px;min-height:0;margin:0;padding:0}
+.context-size .pick-one{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr))}
+/* The face and the filled frame say who is chosen, so the round mark is only for the keyboard and readers. */
+.context-size .pick-one label{position:relative;justify-content:center;min-width:0;padding:0 var(--s2);border-radius:var(--r-m);font-weight:500;transition:background var(--fast),border-color var(--fast)}
+.context-size .pick-one label:has(:checked){border-color:var(--mark);box-shadow:inset 0 0 0 1px var(--mark)}
+.context-size .pick-one label:has(:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
+.context-size .pick-one label>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.context-size .pick-one .avatar{flex:none;width:20px;height:20px;border-radius:6px;font-size:10px;box-shadow:none}
+.context-size .pick-one input[type=radio]{position:absolute;inset:0;width:100%;height:100%;min-height:0;margin:0;padding:0;opacity:0;cursor:pointer}
 .context-size h4{margin:0;font-size:var(--t-s);line-height:1.3}
 .until{display:flex;align-items:center;gap:var(--s2);margin-bottom:var(--s3);font-size:var(--t-s);line-height:1.3;font-variant-numeric:tabular-nums}
 .pm{display:inline-grid;margin-right:3px;font-size:.6em;line-height:.62;vertical-align:.14em}

@@ -624,7 +624,7 @@ function compactParts(c) {
   const names = c.participants.filter((name) => people.get(name)?.kind === "agent" && people.get(name).wakes);
   const first = names.includes(c.leader) ? c.leader : names[0];
   const who = el("div", { className: "pick-one", role: "radiogroup", ariaLabel: "Who summarises" },
-    ...names.map((name) => el("label", {}, el("input", { type: "radio", name: "who", value: name, checked: name === first }), name)));
+    ...names.map((name) => el("label", {}, el("input", { type: "radio", name: "who", value: name, checked: name === first }), avatar(name), el("span", { textContent: name }))));
   const form = el("form", {}, ...(names.length ? [who] : []), el("div", { className: "folder-new" }, note), el("button", { type: "submit", className: "primary", textContent: "Compact now" }));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -634,8 +634,9 @@ function compactParts(c) {
       const day = new Date();
       day.setHours(0, 0, 0, 0);
       const done = await api(chatUrl(c.id, "/compact"), { method: "POST", body: { note: note.value.trim(), agent: who.querySelector(":checked")?.value, since: day.toISOString() } });
-      said.textContent = done.who ? done.who + " is on it. The summary will show in the chat." : "No agent could be woken now, so the next one that answers will do it.";
       if (currentId === c.id) startPoll();
+      if (done.who) { closeCtx(); pinned = true; stick(); return; } // the agent shows at the end of the chat, compacting
+      said.textContent = "No agent could be woken now, so the next one that answers will do it.";
     } catch (err) {
       said.textContent = describe(err);
       button.disabled = false;
@@ -1017,6 +1018,7 @@ function splitNow() {
 setSplit(localStorage.getItem(SPLIT), false);
 // While the line moves, messages out of sight keep their width, so each frame lays out only what shows. Both panes run this.
 function holdFar(on) {
+  document.documentElement.classList.toggle("splitting", on);
   const thread = $("thread");
   const nodes = [...thread.children];
   const { top, height } = thread.getBoundingClientRect();
@@ -1043,6 +1045,8 @@ $("split").addEventListener("pointerdown", (e) => {
   splitBox = { left, width: $("pane").getBoundingClientRect().right - left };
   holdBoth(true);
 });
+// Safari starts selecting text from the mouse event, whatever happens to the pointer one.
+$("split").addEventListener("mousedown", (e) => { e.preventDefault(); $("split").focus({ preventScroll: true, focusVisible: false }); });
 $("split").addEventListener("pointermove", (e) => {
   if (!$("split").hasPointerCapture(e.pointerId)) return;
   splitTo = (e.clientX - splitBox.left) / splitBox.width;
@@ -1664,7 +1668,7 @@ function addMessages(messages, arriving = false) {
     }
     // Our own send can arrive before an earlier message from someone else: keep id order.
     if (m.sender === "Owner" && m.text?.trim() === flying.get(currentId)?.trim()) thread.querySelector(".sending")?.remove();
-    let before = thread.querySelector(".sending");
+    let before = thread.querySelector(".sending, .typing");
     for (let n = before ? before.previousElementSibling : thread.lastElementChild; n && Number(n.dataset.id) > m.id; n = n.previousElementSibling) before = n;
     thread.insertBefore(node, before);
     growth.observe(node);
@@ -1854,11 +1858,15 @@ function renderMarks() {
   const foot = new Map();
   const at = (node) => foot.get(node) || foot.set(node, { reactions: [], asks: [], seen: [] }).get(node);
   for (const [id, reactions] of Object.entries(marks.reactions)) if (byId.has(Number(id))) at(byId.get(Number(id))).reactions = Object.entries(reactions);
+  const typing = [];
   const newest = new Map(marks.asks.map((a) => [a.target, a])); // an answer closes them all, so one line each is enough
   for (const a of newest.values()) {
     const read = a.state === "waiting" && marks.seen[a.target] >= a.message_id;
-    if (byId.has(a.message_id)) at(byId.get(a.message_id)).asks.push(read ? { ...a, state: "read" } : a);
+    const now = read ? { ...a, state: "read" } : a;
+    if (isTyping(now)) typing.push(now);
+    else if (byId.has(a.message_id)) at(byId.get(a.message_id)).asks.push(now);
   }
+  paintTyping(typing, nodes);
   for (const [name, last] of Object.entries(marks.seen)) {
     const node = nodes.findLast((n) => Number(n.dataset.id) <= last);
     if (node && node.dataset.sender !== name && newest.get(name)?.message_id !== Number(node.dataset.id)) at(node).seen.push(name);
@@ -1920,18 +1928,118 @@ function renderMarks() {
   stick();
 }
 
+/* ---------- an agent at work, as if it were typing ---------- */
+
+// Its ping went out or it has read: the wait shows as a line at the end of the chat. Trouble, and a wait that is too old, stay under the message.
+function isTyping({ target, state, since }) {
+  if (state === "you" || state === "stalled" || Date.now() - Date.parse(since) > 2 * 3600000) return false;
+  const p = people.get(target);
+  return state !== "waiting" || Boolean(p?.wakes && !p.wake_retry_at && !p.next_wake_at && !p.wake_failed && !p.silent);
+}
+
+const TYPING = {
+  claude: ["Clauding", "Pondering", "Simmering", "Noodling", "Percolating", "Musing"],
+  topic: ["Digging into", "Thinking about", "Connecting", "Working through", "Chewing on"],
+  other: ["Thinking", "Working", "Writing"],
+};
+const SMALL_WORDS = new Set("about after again also because before being could every first other please should their there these thing things think those where which while would ahora algo aunque cada como cuando deberia deberias desde donde entonces estaba estan estas estos hacen hacer hasta mejor mismo mucha mucho mientras nuestro porque puede quiero siempre sobre solamente tambien tiene tienen todas todos digamos bueno buena favor message mensaje".split(" "));
+
+/** The words that say most in the message an agent is answering. */
+function topicsOf(node) {
+  const names = [...people.keys()].join(" ").toLowerCase();
+  const words = (node?.querySelector(".body")?.textContent || "").match(/\p{L}{5,18}/gu) || [];
+  const seen = new Map();
+  for (const word of words) {
+    const key = word.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+    if (!SMALL_WORDS.has(key) && !names.includes(key)) seen.set(key, word.toLowerCase());
+  }
+  return [...seen.values()].sort((a, b) => b.length - a.length).slice(0, 5);
+}
+
+/** How long this agent usually takes, from the messages on screen: to its first word after yours, or from "on it" to the result. */
+function usualWait(name, nodes, started) {
+  const took = [];
+  let from = 0;
+  for (const node of nodes) {
+    const at = Date.parse(node.querySelector("time").dateTime);
+    if (node.dataset.sender === "Owner") { if (!started) from ||= at; continue; }
+    if (node.dataset.sender !== name) continue;
+    const fyi = /^\s*FYI\b/i.test(node.querySelector(".body")?.textContent || "");
+    if (from) took.push(at - from);
+    from = started && fyi ? at : 0;
+  }
+  const last = took.slice(-9).sort((a, b) => a - b);
+  return last.length < 3 ? 0 : Math.max(10000, last[last.length >> 1]); // the middle one, so a night's wait does not count
+}
+
+const spell = (ms) => (ms < 55000 ? Math.max(5, Math.round(ms / 5000) * 5) + " s" : ms < 3600000 ? Math.round(ms / 60000) + " min" : Math.round(ms / 3600000) + " h");
+let typingTimer = 0;
+
+function paintTyping(asks, nodes) {
+  const thread = $("thread");
+  const rows = new Map(asks.map((a) => [a.target, a]));
+  if (marks.compacting?.who) rows.set(marks.compacting.who, { target: marks.compacting.who, compacting: true, since: marks.compacting.at });
+  let box = thread.querySelector(".typing");
+  if (!rows.size) { box?.remove(); return; }
+  box ||= el("div", { className: "typing" });
+  if (box !== thread.lastElementChild) thread.append(box);
+  const kept = new Map([...box.children].map((row) => [row.dataset.name, row]));
+  for (const [name, a] of rows) {
+    const key = JSON.stringify([a.message_id, a.state, a.compacting, a.session_url, brandOf(name)]);
+    if (kept.get(name)?.dataset.key === key) { kept.delete(name); continue; }
+    const brand = brandOf(name);
+    const asked = nodes.find((n) => Number(n.dataset.id) === a.message_id);
+    const topics = brand === "grok" || brand === "cursor" ? topicsOf(asked) : [];
+    const say = a.compacting ? ["Compacting the chat"]
+      : topics.length ? topics.map((word, i) => TYPING.topic[i % TYPING.topic.length] + " " + word)
+      : brand === "duet" || brand === "claude" ? TYPING.claude : TYPING.other;
+    const row = el("div", { className: "typing-row" }, avatar(name),
+      el("b", { textContent: name }),
+      el("span", { className: "typing-say", ariaHidden: "true" }), // the words change; a reader hears the label once
+      el("span", { className: "typing-dots", ariaHidden: "true" }, el("i"), el("i"), el("i")),
+      el("small", { ariaHidden: "true" }),
+      ...(a.session_url ? [el("a", { className: "session", href: a.session_url, target: "_blank", rel: "noopener noreferrer", textContent: "Open", title: "Open session", ariaLabel: "Open " + name + "'s session" })] : []));
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", name + (a.compacting ? " is compacting the chat" : " is working on an answer"));
+    Object.assign(row.dataset, { name, key, brand });
+    row.say = say;
+    row.since = Date.parse(a.state === "read" && asked?.querySelector("time").dateTime || a.since); // counted from your message, as usualWait does
+    row.usual = a.compacting ? 0 : usualWait(name, nodes, a.state === "working");
+    const old = kept.get(name);
+    if (old) { old.replaceWith(row); kept.delete(name); } else box.append(row);
+  }
+  for (const row of kept.values()) row.remove();
+  tickTyping();
+  typingTimer ||= setInterval(tickTyping, 4000);
+}
+
+function tickTyping() {
+  const rows = $("thread").querySelectorAll(".typing-row");
+  if (!rows.length) { clearInterval(typingTimer); typingTimer = 0; return; }
+  if (document.hidden) return;
+  for (const row of rows) {
+    const waited = Math.max(0, Date.now() - row.since);
+    const say = row.querySelector(".typing-say");
+    const text = row.say[Math.floor(waited / 8000) % row.say.length];
+    if (say.textContent !== text) say.replaceChildren(el("span", { textContent: text }));
+    const left = row.usual - waited;
+    row.querySelector("small").textContent = !row.usual ? (waited > 60000 ? spell(waited) : "")
+      : left > 0 ? "≈" + spell(left) + " left" : waited > row.usual * 1.5 ? spell(waited) + ", longer than usual" : "any moment";
+  }
+}
+
 // Where a summary took the place of older messages for new sessions. The half in its id keeps it right after the last one it covers.
 function paintCompactions(byId) {
   const wanted = new Map([
     ...marks.compactions.map((c) => [c.upto_id + ".5", c]),
-    ...(marks.compacting ? [[marks.compacting.upto_id + ".6", marks.compacting]] : []),
+    ...(marks.compacting && !marks.compacting.who ? [[marks.compacting.upto_id + ".6", marks.compacting]] : []),
   ].filter(([, c]) => byId.has(c.upto_id)));
   for (const node of $("thread").querySelectorAll(".compaction")) {
     if (node.dataset.state === JSON.stringify(wanted.get(node.dataset.id))) wanted.delete(node.dataset.id);
     else node.remove();
   }
   for (const [id, c] of wanted) {
-    const node = c.by ? compactionNode(c) : el("p", { className: "compaction muted", textContent: (c.who ? c.who + " is summarising" : "The next agent that answers will summarise") + " up to message " + c.upto_id + (c.focus ? " · " + c.focus : "") });
+    const node = c.by ? compactionNode(c) : el("p", { className: "compaction muted", textContent: "The next agent that answers will summarise up to message " + c.upto_id + (c.focus ? " · " + c.focus : "") });
     node.dataset.id = id;
     node.dataset.state = JSON.stringify(c);
     byId.get(c.upto_id).after(node);
