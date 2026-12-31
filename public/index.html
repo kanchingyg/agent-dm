@@ -374,7 +374,15 @@ header.menu-open #head-menu{opacity:1;visibility:visible;transform:none;transiti
 .at-end .msg:last-of-type .foot{z-index:2;color:var(--fg);filter:drop-shadow(0 1px 2px rgb(0 0 0/.22))}
 .at-end .msg:last-of-type .foot:not(.only-seen){position:relative}
 .foot button{height:24px;padding:0 var(--s2);font-size:var(--t-xs)}
-.chip[aria-pressed="true"]{border-color:var(--mark);background:color-mix(in srgb,var(--mark) 16%,transparent)}
+/* Reactions sit over the bottom corner of the bubble, on the side it starts from. */
+.reacts{position:absolute;z-index:1;top:calc(100% - 9px);left:var(--s3);display:flex;gap:var(--s1);width:max-content}
+.mine .reacts{left:auto;right:var(--s3)}
+.line-row:has(.reacts){padding-bottom:14px}
+.react{position:relative;display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 7px 0 5px;border:2px solid var(--bg);border-radius:var(--r-full);background:var(--hover);color:var(--fg);font-size:11px;font-weight:600;line-height:1;cursor:default}
+button.react{padding-left:8px;cursor:pointer}
+button.react::after{content:"";position:absolute;inset:-9px -2px}
+.react .avatar{display:inline-grid;flex:none;width:16px;height:16px;border-radius:5px;font-size:9px;box-shadow:none}
+.react .emoji{font-size:13px}
 /* Each face is the state: asleep while its wake is pending, awake once it read or is working, still when it did not answer. The dot repeats it in colour. */
 .asking{display:inline-flex;align-items:center;gap:var(--s2);min-width:0;max-width:100%}
 .pips{display:inline-flex;flex:none}
@@ -472,20 +480,29 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 .msg[data-brand]:not([data-brand=""]) .body{background:var(--bubble);color:var(--ink);border-color:var(--edge);border-radius:var(--round);box-shadow:none}
 /* Chat list: collapse, menu, selection, and two chats side by side. */
 #chats li{position:relative}
-#chats button[data-chat]{flex-direction:row;align-items:center;justify-content:flex-start;gap:var(--s2);padding-right:40px}
+#chats button[data-chat]{flex-direction:row;align-items:center;justify-content:flex-start;gap:var(--s2);min-height:44px}
 #chats .name{flex:1;min-width:0;white-space:nowrap}
 #chats .pin{flex:none;color:var(--muted)}
-#chats .at{display:grid;flex:none;justify-items:end;gap:2px}
+#chats li:has(.unread) .name{font-weight:650}
+#chats .at{display:flex;flex:none;align-items:center;gap:var(--s2)}
 #chats .unread{min-width:20px;padding:0 6px;border-radius:10px;background:var(--fg);color:var(--bg);font-size:11px;font-weight:600;line-height:18px;text-align:center;font-variant-numeric:tabular-nums}
 #chats .more{position:absolute;right:var(--s1);top:50%;transform:translateY(-50%);width:var(--h-s);min-height:var(--h-s);height:var(--h-s);padding:0;border-radius:var(--r-s);text-align:center;opacity:0}
+/* With a mouse the actions take the place of the time, so nothing is kept empty for them. */
+@media (hover:hover) and (pointer:fine){#chats li:hover .at,#chats li:has(.more:focus-visible) .at{visibility:hidden}}
 #chats li:hover .more,#chats .more:focus-visible{opacity:1}
-@media (pointer:coarse){#chats .more{opacity:1}}
-#chats li:has(.waiting-card) .more{top:26px}
-#chats .waiting-card{display:flex;align-items:center;gap:var(--s1);padding:0 var(--s2) var(--s2) var(--s3)}
-#chats .waiting-card button{flex:none;width:auto;min-width:44px;min-height:var(--h);padding:0 var(--s2);text-align:center;border-color:var(--line)}
-#chats .waiting-card .what{display:block;flex:1;min-width:0;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;border-color:transparent;font-size:var(--t-xs)}
+@media (pointer:coarse){#chats .more{opacity:1}#chats button[data-chat]{padding-right:40px}}
+#chats li:has(.waiting-card) .more{top:22px}
+/* What is asked is read whole or nearly so before the answer, which sits under it. */
+#chats .waiting-card{display:flex;flex-wrap:wrap;gap:var(--s2);padding:var(--s1) 13px var(--s3)}
+#chats .waiting-card button{flex:1;width:auto;min-width:44px;min-height:36px;padding:0 var(--s2);align-items:center;font-size:var(--t-s);border-color:var(--line)}
+#chats .waiting-card .what{display:block;flex:0 0 100%;min-width:0;min-height:0;padding:0;border:0;background:none;text-align:left;white-space:normal;font-size:var(--t-xs);font-weight:400;line-height:1.45}
+/* On a span: Safari ignores a line limit set on a button. */
+#chats .what span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow-wrap:anywhere}
+@media (hover:hover){#chats .what:hover span{text-decoration:underline;text-decoration-color:var(--muted);text-underline-offset:3px}}
 #chats .waiting-card .primary{background:var(--fg);color:var(--bg)}
-#chats .turn .what{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;min-height:44px;white-space:normal;color:var(--muted)}
+#chats .turn .what{color:var(--muted)}
+#chats .turn .what span{-webkit-line-clamp:2}
+@media (pointer:coarse){#chats .waiting-card button{min-height:44px}}
 #chats .turn b{color:var(--fg)}
 #toast{display:flex;align-items:center;gap:var(--s3)}
 #toast button{height:36px;margin:-4px -6px -4px 0;padding:0 var(--s3);border-color:transparent;background:color-mix(in srgb,var(--bg) 16%,transparent);color:inherit}
@@ -571,7 +588,6 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   .head-acts{flex:none}
   #jump{left:auto;right:var(--s3);transform:none;border-radius:var(--r-full)}
   #jump:active{transform:scale(.94)}
-  #chats button[data-chat]{padding-right:36px}
   /* The dots end where the row padding ends, like the title starts, and the tap area stays 44px. */
   #chats .more{right:0;width:44px;height:44px;padding-right:var(--s3);text-align:right}
   /* A menu is a sheet too. A tap on its shade only closes it. */
@@ -642,27 +658,35 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
 #rain{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:.14}
 main:not(.is-home) #rain,main:not(.is-home) .home{display:none!important}
 main.is-home #thread{display:none}
-#home{position:absolute;z-index:2;inset:0;overflow:auto;padding:calc(var(--head) + var(--s6)) 0 calc(var(--dock) + var(--s4))}
-.home-title,#chat-name,#with,#recent,.home-notify{width:100%;max-width:792px;margin:0 auto;padding:0 var(--s4)}
+#home{position:absolute;z-index:2;inset:0;display:flex;flex-direction:column;overflow:auto;padding:calc(var(--head) + var(--s6)) 0 calc(var(--dock) + var(--s4))}
+.home-title,#chat-name,#with-head,#with,#recent,.home-notify{flex:none;width:100%;max-width:672px;margin:0 auto;padding:0 var(--s4)}
+/* Beside the chat list, which already has the recent chats, the few things left sit in the middle. */
+@media (min-width:701px){#app:not(.collapsed) #home:not(.alone) #recent{display:none}#home::before,#home::after{content:"";flex:1}}
 .home-title{font-size:24px;line-height:1.25;text-align:center;margin-bottom:var(--s6)}
 #home .home-notify{margin-top:var(--s4)}
-#chat-name{display:grid;gap:var(--s1);margin-bottom:var(--s4);font-size:var(--t-s);color:var(--muted);text-align:left}
+#chat-name{display:grid;gap:var(--s2);margin-top:var(--s6);font-size:var(--t-s);color:var(--muted);text-align:left}
 #chat-name input{width:100%;background:var(--panel)}
-#with{display:flex;flex-wrap:wrap;justify-content:center;gap:var(--s2);padding-top:var(--s2);font-size:var(--t-s)}
+#with-head{display:flex;align-items:center;justify-content:space-between;min-height:var(--h-s);margin-bottom:var(--s2);font-size:var(--t-s);color:var(--muted)}
+#with-all{height:var(--h-s);margin-right:calc(-1*var(--s2));padding:0 var(--s2);border-color:transparent;background:transparent;color:var(--fg);font-size:var(--t-s)}
+@media (pointer:coarse){#with-all{height:44px}}
+#with{display:grid;grid-template-columns:repeat(auto-fill,minmax(max(148px,30%),1fr));gap:var(--s2);font-size:var(--t-s)}
 #with label,.pick-one label{display:inline-flex;align-items:center;gap:var(--s2);min-height:36px;padding:0 var(--s3);border:1px solid var(--line);border-radius:var(--r-s);background:var(--panel);cursor:pointer}
 #with label:has(:checked),.pick-one label:has(:checked){border-color:var(--fg);background:var(--hover)}
 .pick-one input{accent-color:var(--fg)}
 dialog .pick-one input[type=radio]{flex:none;width:18px;height:18px;margin:0;padding:0}
 fieldset .pick-one label{min-height:44px}
-/* The whole chip is the switch; an agent left out fades and loses its tick. */
-#with label{position:relative;min-height:44px;border-radius:var(--r-m);transition:opacity var(--fast),background-color var(--fast),transform var(--slow) var(--spring)}
+/* The whole tile is the switch, with its box at the end. An agent left out fades. */
+#with label{position:relative;min-width:0;min-height:48px;border-radius:var(--r-m);font-weight:500;transition:opacity var(--fast),background-color var(--fast),transform var(--slow) var(--spring)}
 #with label:active{transform:scale(.97)}
 #with label:has(:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
 #with input{position:absolute;opacity:0;pointer-events:none}
-#with .avatar{width:22px;height:22px}
-#with label::after{content:"+";width:1em;text-align:center}
-#with label:has(:checked)::after{content:"✓"}
-#with label:not(:has(:checked)){color:var(--muted);border-style:dashed}
+#with .avatar{flex:none;width:24px;height:24px}
+#with .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#with label:has(:checked){border-color:var(--line);background:var(--panel)}
+@media (hover:hover){#with label:hover{background:var(--hover)}}
+#with label>svg{flex:none;width:18px;height:18px;padding:3px;border:1px solid var(--muted);border-radius:6px;stroke-width:3.5;color:transparent;transition:background-color var(--fast),color var(--fast)}
+#with label:has(:checked)>svg{border-color:var(--fg);background:var(--fg);color:var(--bg)}
+#with label:not(:has(:checked)){color:var(--muted);background:transparent}
 #with label:not(:has(:checked)) .avatar{opacity:.45}
 #recent h3{padding:0 var(--s4);color:var(--muted);font-weight:500;letter-spacing:0}
 #recent{display:grid;gap:var(--s1);margin-top:var(--s6);min-width:0}
@@ -878,10 +902,11 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
     <canvas id="rain" aria-hidden="true"></canvas>
     <div id="home" class="home">
       <h3 class="home-title">What should they work on?</h3>
-      <label id="chat-name">Chat title
-        <input id="chat-title" maxlength="100" placeholder="Optional" autocomplete="off">
-      </label>
+      <div id="with-head"><span id="with-count" role="status"></span><button type="button" id="with-all"></button></div>
       <div id="with" role="group" aria-label="Agents in the new chat"></div>
+      <label id="chat-name">Chat title (optional)
+        <input id="chat-title" maxlength="100" placeholder="Your first message, if empty" autocomplete="off">
+      </label>
       <div class="home-notify"><button type="button" id="notify-home" hidden>Notify me when an agent replies</button><p class="muted" id="notify-note" role="status"></p></div>
       <div id="recent"></div>
     </div>

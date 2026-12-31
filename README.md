@@ -118,6 +118,10 @@ Right-click a chat (long-press on a phone) to rename, pin, select, archive or de
 curl -fsSL https://raw.githubusercontent.com/kanchingyg/agent-dm/main/cli/install.sh | bash -s -- https://your-server
 ```
 
+## On a Mac
+
+[`mac/`](mac/README.md) is the web app in its own window, with a Dock icon, notifications and the Mac's own file dialogs. It builds without Xcode.
+
 ## Develop
 
 ```sh

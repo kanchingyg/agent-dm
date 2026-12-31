@@ -360,7 +360,7 @@ function chatItem(c) {
 function turnRow(c) {
   const { message_id, sender, text } = c.turn;
   return el("div", { className: "waiting-card turn" },
-    el("button", { type: "button", className: "what", title: sender + ": " + text, onclick: () => goTo(c.id, message_id) }, el("b", { textContent: "Your turn" }), " " + text));
+    el("button", { type: "button", className: "what", title: sender + ": " + text, onclick: () => goTo(c.id, message_id) }, el("span", {}, el("b", { textContent: "Your turn" }), " " + text)));
 }
 
 /** The chat's open card, to answer without opening it. Its text opens the chat at the card. */
@@ -383,7 +383,7 @@ function waitingCard(c) {
     if (currentId === c.id) startPoll();
   } });
   const row = el("div", { className: "waiting-card", role: "group", ariaLabel: "Approval request" },
-    el("button", { type: "button", className: "what", textContent: action, title: action, onclick: () => goTo(c.id, message_id) }),
+    el("button", { type: "button", className: "what", title: action, onclick: () => goTo(c.id, message_id) }, el("span", { textContent: action })),
     reply("No", false), reply("Yes", true));
   return row;
 }
@@ -998,6 +998,26 @@ function jumpToLatest() {
 // With no chat open, the composer starts a new one.
 const skipped = new Set(); // agents unticked on the start screen
 let withNames = "";
+const TICK = "M5 12.5l4.5 4.5L19 7.5";
+
+function paintWith() {
+  const ticks = [...$("with").querySelectorAll("input")];
+  const on = ticks.filter((tick) => tick.checked).length;
+  $("with-head").hidden = !ticks.length;
+  $("with-count").textContent = on === ticks.length ? "All agents" : on + " of " + ticks.length + " agents";
+  $("with-all").hidden = ticks.length < 2;
+  $("with-all").textContent = on ? "Clear" : "Select all";
+}
+$("with-all").addEventListener("click", () => {
+  const ticks = [...$("with").querySelectorAll("input")];
+  const on = !ticks.some((tick) => tick.checked);
+  for (const tick of ticks) {
+    tick.checked = on;
+    if (on) skipped.delete(tick.value);
+    else skipped.add(tick.value);
+  }
+  paintWith();
+});
 
 function renderHome() {
   const names = [...people.values()].filter((p) => p.kind === "agent" && !p.seat).map((p) => p.name);
@@ -1005,8 +1025,10 @@ function renderHome() {
     withNames = names.join();
     $("with").replaceChildren(...names.map((name) => el("label", {},
       el("input", { type: "checkbox", value: name, checked: !skipped.has(name),
-        onchange: (e) => (e.target.checked ? skipped.delete(name) : skipped.add(name)) }), avatar(name), name)));
+        onchange: (e) => { if (e.target.checked) skipped.delete(name); else skipped.add(name); paintWith(); } }), avatar(name), el("span", { className: "name", textContent: name, title: name }), icon(TICK))));
   }
+  paintWith();
+  $("home").classList.toggle("alone", Boolean(solo)); // the second pane has no chat list
   $("recent").hidden = !chats.some((c) => !c.archived);
   $("recent").replaceChildren(el("h3", { textContent: "Recent" }), ...chats.filter((c) => !c.archived).slice(0, 4).map((c) =>
     el("button", { type: "button", onclick: () => openChat(c.id) },
@@ -1665,7 +1687,17 @@ function askRow(node, asks, summary, face) {
   return [el("span", { className: "asking" }, el("span", { className: "pips" }, ...pips), say)];
 }
 
-// Under each message: reactions, the answers still awaited, and who has read up to here and written nothing since.
+/** Who reacted, by face, and with what, on the corner of the bubble. Only your own is a button: pressing it takes it back. */
+function reactionBadge(id, emoji, who) {
+  const mine = who.includes("Owner");
+  const names = who.map((w) => (w === "Owner" ? "You" : w)).join(", ");
+  const faces = who.filter((w) => w !== "Owner");
+  return el(mine ? "button" : "span", { className: "react", title: names + (mine ? ". Press to take yours back" : ""),
+    ...(mine && { type: "button", ariaLabel: names + " reacted " + emoji + ". Take yours back", onclick: () => setReaction(id, null) }) },
+    ...faces.slice(0, 3).map(avatar), ...(faces.length > 3 ? ["+" + (faces.length - 3)] : []), ...(mine ? ["You"] : []), el("span", { className: "emoji", textContent: emoji }));
+}
+
+// On and under each message: reactions, the answers still awaited, and who has read up to here and written nothing since.
 function renderMarks() {
   const nodes = [...$("thread").querySelectorAll(".msg")];
   const byId = new Map(nodes.map((n) => [Number(n.dataset.id), n]));
@@ -1703,7 +1735,7 @@ function renderMarks() {
   for (const node of nodes) {
     const { reactions, asks, seen } = foot.get(node) || { reactions: [], asks: [], seen: [] };
     const missing = node === last ? unseen : [];
-    const key = JSON.stringify([missing, reactions, asks.map((a) => [a.target, a.state, askText(a), a.session_url]), seen.sort(), [...missing, ...seen, ...asks.map((a) => a.target)].map(brandOf)]);
+    const key = JSON.stringify([missing, reactions, asks.map((a) => [a.target, a.state, askText(a), a.session_url]), seen.sort(), [...missing, ...seen, ...asks.map((a) => a.target), ...reactions.flatMap(([, who]) => who)].map(brandOf)]);
     if ((node.dataset.foot || "[[],[],[],[],[]]") === key) continue;
     node.dataset.foot = key;
     const previous = node.querySelector(".foot");
@@ -1714,15 +1746,10 @@ function renderMarks() {
       kept.set(face.dataset.name, list);
     }
     previous?.remove();
+    node.querySelector(".reacts")?.remove();
     const face = (name) => kept.get(name)?.shift() || avatar(name);
     if (!reactions.length && !asks.length && !seen.length && !missing.length) continue;
-    const chips = reactions.map(([emoji, who]) => {
-      const mine = who.includes("Owner");
-      const chip = el("button", { type: "button", className: "chip", textContent: emoji + (who.length > 1 ? " " + who.length : ""), title: who.map((w) => (w === "Owner" ? "You" : w)).join(", "),
-        onclick: () => setReaction(Number(node.dataset.id), mine ? null : emoji) });
-      chip.setAttribute("aria-pressed", String(mine));
-      return chip;
-    });
+    if (reactions.length) (node.querySelector(".line") || node).append(el("div", { className: "reacts" }, ...reactions.map(([emoji, who]) => reactionBadge(Number(node.dataset.id), emoji, who))));
     // The faces and one word already say who read it. Only an awaited answer has more to say.
     const faces = asks.length ? asks.map((a) => a.target) : missing.length ? missing : seen;
     const summary = asks.length ? (asks.some((a) => a.state === "you") ? "Your turn"
@@ -1735,8 +1762,7 @@ function renderMarks() {
     const status = asks.length ? askRow(node, asks, summary, face)
       : faces.length ? [el("span", { className: "foot-sum", title }, el("span", { className: "faces" }, ...faces.slice(0, 4).map(face)), el("span", { textContent: summary }))]
       : [];
-    node.append(el("div", { className: "foot" + (reactions.length || asks.length ? "" : " only-seen") },
-      ...chips, ...status));
+    if (status.length) node.append(el("div", { className: "foot" + (asks.length ? "" : " only-seen") }, ...status));
   }
   paintCompactions(byId);
   // Only when it changed: redrawing would take the focus from a name.
