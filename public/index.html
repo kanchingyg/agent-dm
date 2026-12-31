@@ -438,6 +438,31 @@ button.react::after{content:"";position:absolute;inset:-9px -2px}
   #text{min-height:var(--h)}
   #attach,#mic,#send{width:44px;height:44px}
 }
+/* How full the context is: outside the bar, on the middle of Send. With no room beside the bar, the bar makes it. */
+#composer{position:relative}
+#usage{position:absolute;right:var(--s2);bottom:9px;width:64px;height:48px;padding:0;gap:5px;border-color:transparent;background:transparent;color:var(--muted);font-size:var(--t-xs);font-variant-numeric:tabular-nums}
+@media (hover:hover){#usage:hover{background:var(--hover);border-color:transparent;color:var(--fg)}}
+#usage[aria-expanded=true]{background:var(--hover);color:var(--fg)}
+#usage svg{flex:none;transform:rotate(-90deg);stroke-width:3}
+#usage circle{opacity:.25}
+#usage .full{opacity:1;stroke-linecap:butt;stroke-dasharray:calc(var(--full,0)*100) 100;transition:stroke-dasharray var(--slow) var(--ease)}
+#usage.near .full{stroke:var(--err)}
+#composer:has(#usage:not([hidden])){padding-right:calc(64px + var(--s3))}
+@container (min-width:940px){#composer:has(#usage:not([hidden])){padding-right:var(--s4)}#usage{right:auto;left:calc(100% - var(--s2))}}
+@media (max-width:700px){
+  #usage{right:var(--s1);bottom:5px;width:44px;height:44px}
+  #usage-share{display:none}
+  #composer:has(#usage:not([hidden])){padding-right:calc(44px + var(--s2))}
+  /* While writing on a phone the text has all the width. */
+  #composer:has(#text:focus) #usage{display:none}
+  #composer:has(#text:focus){padding-right:var(--s2)}
+}
+#ctx.usage{width:min(340px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow-y:auto;padding:var(--s4)}
+#ctx.usage.sheet{width:auto;max-height:85dvh;padding:var(--s6) var(--s4) max(var(--s4),env(safe-area-inset-bottom))}
+#ctx.usage .context-size{min-width:0;margin:0;outline:none}
+#ctx.usage .total small{display:block}
+#ctx.usage .row{display:flex;gap:var(--s2)}
+#ctx.usage .row button{flex:1;justify-content:center;border:1px solid var(--line)}
 #mentions{position:absolute;z-index:3;left:0;bottom:calc(100% + var(--s2));width:min(360px,100%);max-height:min(320px,45dvh);overflow-y:auto;padding:6px;border:1px solid var(--line);border-radius:var(--r-l);background:var(--panel);box-shadow:var(--shadow);animation:pop var(--fast) var(--ease)}
 main.is-home #mentions{position:static;flex:0 0 100%;width:100%;order:9;border:0;box-shadow:none;background:transparent}
 #mentions button{width:100%;height:42px;justify-content:flex-start;padding:0 var(--s3) 0 var(--s2);border:0;border-radius:var(--r-m);background:transparent}
@@ -977,6 +1002,7 @@ input[role=switch]:checked::before{transform:translateX(18px)}
         <button type="button" id="mic" class="icon" aria-label="Start voice dictation" aria-pressed="false" title="Speak"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
         <button class="primary icon" id="send" aria-label="Send" title="Send"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
       </div>
+      <button type="button" id="usage" hidden aria-label="Context" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle class="full" cx="12" cy="12" r="9" pathLength="100"/></svg><span id="usage-share"></span></button>
     </form>
     <div id="hint" hidden><span></span> <button type="button" id="fix-pings">Set up pings</button></div>
     <button type="button" id="update" hidden>Update ready</button>

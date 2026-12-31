@@ -570,12 +570,15 @@ function watchBack(close) {
 function closeCtx() {
   watchBack(null);
   $("ctx").hidden = true;
+  $("usage").setAttribute("aria-expanded", "false");
   setTimeout(() => { for (const button of $("chats").querySelectorAll("button[data-held]")) delete button.dataset.held; }, 0);
 }
 
 function popup(x, y, children, className = "") {
   const menu = $("ctx");
   menu.className = className;
+  menu.setAttribute("role", className.startsWith("usage") ? "dialog" : "menu");
+  menu.setAttribute("aria-label", className.startsWith("usage") ? "Context" : "Actions");
   menu.replaceChildren(...children);
   menu.hidden = false;
   menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
@@ -636,11 +639,18 @@ function contextBox(c, size) {
       button.disabled = false;
     }
   });
+  return el("section", { className: "context-size" }, ...contextParts(size), form, said);
+}
+
+const filled = (size) => Math.min(1, Math.max(size.gathered.messages / size.auto.messages, size.gathered.chars / size.auto.chars));
+
+/** The total, what fills it, and how close the next automatic summary is. */
+function contextParts(size) {
   const parts = size.parts.filter((p) => p.chars).sort((a, b) => b.chars - a.chars);
   const swatch = (p) => { const i = el("i", { ariaHidden: "true" }); i.style.background = "var(--c" + (Object.keys(PARTS).indexOf(p.name) + 1) + ")"; return i; };
   const share = (part) => (part < 0.01 ? "<1%" : Math.round(part * 100) + "%");
-  const full = Math.min(1, Math.max(size.gathered.messages / size.auto.messages, size.gathered.chars / size.auto.chars));
-  return el("section", { className: "context-size" },
+  const full = filled(size);
+  return [
     el("p", { className: "total" }, "≈" + tokens(size.total) + " tokens ", el("small", { textContent: "read by each new session" })),
     el("div", { className: "stacked", ariaHidden: "true" }, ...parts.map((p) => { const bar = swatch(p); bar.style.flex = p.chars + " 1 0"; return bar; })),
     el("ul", {}, ...parts.map((p) => el("li", {}, swatch(p), el("span", { textContent: PARTS[p.name] + (p.name === "messages" ? " (" + size.messages + ")" : "") }),
@@ -648,7 +658,64 @@ function contextBox(c, size) {
     ...(size.images ? [el("p", { className: "muted", textContent: "Plus " + size.images + (size.images > 1 ? " images." : " image.") })] : []),
     el("h4", { textContent: "Next automatic summary: " + Math.round(full * 100) + "%" }),
     el("progress", { max: 1, value: full, ariaLabel: "Until the next automatic summary", title: count(size.gathered.messages) + " of " + size.auto.messages + " messages, ≈" + tokens(size.gathered.chars) + " of " + tokens(size.auto.chars) + " tokens" }),
-    form, said);
+  ];
+}
+
+/* ---------- the usage ring beside Send ---------- */
+
+const sizesRead = new Map(); // chat id -> the last size read, shown at once while a new one comes
+let usageTimer = 0;
+
+function paintUsage() {
+  const size = sizesRead.get(currentId);
+  const full = size ? filled(size) : 0;
+  $("usage").hidden = !currentId || $("composer").hidden;
+  $("usage").classList.toggle("near", full >= 0.85);
+  $("usage").style.setProperty("--full", full);
+  $("usage-share").textContent = size ? Math.round(full * 100) + "%" : "";
+  const label = size ? "Context: ≈" + tokens(size.total) + " tokens, " + Math.round(full * 100) + "% of the way to the next summary" : "Context";
+  $("usage").title = label;
+  $("usage").setAttribute("aria-label", label);
+}
+
+/** Several messages in a row are one reading. */
+function readUsageSoon() {
+  clearTimeout(usageTimer);
+  usageTimer = setTimeout(() => readUsage(currentId).catch(() => {}), 1500); // the ring keeps the last reading
+}
+
+async function readUsage(id) {
+  if (!id) return;
+  sizesRead.set(id, await api(chatUrl(id, "/context")));
+  if (currentId === id) paintUsage();
+}
+
+const usageOpen = () => !$("ctx").hidden && $("ctx").classList.contains("usage");
+
+function placeUsage() {
+  const box = $("usage").getBoundingClientRect();
+  $("ctx").style.left = Math.max(8, box.right - $("ctx").offsetWidth) + "px";
+  $("ctx").style.top = Math.max(8, box.top - $("ctx").offsetHeight - 17) + "px";
+}
+
+async function openUsage() {
+  if (usageOpen()) return closeCtx();
+  const c = chats.find((x) => x.id === currentId);
+  if (!c) return;
+  const body = el("section", { className: "context-size", tabIndex: -1 }, skeleton());
+  const go = (label, name) => el("button", { type: "button", textContent: label, onclick: () => { closeCtx(); COMMANDS.find((x) => x.name === name).run(c); } });
+  const draw = () => { if (sizesRead.has(c.id)) body.replaceChildren(...contextParts(sizesRead.get(c.id))); };
+  draw();
+  popup(0, 0, [body, el("div", { className: "row" }, go("Compact…", "compact"), go("Open Context", "context"))], phone.matches ? "usage sheet" : "usage");
+  placeUsage();
+  $("usage").setAttribute("aria-expanded", "true");
+  try {
+    await readUsage(c.id);
+    draw();
+  } catch (err) {
+    if (!sizesRead.has(c.id)) body.replaceChildren(el("p", { className: "error", role: "alert", textContent: describe(err) }));
+  }
+  if (body.isConnected && usageOpen()) placeUsage();
 }
 
 /* ---------- the Context panel: one sheet, four tabs ---------- */
@@ -1122,6 +1189,7 @@ function renderHeader() {
   document.querySelector("main").classList.toggle("is-home", home);
   $("text").placeholder = home ? "Message your agents" : "Message";
   paintSendHint();
+  paintUsage();
   if (home) renderHome();
   const asleep = (chat?.participants || []).filter((name) => {
     const p = people.get(name);
@@ -2269,6 +2337,7 @@ async function startPoll() {
       } else drawKept(id);
       if (live && data.messages.length && !pinned) $("jump").classList.add("new");
       showAwaited();
+      if (!wait || data.messages.length) readUsageSoon();
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
       const empty = $("thread").querySelector(".empty");
       if (empty && $("thread").querySelector(".sending")) empty.remove();
@@ -2844,6 +2913,8 @@ $("attach").addEventListener("click", () => {
 function placeAttach() {
   $("ctx").style.top = Math.max(8, $("attach").getBoundingClientRect().top - $("ctx").offsetHeight) + "px";
 }
+$("usage").addEventListener("click", openUsage);
+addEventListener("resize", () => { if (usageOpen()) placeUsage(); });
 // The keyboard opening or closing moves the bar, and the menu goes with it.
 addEventListener("resize", () => { if ($("attach").getAttribute("aria-expanded") === "true") placeAttach(); });
 // Pressing the bar around the text writes in it, and the image button does not take the focus from it.
@@ -3879,7 +3950,7 @@ setCollapsed(localStorage.getItem("agent-dm-collapsed") === "1");
 $("picked-cancel").addEventListener("click", () => { picked.clear(); renderChats(); });
 $("picked-archive").addEventListener("click", () => archive([...picked], true));
 $("picked-delete").addEventListener("click", () => deleteChats([...picked], picked.size + " chats"));
-addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && e.target !== $("ctx-shade") && !$("head-menu").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target) && !$("attach").contains(e.target)) { closeCtx(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); } });
+addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && e.target !== $("ctx-shade") && !$("head-menu").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target) && !$("attach").contains(e.target) && !$("usage").contains(e.target)) { closeCtx(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); } });
 addEventListener("keydown", (e) => { if (e.key === "Escape") { closeCtx(); hideDrop(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
 
 // Drag a chat from the list onto the conversation to open it beside it.
