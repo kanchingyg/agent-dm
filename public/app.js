@@ -1224,6 +1224,8 @@ function brandOf(name) {
   return /cursor|grok build/i.test(text) ? "cursor" : /grok/i.test(text) ? "grok" : /duet/i.test(text) ? "duet" : /claude/i.test(text) ? "claude" : "";
 }
 
+// Engineer keeps the floating mark the app has for it: the picture it uploaded comes on a dark square.
+const iconAt = (name) => (/^engineer$/i.test(name) ? null : people.get(name)?.icon_at);
 const iconBlobs = new Map(); // participant name -> { at, url }
 
 function dropIconBlob(name) {
@@ -1233,7 +1235,7 @@ function dropIconBlob(name) {
 }
 
 async function iconSrc(name) {
-  const at = people.get(name)?.icon_at;
+  const at = iconAt(name);
   if (!at || !adminKey) return null;
   const cached = iconBlobs.get(name);
   if (cached?.at === at) return cached.url;
@@ -1246,7 +1248,7 @@ async function iconSrc(name) {
 }
 
 function paintAvatarIcon(node, name) {
-  const at = people.get(name)?.icon_at;
+  const at = iconAt(name);
   if (!at) {
     if (node.dataset.iconAt) {
       node.replaceWith(avatar(name));
@@ -1267,7 +1269,7 @@ function paintAvatarIcon(node, name) {
 function avatar(name) {
   const node = el("span", { className: "avatar", ariaHidden: "true" });
   node.dataset.name = name;
-  if (people.get(name)?.icon_at) {
+  if (iconAt(name)) {
     paintAvatarIcon(node, name);
     return node;
   }
@@ -1322,7 +1324,7 @@ function setPeople(list) {
     tag.textContent = tagText(node.dataset.sender, node.dataset.kind);
     const sender = node.dataset.sender;
     const face = node.querySelector(".avatar");
-    if (people.get(sender)?.icon_at) paintAvatarIcon(face, sender);
+    if (iconAt(sender)) paintAvatarIcon(face, sender);
     else if (node.dataset.brand !== brandOf(sender)) {
       node.dataset.brand = brandOf(sender);
       face.replaceWith(avatar(sender));
@@ -4283,45 +4285,11 @@ new IntersectionObserver((seen) => {
   if (seen.at(-1).isIntersecting) raining = setInterval(pour, 90);
 }).observe(rain);
 
-// The DM wordmark, from fxapy's: wave, scan band and the odd glitch; livelier under the pointer.
-const DM = ["####  #     #", "#   # ##   ##", "#   # # # # #", "#   # #  #  #", "#   # #     #", "####  #     #"].join("");
-const RAMP = "·░▒▓█";
-const logos = [...document.querySelectorAll(".ascii")].map((root) => {
-  root.append(...[...DM].map((c) => el("i", { ariaHidden: "true", textContent: c === "#" ? "█" : " " })));
-  return { root, cells: [...root.children].map((node, i) => ({ node, col: i % 13, row: Math.floor(i / 13) })).filter(({ node }) => node.textContent !== " ") };
-});
-function paintLogos(liveOnly) {
-  const t = performance.now();
-  for (const { root, cells } of logos) {
-    if (!root.offsetParent) continue;
-    if (phone.matches && root.closest("aside") && !$("app").classList.contains("side-open")) continue;
-    const live = root.matches(":hover");
-    if (liveOnly && !live) continue;
-    const speed = live ? 1.85 : 1;
-    const scan = ((t * 0.012 * speed) % 19) - 3;
-    for (const { node, col, row } of cells) {
-      const lit = Math.abs(col - scan) < 1.35;
-      const wave = Math.sin(t * 0.0035 * speed + col * 0.55 + row * 0.25) * 0.5 + 0.5;
-      const glitch = Math.random() < (live ? 0.045 : 0.008);
-      const text = glitch ? "░▒▓#%@*+="[Math.floor(Math.random() * 9)] : RAMP[lit ? 4 : Math.round(2 + wave * 2)];
-      const cls = lit ? "hot" : "";
-      if (node.textContent !== text) node.textContent = text;
-      if (node.className !== cls) node.className = cls;
-    }
-  }
-}
-let logoTick = 0;
-function runLogo(until) {
-  cancelAnimationFrame(logoTick);
-  const step = () => {
-    if (document.hidden || still.matches) return;
-    paintLogos(performance.now() > until);
-    if (performance.now() < until || logos.some(({ root }) => root.matches(":hover"))) logoTick = requestAnimationFrame(step);
-  };
-  logoTick = requestAnimationFrame(step);
-}
-runLogo(performance.now() + 900);
-for (const { root } of logos) root.addEventListener("pointerenter", () => runLogo(0));
+// The logo of mac/icon.swift without its tile, lit from above. Its colours and gradients are in index.html.
+const BUBBLE = "M305 228h414a118 118 0 0 1 118 118v204a118 118 0 0 1-118 118H458L326 778c-14 12-34 6-34-16v-95A118 118 0 0 1 187 550V346a118 118 0 0 1 118-118z";
+const LETTERS = "M262 318h150v52.5h-150zM262 370h50v52.5h-50zM412 370h50v52.5h-50zM262 422h50v52.5h-50zM412 422h50v52.5h-50zM262 474h50v52.5h-50zM412 474h50v52.5h-50zM262 526h150v52.5h-150zM512 318h50v52.5h-50zM712 318h50v52.5h-50zM512 370h100v52.5h-100zM662 370h100v52.5h-100zM512 422h50v52.5h-50zM612 422h50v52.5h-50zM712 422h50v52.5h-50zM512 474h50v52.5h-50zM712 474h50v52.5h-50zM512 526h50v52.5h-50zM712 526h50v52.5h-50z";
+for (const root of document.querySelectorAll(".logo")) root.innerHTML = '<svg viewBox="187 228 650 572" aria-hidden="true"><path class="side" d="' + BUBBLE + '"/><path fill="url(#logo-body)" d="' + BUBBLE + '"/><path class="lip" d="' + LETTERS + '"/><path fill="url(#logo-ink)" d="' + LETTERS + '"/><g clip-path="url(#logo-clip)"><path class="sheen" fill="url(#logo-sheen)" d="M0 200h260v620H0z"/></g></svg>';
+$("logo-clip").firstElementChild.setAttribute("d", BUBBLE);
 
 /* ---------- agent rules ---------- */
 

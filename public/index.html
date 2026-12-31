@@ -72,7 +72,7 @@ legend,.sub,.meta{font-family:var(--mono)}
 aside{width:280px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:var(--s2);padding:var(--s3);min-height:0}
 /* One row: the logo, the buttons, and a search that opens over them from its own button. */
 .brand{position:relative;display:flex;align-items:center;gap:var(--s1);flex:none;height:var(--bar);margin:calc(-1*var(--s3)) calc(var(--s2) - var(--s3)) 0}
-.brand .ascii{transform:scale(.75);transform-origin:0 50%;width:78px;margin:0 auto 0 var(--s4)}
+.brand .logo{margin:0 auto 0 var(--s4)}
 .brand>:not(#search,#find){transition:opacity var(--slow) var(--ease),visibility var(--slow),background-color var(--fast)}
 .brand.finding>:not(#search,#find){opacity:0;visibility:hidden}
 #find{position:relative;z-index:1}
@@ -80,12 +80,19 @@ aside{width:280px;flex:none;background:var(--side);border-right:1px solid var(--
 #find .x,.finding #find .lens{opacity:0;transform:rotate(-90deg) scale(.5)}
 .finding #find .x{opacity:1;transform:none}
 .finding #find{background:none}
-/* The wordmark from fxapy: a grid of density characters with a wave and a scan running through it. */
-.ascii{display:grid;grid-template-columns:repeat(13,8px);grid-auto-rows:8px;flex:none;width:104px;margin:0 var(--s2);color:var(--fg);font:400 8px/8px "Geist Mono",ui-monospace,monospace;letter-spacing:0;user-select:none;-webkit-user-select:none}
-.ascii i{display:block;overflow:hidden;font-style:normal;text-align:center;white-space:pre}
-.ascii .hot{color:var(--mark);text-shadow:0 0 6px var(--mark)}
-header .ascii{display:none}
-#login .ascii{justify-self:center;margin:var(--s2) 0}
+/* The logo: a bubble with the letters pressed into it. A light crosses it when it appears and under the pointer. */
+.logo{display:block;flex:none;width:48px;filter:drop-shadow(0 2px 3px rgb(0 0 0/.35))}
+.logo svg{display:block;width:100%;height:auto;stroke:none}
+.logo .side{fill:var(--logo-side);transform:translateY(16px)}
+.logo .lip{fill:var(--logo-lip);transform:translateY(5px)}
+.logo .sheen{transform:translateX(-120px) skewX(-18deg);animation:sheen 1.1s .3s var(--ease)}
+@media (hover:hover){.logo:hover .sheen{animation-name:sheen-again}}
+@keyframes sheen{to{transform:translateX(1150px) skewX(-18deg)}}
+@keyframes sheen-again{to{transform:translateX(1150px) skewX(-18deg)}}
+@media (prefers-reduced-motion:reduce){.logo .sheen{animation:none!important}}
+:root{--logo-a:#3a3a3a;--logo-b:#161616;--logo-side:#000;--logo-ink-a:#fff;--logo-ink-b:#e4e4e4;--logo-lip:rgb(0 0 0/.6);--logo-glow:rgb(255 255 255/.3)}
+:root[data-theme="dark"]{--logo-a:#fff;--logo-b:#dedede;--logo-side:#8f8f8f;--logo-ink-a:#000;--logo-ink-b:#1c1c1c;--logo-lip:rgb(255 255 255/.9);--logo-glow:rgb(255 255 255/.75)}
+#login .logo{justify-self:center;width:112px;margin:var(--s2) 0 var(--s3)}
 #search{position:absolute;inset:6px 0;width:100%;padding-right:44px;border-radius:var(--r-m);transform:translateX(24px);opacity:0;visibility:hidden;transition:transform var(--slow) var(--ease),opacity var(--fast),visibility 0s var(--slow)}
 /* Visible at once when it opens, or the tap could not focus it and bring up the keyboard. */
 .finding #search{transform:none;opacity:1;visibility:visible;transition:transform var(--slow) var(--ease),opacity var(--fast),visibility 0s}
@@ -847,10 +854,16 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <linearGradient id="logo-body" gradientUnits="userSpaceOnUse" x1="0" y1="228" x2="0" y2="784"><stop stop-color="var(--logo-a)"/><stop offset="1" stop-color="var(--logo-b)"/></linearGradient>
+  <linearGradient id="logo-ink" gradientUnits="userSpaceOnUse" x1="0" y1="318" x2="0" y2="578"><stop stop-color="var(--logo-ink-a)"/><stop offset="1" stop-color="var(--logo-ink-b)"/></linearGradient>
+  <linearGradient id="logo-sheen"><stop stop-color="var(--logo-glow)" stop-opacity="0"/><stop offset=".5" stop-color="var(--logo-glow)"/><stop offset="1" stop-color="var(--logo-glow)" stop-opacity="0"/></linearGradient>
+  <clipPath id="logo-clip"><path/></clipPath>
+</defs></svg>
 
 <section id="login" hidden>
   <form id="login-form">
-    <h1 class="ascii" aria-label="agent DM"></h1>
+    <h1 class="logo" aria-label="agent DM"></h1>
     <label>Admin key
       <input id="admin-key" type="password" autocomplete="current-password" required>
     </label>
@@ -862,7 +875,7 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 <div id="app" hidden>
   <aside id="side">
     <div class="brand">
-      <span class="ascii" role="img" aria-label="agent DM"></span>
+      <span class="logo" role="img" aria-label="agent DM"></span>
       <button type="button" id="collapse" class="icon" aria-label="Hide chat list" title="Hide chat list"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
       <button type="button" id="theme" aria-label="Theme" title="Theme" class="icon"></button>
       <button type="button" id="new-chat" class="icon" aria-label="New chat" title="New chat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
