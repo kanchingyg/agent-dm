@@ -2,11 +2,12 @@ import { expect, it } from "vitest";
 import sw from "../public/sw.js?raw";
 import app from "../public/app.js?raw";
 
-it("focuses an open window before telling it which message to open", () => {
+it("falls back to openWindow when focus rejects, so a TWA tap still enters the app", () => {
   const start = sw.indexOf('self.addEventListener("notificationclick"');
-  const end = sw.indexOf("});", sw.lastIndexOf("app.focus()")) + 3;
-  const click = sw.slice(start, end);
-  expect(click.indexOf("await app.focus()")).toBeGreaterThan(-1);
+  const click = sw.slice(start, sw.indexOf("});", sw.indexOf("app.postMessage({ chat, message })")) + 3);
+  expect(click).toContain("try {\n      await app.focus();");
+  expect(click).toContain("return clients.openWindow(url)");
+  expect(click).toContain("app.navigate(url)");
   expect(click.indexOf("await app.focus()")).toBeLessThan(click.indexOf("app.postMessage({ chat, message })"));
 });
 
