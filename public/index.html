@@ -784,7 +784,7 @@ a.session{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 @media (max-width:700px){@starting-style{dialog[open]:not(#viewer){transform:translateY(100%);opacity:1}}}
 /* People of a chat: a small panel out of the faces in the header, on every screen. */
 #people-dialog.pop{width:min(320px,calc(100vw - 16px))!important;margin:var(--top) var(--right) auto auto;border-width:1px;border-radius:var(--r-l);transform:scale(.9);transform-origin:calc(100% - 40px) 0;opacity:0;transition-duration:var(--fast);-webkit-backdrop-filter:none;backdrop-filter:none;background:var(--panel)}
-#people-dialog.pop[open]{height:max-content;max-height:min(560px,calc(100dvh - var(--top) - 12px));padding-bottom:0;transform:none;opacity:1}
+#people-dialog.pop[open]{height:max-content;max-height:min(560px,calc(var(--floor) - var(--top) - 12px));padding-bottom:0;transform:none;opacity:1}
 @starting-style{#people-dialog.pop[open]{transform:scale(.9);opacity:0}}
 #people-dialog.pop::before{content:none}
 #people-dialog.pop::backdrop{background:rgb(0 0 0/.3);-webkit-backdrop-filter:none;backdrop-filter:none;transition-duration:var(--fast)}

@@ -697,7 +697,7 @@ function showTab(to, reload = false) {
 
 // What the agents keep for later: the summary of older messages and the facts they rely on.
 function memoryMarkdown({ summary, facts, conflicts, total }) {
-  const line = (f) => "**" + f.claim + ":** " + f.value + " · " + (f.status === "decided" ? "you decided" : f.kind === "lesson" ? "lesson" : f.source || "guess") + " · " + f.by + (f.message_id ? " · message " + f.message_id : "");
+  const line = (f) => "**" + f.claim + ":** " + f.value + " · " + (f.status === "decided" ? "you decided" : f.kind === "lesson" ? "lesson" : f.source || "guess") + (f.by ? " · " + f.by : "") + (f.message_id ? " · message " + f.message_id : "");
   return [
     ...(conflicts.length ? ["## May contradict", ...conflicts.map(([a, b]) => "- " + line(a) + "\n- " + line(b))] : []),
     ...(facts.length ? ["## What this room knows" + (total > facts.length ? " (newest " + facts.length + " of " + total + ")" : ""), facts.map((f) => "- " + line(f)).join("\n")] : []),
@@ -745,7 +745,7 @@ async function loadMemory(c, pane) {
   const memory = await api(chatUrl(c.id, "/memory"));
   const { summary, facts, conflicts, total } = memory;
   const kind = (f) => (f.status === "decided" || f.kind === "decision" ? "decision" : f.kind === "lesson" ? "lesson" : "fact");
-  const of = (k) => facts.filter((f) => kind(f) === k).map((f) => ({ row: factRow(f), text: f.claim + " " + f.value + " " + f.by }));
+  const of = (k) => facts.filter((f) => kind(f) === k).map((f) => ({ row: factRow(f), text: f.claim + " " + f.value + " " + (f.by || "") }));
   const groups = [
     ["May contradict", conflicts.map(([a, b]) => ({ row: memoryRow(a.claim, b.claim, () => [factRow(a), factRow(b)]), text: [a.claim, a.value, b.claim, b.value].join(" ") }))],
     ["Your decisions", of("decision")],
@@ -3447,6 +3447,16 @@ function showView(to) {
   else $("people-" + to).querySelector("input[type=text]").focus();
 }
 
+// Under the faces, and above the keyboard when it is open.
+function placePeople() {
+  const faces = $("members").getBoundingClientRect();
+  const vv = window.visualViewport;
+  const style = $("people-dialog").style;
+  style.setProperty("--top", Math.round(faces.bottom + 6) + "px");
+  style.setProperty("--right", Math.max(8, Math.round(innerWidth - faces.right)) + "px");
+  style.setProperty("--floor", Math.round(vv ? vv.offsetTop + vv.height : innerHeight) + "px");
+}
+
 function showPeople(chatId) {
   dialogChat = chatId;
   openRow = "";
@@ -3461,9 +3471,7 @@ function showPeople(chatId) {
   $("people-list").scrollTop = 0;
   // For a chat it is a small panel that grows out of the faces in the header.
   $("people-dialog").classList.toggle("pop", !!chatId);
-  const faces = $("members").getBoundingClientRect();
-  $("people-dialog").style.setProperty("--top", Math.round(faces.bottom + 6) + "px");
-  $("people-dialog").style.setProperty("--right", Math.max(8, Math.round(innerWidth - faces.right)) + "px");
+  placePeople();
   $("people-dialog").showModal();
   // Painted again only if something changed, so nothing is rebuilt while the panel opens.
   loadPeople().then((list) => {
@@ -3751,6 +3759,8 @@ if (window.visualViewport) {
   addEventListener("orientationchange", syncVisualViewport);
   syncVisualViewport();
 }
+// After syncVisualViewport, which moves the header the panel hangs from.
+for (const target of [window, window.visualViewport]) target?.addEventListener("resize", () => { if ($("people-dialog").matches(".pop[open]")) placePeople(); });
 
 // Weak GPUs cannot keep blurred glass over a live thread at 60 fps.
 // Sample frames once; if they run slow, switch to lite: same features, solid panels instead of blur.
