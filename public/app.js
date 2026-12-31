@@ -2501,7 +2501,7 @@ function problemOf(err) {
   return { kind: "server", text: "El servidor no respondió" };
 }
 
-const outbox = []; // { id, chat, text, reply, blobs, folder, files, at, problem }
+const outbox = []; // { id, chat, text, reply, images, folder, files, at, problem }
 const busy = new Map(); // chat id -> id of the message being sent
 const asked = new Set(); // ids Owner pressed Reintentar on
 const landed = new Set(); // in the thread already, though the request has not returned
@@ -2558,7 +2558,11 @@ function flushAll() {
   for (const chat of new Set(outbox.map((item) => item.chat))) flush(chat);
 }
 
-function postOutbox({ id, chat, text, reply, blobs, files }) {
+// Kept as bytes: WebKit can refuse a Blob in IndexedDB.
+const jpeg = (bytes) => new Blob([bytes], { type: "image/jpeg" });
+
+function postOutbox({ id, chat, text, reply, images, files }) {
+  const blobs = images.map(jpeg);
   const attached = blobs.length || files.length;
   const body = attached ? messageForm(text, blobs, reply?.id, files) : { text, reply_to: reply?.id };
   if (attached) body.append("client_id", id);
@@ -2569,7 +2573,7 @@ function postOutbox({ id, chat, text, reply, blobs, files }) {
 
 function delivered(item, message) {
   if (item.chat === currentId && history) {
-    message.images?.forEach((image, i) => { const key = item.chat + "/" + (image.id ?? image); if (!pictures.has(key)) pictures.set(key, URL.createObjectURL(item.blobs[i])); }); // shown without downloading
+    message.images?.forEach((image, i) => { const key = item.chat + "/" + (image.id ?? image); if (!pictures.has(key)) pictures.set(key, URL.createObjectURL(jpeg(item.images[i]))); }); // shown without downloading
   }
   const keep = (message.images || []).filter((_, i) => item.folder[i]);
   Promise.all(keep.map((image) => keepInFolder(item.chat, image.id))).catch((err) => { if (currentId === item.chat) $("status").textContent = "Sent, but not saved to the folder. " + describe(err); });
@@ -2649,12 +2653,12 @@ function unsentNode(item) {
     el("div", { className: "line-row" },
       el("time", { dateTime: new Date(item.at).toISOString(), textContent: writtenAt(item.at) }),
       el("div", { className: "line" },
-        ...(item.blobs.length ? [el("div", { className: "shots" }, ...item.blobs.map((blob) => {
-          const img = el("img", { alt: "", src: URL.createObjectURL(blob), onload: () => { URL.revokeObjectURL(img.src); stick(); } });
+        ...(item.images.length ? [el("div", { className: "shots" }, ...item.images.map((bytes) => {
+          const img = el("img", { alt: "", src: URL.createObjectURL(jpeg(bytes)), onload: () => { URL.revokeObjectURL(img.src); stick(); } });
           return el("button", { type: "button", disabled: true, ariaLabel: "Imagen sin enviar" }, img);
         }))] : []),
         ...(item.text ? [messageBody(item.text)] : []),
-        ...(item.files.length ? [el("div", { className: "files" }, ...item.files.map((file) => el("div", { className: "file-card" }, el("b", { textContent: file.name }))))] : []))),
+        ...(item.files.length ? [el("div", { className: "files" }, ...item.files.map((file) => el("button", { type: "button", className: "file-card", disabled: true }, el("b", { textContent: file.name }))))] : []))),
     el("div", { className: "unsent", hidden: true },
       el("p", {}, el("b", { textContent: "No enviado" }), el("span")),
       el("div", { className: "row", role: "group", ariaLabel: "Mensaje no enviado" },
@@ -2712,7 +2716,7 @@ function editUnsent(id) {
   if ($("text").value || shots.length || notes.length) return toast("Primero enviá o vaciá lo que estás escribiendo");
   $("text").value = item.text;
   setReply(item.reply);
-  setShots(item.blobs.map((blob, i) => ({ url: URL.createObjectURL(blob), ready: Promise.resolve(blob), folder: item.folder[i] })));
+  setShots(item.images.map(jpeg).map((blob, i) => ({ url: URL.createObjectURL(blob), ready: Promise.resolve(blob), folder: item.folder[i] })));
   setNotes(item.files);
   keepDraft();
   removeUnsent(item);
@@ -2759,7 +2763,7 @@ async function send(event) {
   setSending(true);
   $("status").textContent = "";
   try {
-    const blobs = await Promise.all(sending.map((s) => s.ready));
+    const images = await Promise.all(sending.map(async (s) => (await s.ready).arrayBuffer()));
     if (currentId !== id) return; // moved to another chat meanwhile: it stays a draft
     if (!id) {
       const participants = [...$("with").querySelectorAll("input:checked")].map((i) => i.value);
@@ -2774,7 +2778,7 @@ async function send(event) {
       setNotes(attachedNotes);
     }
     const item = { id: crypto.randomUUID(), chat: id, text, reply: answering && { id: answering.id, sender: answering.sender, text: answering.text.slice(0, 200) },
-      blobs, folder: sending.map((s) => Boolean(s.folder)), files: notes.map(({ name, text }) => ({ name, text })), at: Date.now(), problem: null };
+      images, folder: sending.map((s) => Boolean(s.folder)), files: notes.map(({ name, text }) => ({ name, text })), at: Date.now(), problem: null };
     outbox.push(item);
     await saveOutbox(item); // on the phone before it leaves the box
     if (fromHome) {
@@ -3261,7 +3265,7 @@ addEventListener("resize", () => { if (usageOpen()) placeUsage(); });
 addEventListener("resize", () => { if ($("attach").getAttribute("aria-expanded") === "true") placeAttach(); });
 // Pressing the bar around the text writes in it, and the image button does not take the focus from it.
 document.querySelector("#composer .bar").addEventListener("mousedown", (e) => {
-  if (e.target.closest("#attach")) return e.preventDefault();
+  if (e.target.closest("#attach, #send")) return e.preventDefault(); // leaving the box would bring the ring back and move Send from under the finger
   if (e.target.closest("button,input,textarea,#mentions")) return;
   e.preventDefault();
   $("text").focus();

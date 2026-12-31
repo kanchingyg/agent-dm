@@ -117,6 +117,8 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 :root.lite .msg.arriving{animation:none}
 .sending .line-row .line{max-width:100%!important}
 .sending .body,.sending .shots,.sending .files{opacity:.55}
+.sending button.file-card:disabled,.sending .shots button:disabled{opacity:1}
+.msg+.sending{margin-top:40px}
 .unsent{display:grid;justify-items:end;gap:var(--s1);margin-top:var(--s1);font-size:var(--t-xs);color:var(--muted);text-align:right}
 .unsent[hidden]{display:none}
 .unsent p{margin:0}
@@ -650,6 +652,7 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   #thread{padding-left:var(--s3);padding-right:var(--s3);padding-top:calc(var(--head) + var(--s3))}
   .msg,.sending{margin-bottom:22px}
   #thread>.msg:last-of-type{margin-bottom:0}
+  .msg+.sending{margin-top:22px}
   .body{padding:var(--s2) var(--s3);line-height:1.5}
   #status,#paused,#composer,#hint{padding-left:max(var(--s2),env(safe-area-inset-left));padding-right:max(var(--s2),env(safe-area-inset-right))}
   #dock{padding-bottom:max(var(--s2),env(safe-area-inset-bottom))}
