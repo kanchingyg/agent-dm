@@ -1000,6 +1000,38 @@ function closeSide() {
   $("pane").removeAttribute("src");
 }
 
+// The line between the two chats: drag it, use the arrows, or press it twice for equal halves.
+const SPLIT = "agent-dm-split";
+function setSplit(share, keep = true) {
+  const at = Math.min(0.75, Math.max(0.25, Number(share) || 0.5)); // the least width of each pane is in index.html
+  $("app").style.setProperty("--split", at);
+  $("split").setAttribute("aria-valuenow", Math.round(at * 100));
+  if (keep) localStorage.setItem(SPLIT, at);
+}
+function splitNow() {
+  const left = document.querySelector("main").getBoundingClientRect();
+  return left.width / ($("pane").getBoundingClientRect().right - left.left);
+}
+setSplit(localStorage.getItem(SPLIT), false);
+$("split").addEventListener("pointerdown", (e) => {
+  if (!e.isPrimary || e.button) return;
+  $("split").setPointerCapture(e.pointerId); // or the second pane, a frame, takes the pointer
+  $("split").classList.add("moving");
+});
+$("split").addEventListener("pointermove", (e) => {
+  if (!$("split").hasPointerCapture(e.pointerId)) return;
+  const left = document.querySelector("main").getBoundingClientRect().left;
+  setSplit((e.clientX - left) / ($("pane").getBoundingClientRect().right - left), false);
+});
+$("split").addEventListener("lostpointercapture", () => { $("split").classList.remove("moving"); setSplit(splitNow()); });
+$("split").addEventListener("dblclick", () => setSplit(0.5));
+$("split").addEventListener("keydown", (e) => {
+  const step = { ArrowLeft: -0.03, ArrowRight: 0.03 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  setSplit(splitNow() + step);
+});
+
 function setCollapsed(collapsed) {
   $("app").classList.toggle("collapsed", collapsed);
   localStorage.setItem("agent-dm-collapsed", collapsed ? "1" : "");
@@ -1579,16 +1611,16 @@ function addMessages(messages, arriving = false) {
     if (thread.querySelector('[data-id="' + Number(m.id) + '"]')) continue;
     const meta = el("div", { className: "meta" });
     const time = el("time", { dateTime: m.created_at, textContent: timeOf(new Date(m.created_at)) });
-    if (m.sender !== "Owner") meta.append(avatar(m.sender), el("b", { textContent: m.sender }), el("span", { className: "tag", textContent: tagText(m.sender, m.sender_kind) }));
+    if (m.sender !== "Owner") meta.append(avatar(m.sender), el("b", { textContent: m.sender }), el("span", { className: "tag", textContent: tagText(m.sender, m.sender_kind) }), ...(m.reply_to ? [quote(m.reply_to)] : []));
     const node = el("article", { className: m.sender === "Owner" ? "msg mine" : "msg" },
       ...(m.sender === "Owner" ? [] : [meta]),
-      ...(m.reply_to ? [quote(m.reply_to)] : []),
+      ...(m.sender === "Owner" && m.reply_to ? [quote(m.reply_to)] : []),
       el("div", { className: "line-row" },
         ...(m.sender === "Owner" ? [time] : []),
         el("div", { className: "line" },
           ...(m.images ? [el("div", { className: "shots" }, ...m.images.map(picture))] : []),
-          ...(m.files ? [el("div", { className: "files" }, ...m.files.map(fileCard))] : []),
           ...(m.text ? [messageBody(m.text)] : []),
+          ...(m.files ? [el("div", { className: "files" }, ...m.files.map(fileCard))] : []),
           ...(m.approval ? [approvalCard(m)] : []),
           actions(m)),
         ...(m.sender === "Owner" ? [] : [time])));
@@ -1606,7 +1638,7 @@ function addMessages(messages, arriving = false) {
     thread.insertBefore(node, before);
     growth.observe(node);
   }
-  if (messages.length) { paintDays(); if (!pinned) thread.scrollTop = top; }
+  if (messages.length) { paintDays(); paintQuotes(); if (!pinned) thread.scrollTop = top; }
   const tail = [...thread.querySelectorAll(".msg")].slice(-20);
   $("paused").hidden = !(tail.length === 20 && tail.every((n) => n.dataset.kind !== "human"));
   stick();
@@ -2116,7 +2148,14 @@ function quote(id) {
   return button;
 }
 
+// An answer to your latest message needs no quote: what it answers is right above it.
 function paintQuotes() {
+  let latest;
+  for (const node of $("thread").querySelectorAll(".msg[data-id]")) {
+    if (node.dataset.sender === "Owner") { latest = node.dataset.id; continue; }
+    const button = node.querySelector("button.quote");
+    if (button) button.hidden = button.dataset.quote === latest;
+  }
   for (const button of $("thread").querySelectorAll("button.quote")) {
     const node = $("thread").querySelector('[data-id="' + button.dataset.quote + '"]');
     if (!node) continue;
@@ -2623,7 +2662,13 @@ async function markUp(shot) {
     const image = await createImageBitmap(base);
     // Numbers go on across images, so "3" means one thing in the message.
     const first = shot.marks?.[0]?.n || 1 + Math.max(0, ...shots.flatMap((s) => (s === shot ? [] : (s.marks || []).map((m) => m.n))));
-    marking = { shot, base, image, marks: (shot.marks || []).map((m) => ({ ...m })), first, live: null };
+    // The message box may have been edited since: its lines are the notes now, and `was` finds them again on Done.
+    const written = $("text").value.split("\n");
+    marking = { shot, base, image, first, live: null, marks: (shot.marks || []).map((m) => {
+      const was = written.find((line) => line.startsWith(m.n + ": "));
+      return { ...m, was, note: was ? was.slice((m.n + ": ").length) : "" };
+    }) };
+    marking.before = marking.marks.flatMap((m) => (m.was === undefined ? [] : [m.was])); // undo can drop a mark
     $("markup-canvas").width = image.width;
     $("markup-canvas").height = image.height;
     drawMarks();
@@ -2718,12 +2763,19 @@ $("markup-form").addEventListener("submit", async (event) => {
     }
   }
   if (!blob) { $("status").textContent = "The browser could not write the image."; $("markup").close(); return; }
-  const lines = marks.filter((m) => m.note.trim()).map((m) => m.n + ": " + m.note.trim()).join("\n");
   const box = $("text");
-  // Marking the same image again replaces its earlier notes.
-  if (shot.lines && box.value.includes(shot.lines)) box.value = box.value.replace(shot.lines, () => lines);
-  else if (lines) box.value += (box.value && !box.value.endsWith("\n") ? "\n" : "") + lines;
-  const next = { url: URL.createObjectURL(blob), ready: Promise.resolve(blob), base, marks, lines, folder: shot.folder };
+  // Each note changes only its own line, so nothing is written twice and the text around it stays.
+  const text = box.value ? box.value.replace(/\n$/, "").split("\n") : [];
+  for (const was of marking.before) {
+    const mark = marks.find((m) => m.was === was);
+    const at = text.indexOf(was);
+    if (at < 0 || mark?.note === was.slice(was.indexOf(": ") + 2)) continue;
+    if (mark?.note.trim()) text[at] = mark.n + ": " + mark.note.trim();
+    else text.splice(at, 1);
+  }
+  text.push(...marks.filter((m) => m.was === undefined && m.note.trim()).map((m) => m.n + ": " + m.note.trim()));
+  box.value = text.join("\n");
+  const next = { url: URL.createObjectURL(blob), ready: Promise.resolve(blob), base, marks, folder: shot.folder };
   setShots(shots.map((s) => (s === shot ? next : s)));
   $("markup").close();
   keepDraft();
@@ -2948,24 +3000,29 @@ $("text").addEventListener("paste", (e) => {
   e.preventDefault();
   addShots(e.clipboardData.files);
 });
+// Files go in the message box of the pane they are over. The box opens to show where, and nowhere else takes them.
 const draggingFiles = (e) => e.dataTransfer?.types.includes("Files");
-function hideDrop() {
-  $("drop").hidden = true;
-  $("drop").classList.remove("files");
-  $("drop").textContent = "Drop to open side by side";
+let dropTimer = 0;
+function hideFileDrop() {
+  clearTimeout(dropTimer);
+  $("drop-files").hidden = true;
 }
-function showFileDrop() {
-  $("drop").textContent = "Drop images or Markdown";
-  $("drop").classList.add("files");
-  $("drop").hidden = false;
-}
-addEventListener("dragover", (e) => { if (draggingFiles(e)) { e.preventDefault(); showFileDrop(); } });
-addEventListener("dragleave", (e) => { if (draggingFiles(e) && e.relatedTarget === null) hideDrop(); });
+addEventListener("dragover", (e) => {
+  if (!draggingFiles(e)) return;
+  e.preventDefault();
+  $("drop-files").hidden = false;
+  const over = Boolean(e.target.closest?.("#composer"));
+  $("drop-files").classList.toggle("over", over);
+  e.dataTransfer.dropEffect = over ? "copy" : "none";
+  // dragover repeats while files are over this pane. Safari does not say when they leave, so silence does.
+  clearTimeout(dropTimer);
+  dropTimer = setTimeout(hideFileDrop, 500);
+});
 addEventListener("drop", (e) => {
   if (!draggingFiles(e)) return;
   e.preventDefault(); // or the browser leaves the page to show the file
-  hideDrop();
-  addShots(e.dataTransfer.files);
+  hideFileDrop();
+  if (e.target.closest?.("#composer")) addShots(e.dataTransfer.files);
 });
 $("viewer").addEventListener("click", () => $("viewer").close());
 
@@ -3967,7 +4024,7 @@ $("picked-cancel").addEventListener("click", () => { picked.clear(); renderChats
 $("picked-archive").addEventListener("click", () => archive([...picked], true));
 $("picked-delete").addEventListener("click", () => deleteChats([...picked], picked.size + " chats"));
 addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target) && e.target !== $("ctx-shade") && !$("head-menu").contains(e.target) && !$("chat-more").contains(e.target) && !$("title").contains(e.target) && !$("attach").contains(e.target) && !$("usage").contains(e.target)) { closeCtx(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); } });
-addEventListener("keydown", (e) => { if (e.key === "Escape") { closeCtx(); hideDrop(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
+addEventListener("keydown", (e) => { if (e.key === "Escape") { closeCtx(); $("drop").hidden = true; hideFileDrop(); closeHeadMenu(); $("attach").setAttribute("aria-expanded", "false"); showTypeSize(false); if (picked.size) { picked.clear(); renderChats(); } } });
 
 // Drag a chat from the list onto the conversation to open it beside it.
 const dragging = (e) => e.dataTransfer?.types.includes("text/chat") && matchMedia("(min-width:900px)").matches;
@@ -3980,8 +4037,17 @@ document.querySelector("main").addEventListener("drop", (e) => {
   if (!currentId) openChat(id);
   else if (id !== currentId) openSide(id);
 });
-addEventListener("dragend", hideDrop);
+addEventListener("dragend", () => { $("drop").hidden = true; });
 $("turns").addEventListener("scroll", fadeTurns, { passive: true });
+// The ticks stay out of sight until the mouse comes near their edge.
+const main = document.querySelector("main");
+main.addEventListener("pointermove", (e) => {
+  if (e.pointerType !== "mouse" || $("turns").hidden) return;
+  const box = main.getBoundingClientRect();
+  const left = !$("pane").hidden && matchMedia("(min-width:900px)").matches;
+  $("turns").classList.toggle("near", !e.buttons && (left ? e.clientX - box.left : box.right - e.clientX) < 48);
+}, { passive: true });
+main.addEventListener("pointerleave", () => $("turns").classList.remove("near"));
 
 if (solo) {
   document.documentElement.dataset.solo = "";

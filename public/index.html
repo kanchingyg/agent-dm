@@ -130,7 +130,8 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .mine .line-row .line{max-width:min(80%,100%)}
 .meta b{color:var(--fg);font:600 var(--t-s) Geist,system-ui,sans-serif}
 .tag{color:var(--muted)}
-.tag:empty{display:none}
+/* Which app an agent runs in is in People; here only a guest is marked. */
+.tag:empty,.msg:not([data-kind="guest"]) .tag{display:none}
 .avatar{display:grid;place-items:center;overflow:hidden;width:var(--h-s);height:var(--h-s);border-radius:var(--r-s);font:600 var(--t-s) var(--mono);color:#fff;box-shadow:inset 0 1px 0 rgb(255 255 255/.35),0 2px 8px -3px rgb(0 0 0/.4)}
 .avatar img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
 .avatar[data-icon-at]{background:none;box-shadow:inset 0 0 0 1px rgb(255 255 255/.12)}
@@ -279,6 +280,8 @@ main:not(.is-home) #veil{position:absolute;z-index:1;left:0;right:0;bottom:0;hei
 .bar{background-color:color-mix(in srgb,var(--panel) 66%,transparent)}
 /* One tick per message of yours; pointing at them opens the list, a solid card: fading it would let the messages behind show through. */
 #turns{position:absolute;z-index:4;right:0;top:calc(var(--head) + var(--s2));bottom:calc(var(--dock) + var(--s2));margin:auto 0;height:max-content;max-height:calc(100% - var(--head) - var(--dock) - var(--s4));display:flex;flex-direction:column;overflow-x:hidden;overflow-y:auto;padding:var(--s2) 0;border:1px solid transparent;border-radius:var(--r-l)}
+#turns:not(.near,:hover,:focus-within){opacity:0}
+#turns{transition:opacity var(--slow) var(--ease)}
 #turns.fade-top{mask-image:linear-gradient(transparent,#000 16px,#000);-webkit-mask-image:linear-gradient(transparent,#000 16px,#000)}
 #turns.fade-bottom{mask-image:linear-gradient(#000,#000 calc(100% - 16px),transparent);-webkit-mask-image:linear-gradient(#000,#000 calc(100% - 16px),transparent)}
 #turns.fade-top.fade-bottom{mask-image:linear-gradient(transparent,#000 16px,#000 calc(100% - 16px),transparent);-webkit-mask-image:linear-gradient(transparent,#000 16px,#000 calc(100% - 16px),transparent)}
@@ -419,6 +422,10 @@ button.react::after{content:"";position:absolute;inset:-9px -2px}
 .line:is(:focus-within,.open) .acts{opacity:1;pointer-events:auto;transform:none}
 @media (hover:hover){.msg:hover .acts{opacity:1;pointer-events:auto;transform:none}}
 @media (hover:none){.acts button{width:44px;height:40px}.acts{top:-40px}.msg:not(.mine) .acts{left:max(calc(100% - 188px),0px)}}
+/* An agent's answer says what it answers beside its name, in one line. */
+.meta .quote{flex:0 1 auto;min-width:0;max-width:420px;margin:0;padding:0 0 0 var(--s2);border-left-width:1px;border-color:var(--line);font-family:Geist,system-ui,sans-serif}
+.meta>:not(.quote){flex:none}
+@media (hover:hover){.quote:hover{color:var(--fg)}}
 .quote{display:block;max-width:min(420px,80%);height:auto;margin:0 0 var(--s1) 36px;padding:2px var(--s3);overflow:hidden;text-overflow:ellipsis;text-align:left;border:0;border-left:3px solid var(--mark);border-radius:0;background:transparent;color:var(--muted);font-size:var(--t-s);font-weight:400}
 .mention{padding:2px 8px 2px 4px;border-radius:6px;background:color-mix(in srgb,var(--mark) 18%,transparent);color:inherit;font-weight:500;letter-spacing:.015em;white-space:nowrap}
 .foot .mention{color:var(--fg)}
@@ -570,16 +577,29 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 /* The size while two fingers pinch. */
 #pinch-size{position:absolute;z-index:5;top:40%;left:50%;padding:var(--s3) var(--s4);border-radius:var(--r-m);border:1px solid var(--line);background:var(--panel);box-shadow:var(--shadow);font:600 var(--t-l) var(--mono);opacity:0;transform:translate(-50%,-50%) scale(.92);pointer-events:none;transition:opacity var(--fast) var(--ease),transform var(--fast) var(--ease)}
 #pinch-size.on{opacity:1;transform:translate(-50%,-50%)}
-#pane{flex:1;min-width:0;border:0;border-left:1px solid var(--line);height:100%}
+#pane{flex:calc(1 - var(--split,.5)) 1 0;min-width:300px;border:0;height:100%}
+/* The line between two chats: thin at rest, with a grip in the middle; the part that takes the mouse is wider than it looks. */
+#split{position:relative;z-index:6;flex:none;width:1px;background:var(--line);cursor:col-resize;touch-action:none;outline:none;transition:background var(--fast)}
+#split::before{content:"";position:absolute;inset:0 -6px}
+#split::after{content:"";position:absolute;top:50%;left:50%;width:5px;height:36px;border-radius:var(--r-full);background:var(--muted);box-shadow:0 0 0 3px var(--bg);opacity:.55;transform:translate(-50%,-50%);transition:height var(--slow) var(--spring),opacity var(--fast)}
+#split.moving,#split:focus-visible{background:var(--mark)}
+#split.moving::after,#split:focus-visible::after{height:64px;opacity:1}
+@media (hover:hover){#split:hover{background:var(--mark)}#split:hover::after{height:64px;opacity:1}}
+#app:has(#pane[hidden]) #split{display:none}
+@media (min-width:900px){#app:has(#pane:not([hidden])) main{flex:var(--split,.5) 1 0;min-width:300px}}
 #drop{position:fixed;z-index:9;top:var(--s2);bottom:var(--s2);right:var(--s2);width:40%;display:grid;place-items:center;border:2px dashed var(--mark);border-radius:var(--r-xl);background:color-mix(in srgb,var(--mark) 14%,transparent);pointer-events:none}
-#drop.files{left:var(--s2);width:auto}
+/* Files are dropped on the message box, which grows upwards to be easy to hit. */
+#drop-files{position:absolute;z-index:4;left:-1px;right:-1px;bottom:-1px;height:max(calc(100% + 2px),148px);display:grid;place-content:center;justify-items:center;gap:var(--s2);border:2px dashed color-mix(in srgb,var(--mark) 45%,transparent);border-radius:var(--r-l);background:var(--panel);box-shadow:var(--shadow);color:var(--muted);font-weight:500;transform-origin:bottom;animation:drop-in var(--slow) var(--ease);transition:border-color var(--fast),background var(--fast),color var(--fast)}
+#drop-files *{pointer-events:none}
+#drop-files.over{border-color:var(--mark);background:color-mix(in srgb,var(--mark) 12%,var(--panel));color:var(--fg)}
+@keyframes drop-in{from{opacity:0;transform:scaleY(.6)}}
 @media (min-width:701px){
   #app.collapsed aside{display:none}
   #app.collapsed #menu{display:inline-flex}
 }
 /* Where a swipe closes the list, the button for it is not needed. */
 @media (max-width:700px) and (pointer:coarse){#collapse{display:none}}
-@media (max-width:899px){#pane{display:none!important}#drop:not(.files){display:none!important}}
+@media (max-width:899px){#pane,#split,#drop{display:none!important}}
 /* The page shown inside the second pane: one chat, no list. */
 :root[data-solo] aside,:root[data-solo] #menu{display:none!important}
 @media (prefers-reduced-transparency:reduce){main:not(.is-home) #veil{-webkit-backdrop-filter:none;backdrop-filter:none}header,.bar,dialog,#login form{background-color:var(--panel);-webkit-backdrop-filter:none;backdrop-filter:none}}
@@ -658,6 +678,7 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   .line,.msg:not(.mine) .line-row{margin-left:0;max-width:100%}
   .mine .line,.mine .line-row .line{max-width:min(88%,100%)}
   .quote,.msg:not(.mine) .foot{margin-left:0}
+  .msg:not(.mine) .meta{padding-right:68px} /* the time sits there */
 }
 /* Images: in the message bar before sending, in the thread after, and full size. */
 #shots{display:flex;gap:var(--s2);flex:0 0 100%;overflow-x:auto;padding:var(--s2) var(--s2) 0}
@@ -999,6 +1020,7 @@ input[role=switch]:checked::before{transform:translateX(18px)}
     <form id="composer" hidden>
       <div class="bar">
         <div id="mentions" role="listbox" aria-label="Mention someone or a chat, or run a command" hidden></div>
+        <div id="drop-files" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span>Drop images or Markdown here</span></div>
         <div id="replying" hidden><span></span><button type="button" id="reply-cancel" aria-label="Stop replying" title="Stop replying">&#10005;</button></div>
         <div id="shots" role="group" aria-label="Images to send" hidden></div>
         <div id="notes" role="group" aria-label="Markdown files to send" hidden></div>
@@ -1015,6 +1037,7 @@ input[role=switch]:checked::before{transform:translateX(18px)}
     <button type="button" id="update" hidden>Update ready</button>
     </div>
   </main>
+  <div id="split" role="separator" aria-orientation="vertical" aria-label="Width of the two chats" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50" tabindex="0" title="Drag to resize. Double-click for equal halves"></div>
   <iframe id="pane" title="Second chat" hidden></iframe>
 </div>
 <div id="leaving" role="status" hidden>Press back again to leave. Tap to stay.</div>
