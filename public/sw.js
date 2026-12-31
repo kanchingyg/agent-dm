@@ -1,5 +1,5 @@
 // The app opens from its saved copy, without waiting for the network. A newer one is fetched behind it and used the next time.
-const CACHE = "agent-dm-shell-10";
+const CACHE = "agent-dm-shell-11";
 const PAGE = ["/", "/app.js", "/theme.js"]; // one version of the app: always replaced together
 const SHELL = [...PAGE, "/fonts/geist.woff2", "/logos/grok.svg", "/logos/engineer.png", "/logos/duet.svg", "/logos/duet-line.svg", "/logos/claude.svg", "/logos/cursor.svg", "/icon-192.png"];
 // Who wrote, as a picture. Notifications take no SVG, and an agent without one here gets none.
@@ -125,10 +125,12 @@ self.addEventListener("notificationclick", (event) => {
   if (event.action === "yes") return event.waitUntil(answerNotice(place, { yes: true }));
   // Without a text box on this device the button just opens the chat.
   if (event.action === "text" && written) return event.waitUntil(answerNotice(place, place.card && /^no[.!]*$/i.test(written) ? { yes: false } : { text: written }));
+  // Focus first: posting goTo before focus makes a backgrounded Android tab do openChat/reveal
+  // while Chrome is still restoring it, which freezes the tab ("isn't responding").
   event.waitUntil(clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (open) => {
     const app = open.find((client) => client.frameType === "top-level"); // not the second pane
     if (!app) return clients.openWindow(chat ? "/?chat=" + encodeURIComponent(chat) + "&m=" + Number(message) : "/");
+    await app.focus();
     if (chat) app.postMessage({ chat, message });
-    return app.focus();
   }));
 });

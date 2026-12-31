@@ -134,3 +134,36 @@ it("refuses to_chat for a chat the sender is not in, without posting", async () 
   expect(b.name).toBeTruthy();
   spy.mockRestore();
 });
+
+it("refuses to_chat combined with an approval, without posting", async () => {
+  const { a, title, from, to, spy } = await setup();
+  const refused = await call(`/api/chats/${from.id}/messages`, a.key, {
+    method: "POST",
+    json: {
+      text: "QUESTION: deploy?",
+      to_chat: title,
+      approval: { action: "Deploy", target: "prod", kind: "deploy" },
+    },
+  });
+  expect(refused.status).toBe(400);
+  expect(await code(refused)).toBe("invalid_request");
+  expect((await read(from.id, ADMIN)).messages).toHaveLength(0);
+  expect((await read(to.id, ADMIN)).messages).toHaveLength(0);
+  spy.mockRestore();
+});
+
+it("refuses to_chat from a guest, without posting", async () => {
+  const { a, title, from, to, spy } = await setup();
+  const invited = await call(`/api/chats/${from.id}/invites`, ADMIN, { method: "POST", json: { name: `g-${crypto.randomUUID().slice(0, 8)}`, role: "guest" } });
+  const guest = await invited.json<{ key: string }>();
+  const refused = await call(`/api/chats/${from.id}/messages`, guest.key, {
+    method: "POST",
+    json: { text: "help", to_chat: title },
+  });
+  expect(refused.status).toBe(400);
+  expect(await code(refused)).toBe("invalid_request");
+  expect((await read(from.id, ADMIN)).messages).toHaveLength(0);
+  expect((await read(to.id, ADMIN)).messages).toHaveLength(0);
+  expect(a.name).toBeTruthy();
+  spy.mockRestore();
+});

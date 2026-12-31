@@ -334,6 +334,15 @@ export async function sendMessage(
     throw new ApiError(429, "rate_limited", "Too many messages, so wait a minute and try again.");
   }
   const chat = await chatFor(caller, chatId);
+  if (input.to_chat && (caller.seat || ask)) {
+    throw new ApiError(
+      400,
+      "invalid_request",
+      ask
+        ? "Not sent: a mission cannot include an approval. Send without approval, or ask in this chat first."
+        : "Not sent: guests cannot send a mission.",
+    );
+  }
   const mission =
     caller.kind === "agent" && !caller.seat && !ask && (input.to_chat || MISSION.test(text))
       ? await missionTo(caller, chatId, text, input.to_chat)

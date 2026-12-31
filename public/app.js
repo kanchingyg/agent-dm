@@ -806,11 +806,18 @@ function memoryMarkdown({ summary, facts, conflicts, total }) {
   ].join("\n\n");
 }
 
-// A link says where it goes in a word: a commit by its short id, anything else by its site.
+// A link says where it goes in a word: a commit or compare by short ids, a build run as "build", else its site.
 function sourceLink(href) {
   if (!/^https?:/.test(href || "") || !URL.canParse(href)) return null;
-  const commit = href.match(/\/commit\/([0-9a-f]{7})/);
-  return el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: commit ? commit[1] : new URL(href).hostname.replace(/^www\./, "") });
+  const short = (sha) => sha.slice(0, 7);
+  const compare = href.match(/\/compare\/([0-9a-f]{7,40})\.\.\.([0-9a-f]{7,40})/i);
+  if (compare) return el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: short(compare[1]) + "…" + short(compare[2]) });
+  const commit = href.match(/\/commit\/([0-9a-f]{7,40})/i);
+  if (commit) return el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: short(commit[1]) });
+  if (/\/(?:runs|check-runs|pages\/view)\/\d+/i.test(href) || /dash\.cloudflare\.com/i.test(href)) {
+    return el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: "build" });
+  }
+  return el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: new URL(href).hostname.replace(/^www\./, "") });
 }
 
 const saveIcon = "M12 4v12M7 11l5 5 5-5M5 20h14";
@@ -1690,13 +1697,30 @@ function mentionPattern() {
 }
 const properName = (name) => [...people.keys(), "Owner"].find((n) => n.toLowerCase() === name.toLowerCase());
 
+/** Turns bare http(s) URLs into short links; trailing punctuation stays outside the href. */
+function linkify(text) {
+  if (!/https?:\/\//.test(text)) return [text];
+  const out = [];
+  let from = 0;
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"'`\]]+/g)) {
+    out.push(text.slice(from, m.index));
+    const raw = m[0];
+    const href = raw.replace(/[.,;:!?)]+$/u, "");
+    out.push(sourceLink(href) || href, raw.slice(href.length));
+    from = m.index + raw.length;
+  }
+  out.push(text.slice(from));
+  return out;
+}
+
 function plain(text) {
-  if (!/[@#]/.test(text)) return [text];
-  return text.split(mentionPattern()).map((part, i) => {
-    if (i % 2 === 0) return part;
-    if (part[0] === "#") return el("span", { className: "mention" }, part);
+  if (!/[@#]|https?:\/\//.test(text)) return [text];
+  if (!/[@#]/.test(text)) return linkify(text);
+  return text.split(mentionPattern()).flatMap((part, i) => {
+    if (i % 2 === 0) return linkify(part);
+    if (part[0] === "#") return [el("span", { className: "mention" }, part)];
     const name = properName(part.slice(1));
-    return name === "Owner" ? el("span", { className: "mention" }, "@You") : token(name);
+    return [name === "Owner" ? el("span", { className: "mention" }, "@You") : token(name)];
   });
 }
 
@@ -5129,11 +5153,24 @@ if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").then((registration) => registration.update());
 }
 navigator.serviceWorker?.addEventListener("message", ({ data }) => {
-  if (data?.refresh) return void refreshChats();
+  // A push while the tab is backgrounded must not redraw: visibilitychange refreshes on show.
+  if (data?.refresh) return void (document.hidden || refreshChats());
   if (data?.version) return void compareVersion(data.version);
   if (!data?.chat || solo) return;
-  if (adminKey) goTo(data.chat, data.message);
-  else arrival = data;
+  // Wait until visible: openChat/reveal on a hidden Android tab races Chrome's focus and freezes it.
+  const open = () => {
+    if (adminKey) goTo(data.chat, data.message);
+    else arrival = data;
+  };
+  if (!document.hidden) return open();
+  const once = () => {
+    if (document.hidden) return;
+    document.removeEventListener("visibilitychange", once);
+    clearTimeout(failsafe);
+    open();
+  };
+  const failsafe = setTimeout(once, 1500);
+  document.addEventListener("visibilitychange", once);
 });
 const subscription = async () => (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
 
