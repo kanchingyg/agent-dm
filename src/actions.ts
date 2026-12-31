@@ -680,11 +680,8 @@ export async function saveFact(caller: Caller, chatId: string, input: z.output<t
   const { late: waiting }: { late: { id: number; text: string }[] } = await chat.unembedded();
   const [own = null, ...rest] = await embed([`${input.claim}: ${input.value}`, ...waiting.map((f) => f.text)]);
   const late = waiting.flatMap(({ id }, i) => (rest[i] ? [{ id, vector: rest[i]! }] : []));
-  const saved: { fact: Fact; alike: Alike[] } | { problem: string } | { similar: Fact[] } = await chat.saveFact(caller.name, input, own, late);
+  const saved = await chat.saveFact(caller.name, input, own, late);
   if ("problem" in saved) throw new ApiError(400, "invalid_request", saved.problem);
-  if ("similar" in saved) {
-    throw new ApiError(409, "similar", `Not saved: the room already knows something like this: ${JSON.stringify(saved.similar)}. If it is the same, stop. If yours corrects or completes one, save again with \`replaces\` set to its id. If both are right about different things, save again with \`both_stay\` saying why.`);
-  }
   return { fact: saved.fact, ...(saved.alike.length && { alike: saved.alike, next: ALIKE_NEXT }) };
 }
 

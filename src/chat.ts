@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { COMPACT_CHARS, COMPACT_LEASE_MS, COMPACT_MESSAGES, COMPACT_STEP, COMPACT_STEP_CHARS, type Compacting, type Compaction, type CompactDue, KEEP_FULL, QUOTE_MAX, type Section, type SectionInput, type Summary } from "./compact";
 import type { Untitled } from "./titles";
-import { ALIKE, type Alike, CONFLICTS_LISTED, type Entry, type Fact, FACTS_LISTED, type Fixed, FIXED_CHARS, LATE_MAX, rank, sameValue, similarity, TASKS_FULL } from "./facts";
+import { ALIKE, type Alike, contradicts, CONFLICTS_LISTED, type Entry, type Fact, FACTS_LISTED, type Fixed, FIXED_CHARS, LATE_MAX, rank, sameValue, similarity, TASKS_FULL, topicKey } from "./facts";
 import type { Kind } from "./directory";
 import type { Task } from "./tasks";
 import { mentioned } from "./mentions";
@@ -56,9 +56,9 @@ const toFolderFile = (row: FolderRow): FolderFile => ({
   updated_at: new Date(row.updated_at).toISOString(),
   updated_by: row.updated_by,
 });
-type FactRow = { id: number; kind: Fact["kind"]; claim: string; value: string; source: string | null; message_id: number | null; by: string; created_at: number; withdrawn: number; replaced_by: number | null };
-const FACT = "id, kind, claim, value, source, message_id, by, created_at, withdrawn, replaced_by";
-const toFact = ({ source, message_id, created_at, withdrawn, replaced_by, ...row }: FactRow): Fact => ({
+type FactRow = { id: number; kind: Fact["kind"]; claim: string; value: string; topic: string | null; source: string | null; message_id: number | null; by: string; created_at: number; withdrawn: number; replaced_by: number | null };
+const FACT = "id, kind, claim, value, topic, source, message_id, by, created_at, withdrawn, replaced_by";
+const toFact = ({ topic: _, source, message_id, created_at, withdrawn, replaced_by, ...row }: FactRow): Fact => ({
   ...row,
   status: withdrawn ? "withdrawn" : row.kind === "decision" ? "decided" : source ? "sourced" : "guess",
   ...(source && { source }),
@@ -147,6 +147,10 @@ export class Chat extends DurableObject<Env> {
     if (!factCols.some((c) => c.name === "kind")) this.sql.exec("ALTER TABLE facts ADD COLUMN kind TEXT NOT NULL DEFAULT 'fact'");
     // The vector of claim and value. `embedding` holds the claim alone, from before, and only tells which rows were compared then.
     if (!factCols.some((c) => c.name === "vector")) this.sql.exec("ALTER TABLE facts ADD COLUMN vector BLOB");
+    if (!factCols.some((c) => c.name === "topic")) {
+      this.sql.exec("ALTER TABLE facts ADD COLUMN topic TEXT");
+      this.migrateTopics();
+    }
     const approvalCols = this.sql.exec<{ name: string }>("PRAGMA table_info(approvals)").toArray();
     for (const name of ["kind", "repo", "branch"] as const) if (!approvalCols.some((c) => c.name === name)) this.sql.exec(`ALTER TABLE approvals ADD COLUMN ${name} TEXT`);
     if (!approvalCols.some((c) => c.name === "force")) this.sql.exec("ALTER TABLE approvals ADD COLUMN force INTEGER");
@@ -516,12 +520,30 @@ export class Chat extends DurableObject<Env> {
     return { total, late: this.sql.exec<{ id: number; text: string }>("SELECT id, claim || ': ' || value AS text FROM facts WHERE vector IS NULL AND withdrawn = 0 ORDER BY id DESC LIMIT ?", LATE_MAX).toArray() };
   }
 
+  /**
+   * Old entries get their topic from the claim. Pairs flagged before, by similarity alone, are settled, unless the two
+   * share a topic: then the older one is kept as replaced by the newer, which is what saving it again would do now.
+   */
+  private migrateTopics(): void {
+    for (const { id, claim } of this.sql.exec<{ id: number; claim: string }>("SELECT id, claim FROM facts").toArray()) {
+      this.sql.exec("UPDATE facts SET topic = ? WHERE id = ?", topicKey(claim), id);
+    }
+    for (const { a, b } of this.sql.exec<{ a: number; b: number }>("SELECT a, b FROM conflicts WHERE settled = 0").toArray()) {
+      const same = this.sql.exec("SELECT 1 FROM facts x, facts y WHERE x.id = ? AND y.id = ? AND x.kind = y.kind AND x.topic = y.topic AND x.withdrawn = 0 AND y.withdrawn = 0", a, b).toArray().length > 0;
+      if (same) this.sql.exec("UPDATE facts SET withdrawn = 1, replaced_by = ? WHERE id = ?", b, a);
+      this.sql.exec("UPDATE conflicts SET settled = 1 WHERE a = ? AND b = ?", a, b);
+    }
+  }
+
+  /** Late entries are compared after the reply: the judge can be slow, and a wake or a save does not wait for it. */
   private fillVectors(late: { id: number; vector: ArrayBuffer }[]): void {
+    const fresh: number[] = [];
     for (const { id, vector } of late) {
       const compared = this.sql.exec("SELECT 1 FROM facts WHERE id = ? AND embedding IS NOT NULL", id).toArray().length > 0;
       this.sql.exec("UPDATE facts SET vector = ? WHERE id = ?", vector, id);
-      if (!compared) this.compare(id);
+      if (!compared) fresh.push(id);
     }
+    if (fresh.length) this.ctx.waitUntil(Promise.all(fresh.map((id) => this.compare(id))));
   }
 
   /** The active entries closest to a text, closest first. */
@@ -536,26 +558,30 @@ export class Chat extends DurableObject<Env> {
     return picked.filter((r) => !skip.includes(r.row.id)).slice(0, limit).map(({ row: { vector: _, ...row } }) => toFact(row));
   }
 
-  /** An entry like one already here is held until it replaces it or says why both stay. `late` holds vectors for older facts. */
-  saveFact(
+  /**
+   * An entry on the same topic (and of the same kind) as an active one replaces it; the old one is kept as withdrawn.
+   * One without a source does not replace one that has it: both stay, and the judge says whether they contradict.
+   * `replaces` also withdraws the entry it names. `late` holds vectors for older facts.
+   */
+  async saveFact(
     by: string,
-    input: { kind: Fact["kind"]; claim: string; value: string; source?: string; message_id?: number; replaces?: number; both_stay?: string },
+    input: { kind: Fact["kind"]; claim: string; value: string; source?: string; message_id?: number; replaces?: number; topic?: string },
     vector: ArrayBuffer | null,
     late: { id: number; vector: ArrayBuffer }[] = [],
-  ): { fact: Fact; alike: Alike[] } | { problem: string } | { similar: Fact[] } {
+  ): Promise<{ fact: Fact; alike: Alike[] } | { problem: string }> {
     if (input.kind === "decision" && (!input.message_id || this.sender(input.message_id) !== "Owner")) {
       return { problem: "A decision needs message_id set to the message where Owner said it. If Owner did not say it, save it as a fact." };
     }
-    if (input.message_id && this.sender(input.message_id) === null) return { problem: `There is no message ${input.message_id} in this chat.` };
+    if (input.message_id && this.sender(input.message_id) === null) return { problem: "There is no message " + input.message_id + " in this chat." };
     if (input.replaces && !this.sql.exec("SELECT 1 FROM facts WHERE id = ? AND withdrawn = 0", input.replaces).toArray().length) {
-      return { problem: `Fact ${input.replaces} does not exist or was already withdrawn.` };
+      return { problem: "Fact " + input.replaces + " does not exist or was already withdrawn." };
     }
     this.fillVectors(late);
-    const similar = vector ? this.closest(vector).filter((c) => c.similarity >= ALIKE).slice(0, 3).map((c) => c.row) : [];
-    if (similar.length && !input.replaces && !input.both_stay) return { similar: similar.map(toFact) };
+    const topic = topicKey(input.claim, input.topic);
+    const older = this.sql.exec<{ id: number }>("SELECT id FROM facts WHERE withdrawn = 0 AND kind = ? AND topic = ? AND (source IS NULL OR ?)", input.kind, topic, input.source || input.kind === "decision" ? 1 : 0).toArray().map((r) => r.id);
     const { id } = this.sql
       .exec<{ id: number }>(
-        "INSERT INTO facts(kind, claim, value, source, message_id, by, created_at, vector) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "INSERT INTO facts(kind, claim, value, source, message_id, by, created_at, vector, topic) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         input.kind,
         input.claim,
         input.value,
@@ -564,11 +590,13 @@ export class Chat extends DurableObject<Env> {
         by,
         Date.now(),
         vector,
+        topic,
       )
       .one();
-    if (input.replaces) this.sql.exec("UPDATE facts SET withdrawn = 1, replaced_by = ? WHERE id = ?", id, input.replaces);
-    if (input.both_stay) for (const { id: other } of similar) this.sql.exec("INSERT OR REPLACE INTO conflicts(a, b, settled) VALUES (?, ?, 1)", Math.min(id, other), Math.max(id, other));
-    return { fact: this.fact(id)!, alike: input.both_stay ? [] : this.compare(id) };
+    for (const old of new Set([...older, ...(input.replaces ? [input.replaces] : [])])) {
+      this.sql.exec("UPDATE facts SET withdrawn = 1, replaced_by = ? WHERE id = ?", id, old);
+    }
+    return { fact: this.fact(id)!, alike: await this.compare(id) };
   }
 
   private fact(id: number): Fact | null {
@@ -585,18 +613,23 @@ export class Chat extends DurableObject<Env> {
       .sort((x, y) => y.similarity - x.similarity);
   }
 
-  /** The three closest facts, noting a conflict where the values differ. */
-  private compare(id: number): Alike[] {
-    const own = this.sql.exec<{ value: string; vector: ArrayBuffer | null }>("SELECT value, vector FROM facts WHERE id = ? AND withdrawn = 0", id).toArray()[0];
+  /** The three closest facts, noting a conflict where the values differ and the judge says they contradict. */
+  private async compare(id: number): Promise<Alike[]> {
+    const own = this.sql.exec<{ claim: string; value: string; vector: ArrayBuffer | null }>("SELECT claim, value, vector FROM facts WHERE id = ? AND withdrawn = 0", id).toArray()[0];
     if (!own?.vector) return [];
-    return this.closest(own.vector)
+    const close = this.closest(own.vector)
       .filter((c) => c.row.id !== id && c.similarity >= ALIKE)
-      .slice(0, 3)
-      .map((c) => {
-        const same = sameValue(own.value, c.row.value);
-        if (!same) this.sql.exec("INSERT OR IGNORE INTO conflicts(a, b) VALUES (?, ?)", Math.min(id, c.row.id), Math.max(id, c.row.id));
-        return { fact: toFact(c.row), similarity: Math.round(c.similarity * 100) / 100, looks_like: same ? ("possible_duplicate" as const) : ("possible_conflict" as const) };
-      });
+      .slice(0, 3);
+    const judged = await Promise.all(close.map(async (c): Promise<Alike[]> => {
+      const same = sameValue(own.value, c.row.value);
+      const conflict = !same && (await contradicts(own, c.row));
+      // Judged while other requests ran: an entry withdrawn meanwhile is not flagged.
+      if (conflict && this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM facts WHERE id IN (?, ?) AND withdrawn = 0", id, c.row.id).one().n === 2) {
+        this.sql.exec("INSERT OR IGNORE INTO conflicts(a, b) VALUES (?, ?)", Math.min(id, c.row.id), Math.max(id, c.row.id));
+      }
+      return same || conflict ? [{ fact: toFact(c.row), similarity: Math.round(c.similarity * 100) / 100, looks_like: same ? "possible_duplicate" : "possible_conflict" }] : [];
+    }));
+    return judged.flat();
   }
 
   /** Withdraws a fact, or records that it and `other` are about different things. False means there is nothing to settle. */

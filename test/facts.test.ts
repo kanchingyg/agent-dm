@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { FIXED_CHARS, type Fixed } from "../src/facts";
 import { ADMIN, call, flushWakes, open, participant, read, send } from "./helpers";
 
@@ -11,6 +11,13 @@ type Ledger = { facts: Fact[]; conflicts: [Fact, Fact][]; total: number };
 // Stands in for the model: claims about the same subject point the same way. It does not show how well the real one matches.
 const run = vi.fn();
 const near = async (_: string, { text }: { text: string[] }) => ({ data: text.map((t) => (/price|precio/i.test(t) ? [1, 0.1, 0] : /date|fecha/i.test(t) ? [0, 1, 0] : [0, 0, 1])) });
+// The judge answers what VERDICT says; "down" makes it fail. Embeddings keep working.
+let verdict = "NO";
+const model = async (name: string, input: { text: string[] }) => {
+  if (input.text) return near(name, input);
+  if (verdict === "down") throw new Error("judge down");
+  return { response: verdict };
+};
 
 describe("facts", () => {
   let a: { name: string; key: string };
@@ -22,23 +29,87 @@ describe("facts", () => {
 
   beforeEach(async () => {
     Object.defineProperty(env, "AI", { value: { run }, configurable: true });
-    run.mockReset().mockImplementation(near);
+    verdict = "NO";
+    run.mockReset().mockImplementation(model);
     a = await participant();
     chat = await open(a.key);
   });
 
-  it("hold a similar entry until it replaces the old one or says why both stay", async () => {
+  it("replace the older entry on the same topic, and keep it as history", async () => {
     await saved({ claim: "Price per delivery", value: "US$1.50" });
-    const other = { claim: "Precio por entrega", value: "US$2.70", source: "https://example.com/p" };
-    const held = await save(other);
-    expect(held.status).toBe(409);
-    expect((await held.json<{ error: { message: string } }>()).error.message).toContain("US$1.50");
-    expect((await list()).total).toBe(1);
-    expect((await saved({ ...other, both_stay: "Another country" })).fact.status).toBe("sourced");
-    expect((await save({ claim: "Launch date", value: "March" })).status).toBe(201);
+    const again = await save({ claim: "Price per delivery!", value: "US$2.70", both_stay: "older clients still send this" });
+    expect(again.status).toBe(201);
+    expect(await list()).toMatchObject({ total: 1, facts: [{ id: 2, value: "US$2.70" }], conflicts: [] });
+    const history = await runInDurableObject(env.CHAT.getByName(chat.id), (_, state) => state.storage.sql.exec("SELECT id, withdrawn, replaced_by, topic FROM facts ORDER BY id").toArray());
+    expect(history).toEqual([
+      { id: 1, withdrawn: 1, replaced_by: 2, topic: "price per delivery" },
+      { id: 2, withdrawn: 0, replaced_by: null, topic: "price per delivery" },
+    ]);
+    // An explicit topic joins entries whose claims are worded differently.
+    await saved({ claim: "Launch date", value: "March", topic: "Launch" });
+    await saved({ claim: "Fecha de lanzamiento", value: "April", topic: "launch" });
+    expect((await list()).facts.map((f) => f.id)).toEqual([4, 2]);
+  });
+
+  it("do not let a guess replace a sourced entry", async () => {
+    await saved({ claim: "Price per delivery", value: "US$1.50", source: "https://example.com/p" });
+    verdict = "YES";
+    await saved({ claim: "Price per delivery", value: "US$9" });
+    expect(await list()).toMatchObject({ total: 2, conflicts: [[{ id: 1 }, { id: 2 }]] });
+    await saved({ claim: "Price per delivery", value: "US$2", source: "https://example.com/q" });
+    expect(await list()).toMatchObject({ total: 1, facts: [{ id: 3 }] });
+  });
+
+  it("do not make a recall wait for the judge", async () => {
+    run.mockRejectedValue(new Error("down"));
+    await saved({ claim: "Price A", value: "1" });
+    await saved({ claim: "Price B", value: "2" });
+    let answer = (_: unknown) => {};
+    run.mockImplementation((name: string, input: { text: string[] }) => (input.text ? near(name, input) : new Promise((resolve) => { answer = resolve; })));
+    expect((await list("?about=price")).facts).toHaveLength(2); // the judge has not answered yet
+    answer({ response: "NO" });
+  });
+
+  it("do not flag similar entries on different topics unless the judge says they contradict", async () => {
+    await saved({ claim: "Price per delivery", value: "US$1.50" });
+    const other = await saved({ claim: "Precio por entrega en Santiago", value: "US$2.70" });
+    expect(other.alike).toBeUndefined();
+    expect(await list()).toMatchObject({ total: 2, conflicts: [] });
+    expect(run.mock.calls.some(([, input]) => !(input as { text?: unknown }).text)).toBe(true);
+
+    verdict = "YES";
+    const third = await saved({ claim: "Precio por entrega", value: "US$9" });
+    expect(third.alike).toMatchObject([{ fact: { id: 1 }, looks_like: "possible_conflict" }, { fact: { id: 2 }, looks_like: "possible_conflict" }]);
+    expect((await list()).conflicts).toHaveLength(2);
+  });
+
+  it("do not flag anything when the judge is unavailable", async () => {
+    verdict = "down";
+    await saved({ claim: "Price per delivery", value: "US$1.50" });
+    expect((await saved({ claim: "Precio por entrega", value: "US$2.70" })).alike).toBeUndefined();
+    expect(await list()).toMatchObject({ total: 2, conflicts: [] });
+  });
+
+  it("give old entries a topic, and settle pairs flagged before by similarity alone", async () => {
+    await saved({ claim: "Price A", value: "1" });
+    await saved({ claim: "Price B", value: "2" });
+    await saved({ claim: "Price C", value: "3" });
+    await saved({ claim: "price c.", value: "4" });
+    await runInDurableObject(env.CHAT.getByName(chat.id), (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec("UPDATE facts SET withdrawn = 0, replaced_by = NULL"); // as before topics: both "Price C" entries stayed
+      sql.exec("INSERT INTO conflicts(a, b) VALUES (1, 2), (3, 4)");
+      sql.exec("ALTER TABLE facts DROP COLUMN topic");
+    });
+    await evictDurableObject(env.CHAT.getByName(chat.id));
     expect(await list()).toMatchObject({ total: 3, conflicts: [] });
-    expect((await save({ claim: "price", value: "3", replaces: 1 })).status).toBe(201);
-    expect((await list()).total).toBe(3);
+    const rows = await runInDurableObject(env.CHAT.getByName(chat.id), (_, state) => state.storage.sql.exec("SELECT id, topic, withdrawn, replaced_by FROM facts ORDER BY id").toArray());
+    expect(rows).toEqual([
+      { id: 1, topic: "price a", withdrawn: 0, replaced_by: null },
+      { id: 2, topic: "price b", withdrawn: 0, replaced_by: null },
+      { id: 3, topic: "price c", withdrawn: 1, replaced_by: 4 },
+      { id: 4, topic: "price c", withdrawn: 0, replaced_by: null },
+    ]);
   });
 
   it("take a decision only with the message where Owner said it", async () => {
@@ -63,9 +134,10 @@ describe("facts", () => {
     run.mockRejectedValue(new Error("down")); // saved unseen, so both are in and compared later
     await saved({ claim: "Price A", value: "1" });
     await saved({ claim: "Price B", value: "2" });
-    run.mockImplementation(near);
+    verdict = "YES";
+    run.mockImplementation(model);
     await list("?about=price");
-    expect((await list()).conflicts).toHaveLength(1);
+    await vi.waitFor(async () => expect((await list()).conflicts).toHaveLength(1));
     expect((await settle({ fact_id: 2, not_conflicting_with: 1 })).status).toBe(200);
     expect((await list()).conflicts).toEqual([]);
     const third = await saved({ claim: "Price B", value: "3", replaces: 2 });
@@ -83,9 +155,9 @@ describe("facts", () => {
     expect((await saved({ claim: "Price", value: "1" })).fact.id).toBe(1);
     expect((await saved({ claim: "Precio", value: "2" })).alike).toBeUndefined();
     expect((await list("?about=price")).facts).toHaveLength(2);
-    run.mockImplementation(near);
+    run.mockImplementation(model);
     await saved({ claim: "Launch date", value: "March" });
-    expect((await list()).conflicts).toHaveLength(1);
+    expect((await list()).conflicts).toHaveLength(0); // alike, but the judge does not say they contradict
     expect((await list("?about=price")).facts.at(-1)!.claim).toBe("Launch date");
   });
 

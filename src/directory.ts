@@ -1152,7 +1152,6 @@ export class Directory extends DurableObject<Env> {
     const free = all.filter((name) => !this.rateLimited(name));
     const agents = free.length ? free : all;
     const { pick, candidates } = pickTurnAgent({
-      mentionedAgents: [],
       stepOwner: this.activeStepOwner(chatId),
       leader: this.leaderToWake(chatId, sender),
       areas: this.chat(chatId)?.areas ?? {},

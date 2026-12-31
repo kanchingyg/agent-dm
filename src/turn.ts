@@ -36,7 +36,6 @@ export function readDeadlineMs(wakeReadMs: number): number {
 }
 
 export type TurnPickInput = {
-  mentionedAgents: string[];
   stepOwner: string | null;
   /** A confirmed leader in the chat, when they can be woken. */
   leader: string | null;
@@ -47,11 +46,10 @@ export type TurnPickInput = {
   rotation: string[];
 };
 
-/** One agent per tier, then rotation. Mention tier is only used when callers pass explicit @agents. */
+/** One agent per tier: step owner, leader, area, rotation, then everyone. Each tier prefers the least loaded. */
 export function pickTurnAgent(input: TurnPickInput): { pick: string | null; candidates: string[] } {
   const pool = new Set(input.agents);
   const tiers: string[][] = [];
-  if (input.mentionedAgents.length) tiers.push(input.mentionedAgents);
   if (input.stepOwner && pool.has(input.stepOwner)) tiers.push([input.stepOwner]);
   if (input.leader && pool.has(input.leader)) tiers.push([input.leader]);
   const areaAgents = Object.entries(input.areas)

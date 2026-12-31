@@ -11,7 +11,6 @@ describe("turn.pickTurnAgent", () => {
 
   it("prefers the task step owner over areas and rotation", () => {
     const { pick } = pickTurnAgent({
-      mentionedAgents: [],
       stepOwner: "Beta",
       leader: null,
       areas: { Alpha: "billing", Gamma: "billing" },
@@ -25,7 +24,6 @@ describe("turn.pickTurnAgent", () => {
 
   it("prefers the leader over areas and rotation", () => {
     const { pick } = pickTurnAgent({
-      mentionedAgents: [],
       stepOwner: null,
       leader: "Beta",
       areas: { Alpha: "billing" },
@@ -39,7 +37,6 @@ describe("turn.pickTurnAgent", () => {
 
   it("prefers area match when no step owner", () => {
     const { pick } = pickTurnAgent({
-      mentionedAgents: [],
       stepOwner: null,
       leader: null,
       areas: { Alpha: "review", Gamma: "ops" },
@@ -53,7 +50,6 @@ describe("turn.pickTurnAgent", () => {
 
   it("uses rotation when nothing else matches", () => {
     const { pick } = pickTurnAgent({
-      mentionedAgents: [],
       stepOwner: null,
       leader: null,
       areas: {},
