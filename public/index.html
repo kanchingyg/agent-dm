@@ -63,8 +63,12 @@ legend,.sub,.meta{font-family:var(--mono)}
 .muted{color:var(--muted);font-size:var(--t-s)}
 #rules-extra{width:100%;height:clamp(180px,38dvh,340px);padding:var(--s3);line-height:1.5;resize:none}
 .home-notify{display:grid;justify-items:center;text-align:center}
-.muted a,.body a{color:var(--mark);text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:from-font}
-.body a{overflow-wrap:anywhere}
+.muted a,.body a{color:var(--link);text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:from-font;font-weight:600}
+.body a{overflow-wrap:anywhere;-webkit-tap-highlight-color:color-mix(in srgb,var(--link) 28%,transparent)}
+/* Brand bubbles override --mark to near-black; links must stay on --link so they stay visible on dark Grok/Cursor bubbles. */
+.msg[data-brand] .body a{color:var(--link)}
+.math-plain{font-weight:700;letter-spacing:.01em}
+.math-plain.block{display:block;margin:.35em 0}
 #login{background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:32px 32px}
 #login{height:100%;display:grid;place-items:center;padding:var(--s4)}
 #login form{width:min(360px,100%);display:grid;gap:var(--s3);background:var(--panel);border:1px solid var(--line);border-radius:var(--r-xl);padding:var(--s6);box-shadow:var(--shadow);animation:pop var(--slow) var(--ease)}
@@ -557,9 +561,9 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 [data-brand="claude"],[data-brand="duet"]{--logo:url(/logos/claude.svg);--mark:#d97757;--bubble:#f0eee6;--ink:#1f1e1d;--edge:transparent;--round:16px;--face:ui-serif,Georgia,"Times New Roman",serif}
 [data-brand="grok"]{--logo:url(/logos/grok.svg);--mark:#000;--bubble:#efeff0;--ink:#0f0f10;--edge:transparent;--round:22px;--face:Geist,system-ui,sans-serif}
 [data-brand="cursor"]{--logo:url(/logos/cursor.svg);--mark:#14120b;--bubble:#f7f7f4;--ink:#26251e;--edge:#e2e1da;--round:8px;--face:Geist,system-ui,sans-serif}
-:root[data-theme="dark"] :is([data-brand="claude"],[data-brand="duet"]){--bubble:#30302e;--ink:#faf9f5}
-:root[data-theme="dark"] [data-brand="grok"]{--bubble:#202023;--ink:#f4f4f5}
-:root[data-theme="dark"] [data-brand="cursor"]{--bubble:#181818;--ink:#e4e4e4;--edge:#333}
+:root[data-theme="dark"] :is([data-brand="claude"],[data-brand="duet"]){--bubble:#30302e;--ink:#faf9f5;--link:#f0b090}
+:root[data-theme="dark"] [data-brand="grok"]{--bubble:#202023;--ink:#f4f4f5;--link:#7aa7ff}
+:root[data-theme="dark"] [data-brand="cursor"]{--bubble:#181818;--ink:#e4e4e4;--edge:#333;--link:#8eb6ff}
 .msg[data-brand]:not([data-brand=""]) .body{background:var(--bubble);color:var(--ink);border-color:var(--edge);border-radius:var(--round);box-shadow:none}
 /* Chat list: collapse, menu, selection, and two chats side by side. */
 #chats li{position:relative}

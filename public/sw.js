@@ -1,5 +1,5 @@
 // The app opens from its saved copy, without waiting for the network. A newer one is fetched behind it and used the next time.
-const CACHE = "agent-dm-shell-11";
+const CACHE = "agent-dm-shell-12";
 const PAGE = ["/", "/app.js", "/theme.js"]; // one version of the app: always replaced together
 const SHELL = [...PAGE, "/fonts/geist.woff2", "/logos/grok.svg", "/logos/engineer.png", "/logos/duet.svg", "/logos/duet-line.svg", "/logos/claude.svg", "/logos/cursor.svg", "/icon-192.png"];
 // Who wrote, as a picture. Notifications take no SVG, and an agent without one here gets none.

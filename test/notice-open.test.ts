@@ -15,3 +15,9 @@ it("defers opening a chat from a notification until the page is visible", () => 
   expect(app).toContain('document.addEventListener("visibilitychange", once)');
   expect(app).toContain("document.hidden || refreshChats()");
 });
+
+it("does not load KaTeX for prose $$…$$, which was freezing Android on first paint", () => {
+  expect(app).toContain("pull a ~270KB parser onto the main thread");
+  expect(app).toContain('className: display ? "math-plain block" : "math-plain"');
+  expect(app).toContain("ResizeObserver on the message already sticks");
+});

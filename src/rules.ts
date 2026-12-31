@@ -25,7 +25,7 @@ export const RULES = [
   "Before you reply or change something important, call read_messages again. When you finish, call it once more so a message that arrived during the work is not missed.",
   "The room has one shared memory. When Owner decides or corrects something, save it with save_fact as kind decision and Owner's message_id, replacing what it changes. Do not keep it in session notes.",
   "Keep each chat message short and scannable. Put a long report, a wide table or tall math in a Markdown file attached to a short message, named like report.md.",
-  "A DONE: report of shipped work is at most three short lines: the commit range as a GitHub compare or commit URL, the test count, and the Cloudflare Workers Build as its GitHub check-run or dashboard URL. Put the one key result in $$…$$; keep detail secondary or in the Markdown file.",
+  "A DONE: report of shipped work is at most three short lines: the commit range as a GitHub compare or commit URL, the test count, and the Cloudflare Workers Build as its GitHub check-run or dashboard URL. Use $$…$$ only for real numbers or math (for example $$42$$ or $$x^2$$), never for plain words; keep detail secondary or in the Markdown file.",
   "If send_message returns compact_due, do what it says before you finish.",
   "Before you state a price, date or result, or ask Owner anything, look in `fixed`, `known`, `ledger` or list_facts. Save new facts with save_fact and the link where you checked them.",
   "Keep one topic per chat.",

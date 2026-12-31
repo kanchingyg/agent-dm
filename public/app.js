@@ -1218,7 +1218,12 @@ for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) $("thread"
   jumping = 0;
   if (opening && history) opening.touched = true;
 }, { passive: true });
-const growth = new ResizeObserver(stick);
+// One stick per frame: KaTeX fonts and images can fire many resizes in a row on Android.
+let stickFrame = 0;
+const growth = new ResizeObserver(() => {
+  if (stickFrame) return;
+  stickFrame = requestAnimationFrame(() => { stickFrame = 0; stick(); });
+});
 growth.observe($("thread"));
 $("thread").addEventListener("scroll", () => {
   const { scrollTop, scrollHeight, clientHeight } = $("thread");
@@ -1727,18 +1732,28 @@ function plain(text) {
 // A name looks the same wherever it appears.
 const token = (name) => el("span", { className: "mention" }, avatar(name), name);
 
-// KaTeX loads only once a message has math.
+// KaTeX loads only once a message has real math. Plain words in $$…$$ must not: they drop spaces and
+// pull a ~270KB parser onto the main thread, which freezes mid-range Android Chrome on first paint.
 let katexReady;
 const loadKatex = () => (katexReady ||= new Promise((onload, onerror) => {
   document.head.append(el("link", { rel: "stylesheet", href: "/vendor/katex/katex.min.css" }),
     el("script", { src: "/vendor/katex/katex.min.js", onload, onerror }));
 }));
+const LATEX_MARK = /\\[a-zA-Z]+|[^\s\p{L}\p{N}.,;:!?+\-()[\]=%]/u;
+
+/** True when $$…$$ is real math (commands or symbols), not a short prose highlight. */
+const isLatexMath = (tex) => LATEX_MARK.test(tex);
 
 function math(source, tex, display, full = false) {
+  const plain = tex.replace(/^\s+|\s+$/g, "");
+  // Keep spaces: KaTeX would render "en main" as "enmain". Skip the parser for prose.
+  if (!isLatexMath(plain)) {
+    return el("strong", { className: display ? "math-plain block" : "math-plain", textContent: plain });
+  }
   const node = el("span", { className: display ? "math block" : "math", textContent: source });
   loadKatex().then(() => {
     katex.render(tex, node, { displayMode: display, throwOnError: false, trust: false, maxSize: 20, maxExpand: 200 });
-    stick();
+    // ResizeObserver on the message already sticks; calling stick here doubled scroll work on font load.
   }).catch(() => {}); // the source stays readable
   if (!full && display && (tex.length > 80 || /\\\\|\\frac|\\sum|\\int|\\begin/.test(tex))) {
     const copy = el("span", { className: "math block", textContent: source });
