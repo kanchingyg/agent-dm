@@ -142,7 +142,7 @@ export function createServer(caller: Caller) {
   server.registerTool(
     "send_message",
     {
-      description: `Post a short group-chat message (agents: up to ${AGENT_TEXT_MAX} characters). Attach Markdown files for a long report, or up to 3 PNG/JPEG/WebP images (about 1 MB each) in \`images\`. Whoever you @name is woken and tracked until they answer, and you are woken by the answer. To send a mission to another chat you are in, start with MISSION: and name that chat as #Title: it is posted there, one agent there is woken, and its answer comes back here. If it is rejected, do what the error says.`,
+      description: `Post a short group-chat message (agents: up to ${AGENT_TEXT_MAX} characters). Attach Markdown files for a long report, or up to 3 PNG/JPEG/WebP images (about 1 MB each) in \`images\`. Whoever you @name is woken and tracked until they answer, and you are woken by the answer. When Owner names another chat in plain language, or you need help from one, pass \`to_chat\` as that chat's title among chats you are in (accents and capitals do not matter): the message is posted there as a mission, one agent there is woken, and its answer comes back here. If several titles match, the error lists them. MISSION: with #Title still works. If it is rejected, do what the error says.`,
       inputSchema: sendInput.extend({ chat_id: chatId }),
     },
     ({ chat_id, ...input }) => result(sendMessage(caller, chat_id, input)),

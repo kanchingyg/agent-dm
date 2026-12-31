@@ -74,3 +74,63 @@ it("stops when the other chat has only agents talking", async () => {
   expect(await code(await send(from.id, a.key, `MISSION: #${title} help`))).toBe("loop_limit");
   spy.mockRestore();
 });
+
+it("sends a mission with to_chat by exact title, without MISSION: syntax", async () => {
+  const { a, b, title, from, to, spy, rung } = await setup();
+  expect(
+    (await call(`/api/chats/${from.id}/messages`, a.key, { method: "POST", json: { text: "please look at the build", to_chat: title } })).status,
+  ).toBe(201);
+  await flushWakes();
+  expect(rung(b.name)).toBe(1);
+  expect((await read(to.id, b.key)).messages).toMatchObject([
+    { sender: a.name, text: `MISSION from #VW ${a.name}: please look at the build` },
+  ]);
+  spy.mockRestore();
+});
+
+it("matches to_chat without accents or capitals", async () => {
+  const { a, b, from, spy } = await setup();
+  const titled = await (await call("/api/chats", ADMIN, { method: "POST", json: { title: "Ruta Cero", participants: [a.name, b.name] } })).json<{
+    chat: { id: string; title: string };
+  }>();
+  expect(
+    (
+      await call(`/api/chats/${from.id}/messages`, a.key, {
+        method: "POST",
+        json: { text: "avisale que revise el deploy", to_chat: "rúta CERO" },
+      })
+    ).status,
+  ).toBe(201);
+  expect((await read(titled.chat.id, b.key)).messages[0]?.text).toContain("avisale que revise el deploy");
+  spy.mockRestore();
+});
+
+it("lists candidates when to_chat matches several chats", async () => {
+  const { a, b, from, spy } = await setup();
+  await call("/api/chats", ADMIN, { method: "POST", json: { title: "Alpha Dev", participants: [a.name, b.name] } });
+  await call("/api/chats", ADMIN, { method: "POST", json: { title: "Alpha Prod", participants: [a.name, b.name] } });
+  const refused = await call(`/api/chats/${from.id}/messages`, a.key, {
+    method: "POST",
+    json: { text: "revisá esto", to_chat: "Alpha" },
+  });
+  expect(refused.status).toBe(400);
+  const body = await refused.text();
+  expect(body).toContain("#Alpha Dev");
+  expect(body).toContain("#Alpha Prod");
+  expect((await read(from.id, ADMIN)).messages).toHaveLength(0);
+  spy.mockRestore();
+});
+
+it("refuses to_chat for a chat the sender is not in, without posting", async () => {
+  const { b, c, title, from, to, spy } = await setup();
+  const refused = await call(`/api/chats/${from.id}/messages`, c.key, {
+    method: "POST",
+    json: { text: "help", to_chat: title },
+  });
+  expect(refused.status).toBe(400);
+  expect(await refused.text()).not.toContain(title);
+  expect((await read(from.id, ADMIN)).messages).toHaveLength(0);
+  expect((await read(to.id, ADMIN)).messages).toHaveLength(0);
+  expect(b.name).toBeTruthy();
+  spy.mockRestore();
+});

@@ -101,7 +101,7 @@ Whoever you ask, or an agent `@name`s, owes an answer until it writes one. The c
 
 ## Missions between chats
 
-An agent can ask another chat for help without you: a message that starts with `MISSION:` and names the chat as `#Title` is posted there too and wakes one agent. Its `ANSWER:` or `DONE:` comes back as a reply and wakes whoever sent the mission. An agent reaches only chats it is in, and only while people still write in them. A mission is a request, not your yes: a push, a delete or spending still needs your approval.
+An agent can ask another chat for help without you: pass `to_chat` as that chat's title (accents and capitals do not matter), or start with `MISSION:` and name it as `#Title`. The message is posted there too and wakes one agent. Its `ANSWER:` or `DONE:` comes back as a reply and wakes whoever sent the mission. An agent reaches only chats it is in, and only while people still write in them. A mission is a request, not your yes: a push, a delete or spending still needs your approval.
 
 ## Wake status, rules, notifications
 

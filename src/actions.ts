@@ -18,7 +18,7 @@ function iconGate(caller: Caller) {
   if (caller.seat?.role === "guest") throw new ApiError(403, "forbidden", "Guests cannot change icons.");
 }
 import { RULES, RULES_TAIL } from "./rules";
-import { type Hit, HITS_MAX, type searchInput, words } from "./search";
+import { fold, type Hit, HITS_MAX, type searchInput, words } from "./search";
 
 export type Caller = { name: string; kind: Kind; owner: boolean; seat?: Seat | null };
 
@@ -72,6 +72,15 @@ export const sendInput = z.object({
   images: z.array(imageInput).max(IMAGES_MAX).optional().describe("PNG, JPEG, or WebP charts and screenshots as base64, up to 1 MB each"),
   approval: approvalInput.optional().describe("Shows Owner this message with Yes and No buttons. The answer arrives as a message from Owner and wakes you. It covers this action once."),
   client_id: z.string().trim().min(1).max(100).optional().describe("Any id you choose for this message. Sending again with the same client_id within a day returns the first message and wakes nobody again"),
+  to_chat: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe(
+      "Title of another chat you are in: sends this message there as a mission. Matched without accents or capitals; if several fit, the error lists them so you ask which. Prefer this when Owner names a chat in plain language.",
+    ),
 });
 /** Text may be empty when there are images or Markdown files. */
 export const captionInput = z.object({ text: messageText.default(""), reply_to: replyTo, client_id: sendInput.shape.client_id });
@@ -325,7 +334,10 @@ export async function sendMessage(
     throw new ApiError(429, "rate_limited", "Too many messages, so wait a minute and try again.");
   }
   const chat = await chatFor(caller, chatId);
-  const mission = caller.kind === "agent" && !caller.seat && !ask && MISSION.test(text) ? await missionTo(caller, chatId, text) : null;
+  const mission =
+    caller.kind === "agent" && !caller.seat && !ask && (input.to_chat || MISSION.test(text))
+      ? await missionTo(caller, chatId, text, input.to_chat)
+      : null;
   const names = [...((await directory().listChats(null)).find((row) => row.id === chatId)?.participants ?? []), "Owner"];
   if (caller.kind === "agent" && !caller.seat && !ask && /^\s*QUESTION\b/i.test(text) && !mentioned(text, names).some((name) => name !== "Owner")) await checkMemory(caller, chatId, text);
   // Old connectors may not list finish_step yet, so a DONE: to the task's message also finishes the sender's step.
@@ -373,13 +385,46 @@ export async function sendMessage(
 const MISSION = /^\s*MISSION\s*:/i;
 const SETTLES = /^\s*(ANSWER|DONE)\b\s*:?/i;
 
-/** The one chat a mission names with #. Only chats the sender is in, so a mission opens no new access. */
-async function missionTo(caller: Caller, chatId: string, text: string): Promise<Chat> {
+/** Titles among chats the caller can see, for mission errors. Never names a chat they are not in. */
+const yours = (chats: Chat[]) => [...new Set(chats.map((c) => `#${c.title}`))].join(", ") || "none, so ask Owner to add you to it";
+
+/**
+ * One chat whose title matches a query without accents or capitals.
+ * Exact fold wins; otherwise the title contains the query, or the query contains a title of 3+ characters.
+ */
+export function matchChats<T extends { title: string }>(chats: T[], query: string): T[] {
+  const q = fold(query).trim();
+  if (!q) return [];
+  const exact = chats.filter((c) => fold(c.title) === q);
+  if (exact.length) return exact;
+  return chats.filter((c) => {
+    const t = fold(c.title);
+    return t.includes(q) || (t.length >= 3 && q.includes(t));
+  });
+}
+
+/** The one other chat a mission targets. Only chats the sender is in, so a mission opens no new access. */
+async function missionTo(caller: Caller, chatId: string, text: string, toChat?: string): Promise<Chat> {
   const others = (await directory().listChats(caller.name)).filter((c) => c.id !== chatId && !c.archived);
-  const named = linkedTitles(text, others.map((c) => c.title));
-  const [to, second] = others.filter((c) => named.includes(c.title));
+  const matched = toChat
+    ? matchChats(others, toChat)
+    : others.filter((c) => linkedTitles(text, others.map((row) => row.title)).includes(c.title));
+  const [to, second] = matched;
+  if (toChat && matched.length > 1) {
+    throw new ApiError(
+      400,
+      "invalid_request",
+      `Not sent: several chats match that title: ${matched.map((c) => `#${c.title}`).join(", ")}. Name one exactly in to_chat, or ask Owner which.`,
+    );
+  }
   if (!to || second) {
-    throw new ApiError(400, "invalid_request", `Not sent: a mission names exactly one other chat you are in, as #Title. Yours: ${[...new Set(others.map((c) => `#${c.title}`))].join(", ") || "none, so ask Owner to add you to it"}.`);
+    throw new ApiError(
+      400,
+      "invalid_request",
+      toChat
+        ? `Not sent: no other chat you are in matches that title. Yours: ${yours(others)}.`
+        : `Not sent: a mission names exactly one other chat you are in, as #Title. Yours: ${yours(others)}.`,
+    );
   }
   if (!(await wakeable(to.id)).some((name) => name !== caller.name)) throw new ApiError(409, "nobody_there", `Not sent: no other agent in #${to.title} can be woken, so tell Owner here.`);
   if (await chatObject(to.id).looping()) throw new ApiError(409, "loop_limit", `Not sent: the last ${LOOP_LIMIT} messages in #${to.title} are all from agents, so wait for Owner.`);
