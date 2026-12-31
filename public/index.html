@@ -245,6 +245,9 @@ code{display:block;margin-top:var(--s1);max-height:96px;overflow-y:auto;padding:
 main{flex:1;min-width:0;display:flex;flex-direction:column;container-type:inline-size;position:relative;isolation:isolate;overflow:clip;--head:64px}
 /* Not inherited, so a taller message bar does not restyle the messages. */
 @property --dock{syntax:"<length>";inherits:false;initial-value:100px}
+/* Not inherited either: a moving pointer must not restyle the icons inside the glass, which flicker in Safari. */
+@property --mx{syntax:"<length-percentage>";inherits:false;initial-value:50%}
+@property --my{syntax:"<length-percentage>";inherits:false;initial-value:-60%}
 main::before{content:"";position:absolute;inset:-25%;pointer-events:none;background:radial-gradient(34% 30% at 28% 26%,var(--aura1),transparent 70%),radial-gradient(30% 36% at 76% 70%,var(--aura2),transparent 70%)}
 header,.bar,dialog,#login form{background-color:color-mix(in srgb,var(--panel) 90%,transparent);background-image:radial-gradient(240px circle at var(--mx,50%) var(--my,-60%),var(--sheen),transparent 62%);-webkit-backdrop-filter:blur(20px) saturate(1.7);backdrop-filter:blur(20px) saturate(1.7);border:1px solid color-mix(in srgb,var(--fg) 11%,transparent);box-shadow:inset 0 1px 0 var(--shine),var(--shadow)}
 /* A flat bar from edge to edge, as tall as the row over the chat list, so both line up across panes. */
@@ -455,6 +458,8 @@ header .who.tagged::before{transform:none}
 .who.silent .avatar{outline:2px solid var(--err);outline-offset:1px}
 .who.pinged{color:var(--fg)}
 .who.pinged .avatar{animation:ping 1.3s ease-out infinite}
+/* Its own layer, so the light moving over the header does not repaint the faces. */
+header .who .avatar{will-change:transform}
 .who.busy .avatar,.more-who.busy{animation:busy 1.18s ease-in-out infinite;will-change:transform}
 @keyframes ping{from{box-shadow:0 0 0 0 var(--mark)}to{box-shadow:0 0 0 7px transparent}}
 a.button{display:inline-flex;align-items:center;justify-content:center;height:var(--h);border-radius:var(--r-s);background:var(--accent);color:var(--on-accent);font-weight:500;text-decoration:none}

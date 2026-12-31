@@ -3842,7 +3842,7 @@ addEventListener("pointermove", (e) => {
   if (sheen) return;
   sheen = requestAnimationFrame(() => {
     sheen = 0;
-    const glass = sheenTarget?.closest?.("header, .bar, dialog, #login form");
+    const glass = sheenTarget?.closest?.("header, .bar, dialog:not(.pop), #login form");
     if (!glass) return;
     const box = glass.getBoundingClientRect();
     glass.style.setProperty("--mx", sheenX - box.left + "px");
