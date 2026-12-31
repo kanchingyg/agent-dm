@@ -161,7 +161,7 @@ export async function showImages(caller: Caller, chats: { id: string; messages: 
     }),
   );
   const left = all.length > IMAGES_MAX ? `Only the newest ${IMAGES_MAX} of ${all.length} images are shown. ` : "";
-  const again = "To see a message's images again, call read_messages with `after` one below its id and `limit` 1.";
+  const again = "To see an image again, call read_image with its id.";
   return [...shown.flat(), { type: "text", text: left + again }];
 }
 

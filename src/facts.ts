@@ -111,7 +111,7 @@ const terms = (text: string) => new Set(fold(text).match(/[\p{L}\p{N}]{4,}/gu) ?
  * The entries closest to a text, by meaning and by shared words. Each alone misses some: numbers and names need the
  * words, other wording or another language needs the vector. Without a vector, words alone decide.
  */
-export function rank<T extends { text: string; vector: ArrayBuffer | null }>(rows: T[], text: string, vector: ArrayBuffer | null): (T & { similarity: number })[] {
+export function rank<T extends { text: string; vector: ArrayBuffer | null }>(rows: T[], text: string, vector: ArrayBuffer | null): (T & { similarity: number; score: number })[] {
   const own = rows.map((row) => terms(row.text));
   const wanted = [...terms(text)].map((word) => ({ word, weight: Math.log(1 + rows.length / (own.filter((set) => set.has(word)).length || Infinity)) }));
   const scored = rows.map((row, i) => ({
@@ -123,7 +123,8 @@ export function rank<T extends { text: string; vector: ArrayBuffer | null }>(row
     [...scored].sort((a, b) => value(b) - value(a)).forEach((s, place) => { if (value(s) > 0) s.score += 1 / (20 + place); });
   }
   // The sort is stable, so with nothing in common the order given (newest first) stays.
-  return scored.sort((a, b) => b.score - a.score).map((s) => s.row);
+  // `score` is 0 when a row has nothing in common with the text.
+  return scored.sort((a, b) => b.score - a.score).map((s) => ({ ...s.row, score: s.score }));
 }
 
 /** What the room knows that is closest to a text. With `min`, only entries at least that similar, which needs the model. `skip` holds ids already shown. */

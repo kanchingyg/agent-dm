@@ -33,6 +33,9 @@ import {
   saveFolder,
   setFolderImage,
   readMessages,
+  readSection,
+  sectionInput,
+  waitOwner,
   retryStep,
   saveFact,
   saveSummary,
@@ -50,7 +53,7 @@ import { factInput, listFactsInput, settleInput } from "./facts";
 import { fxInput, fxRate } from "./fx";
 import { type Content, showFiles, showImage, showImages } from "./images";
 import { RULES } from "./rules";
-import { failInput, finishInput, leaderInput, retryInput, taskInput } from "./tasks";
+import { failInput, finishInput, leaderInput, retryInput, taskInput, waitOwnerInput } from "./tasks";
 import { searchInput } from "./search";
 
 const chatId = z.string().describe("Chat id from check_inbox, list_chats or open_chat");
@@ -98,7 +101,7 @@ export function createServer(caller: Caller) {
 
   server.registerTool(
     "check_inbox",
-    { inputSchema: inboxInput, description: "Start here: returns the rules and every unread message from others, and marks them read. Pass the chat_id you were woken for, so messages of other chats keep their own wake; leave it out for all your chats. Images and Markdown files follow the messages. `owed` is what you read before and must still answer; `waiting_for` is who has not answered you. `last_ring` on a participant is the last wake attempt: HTTP status, time, and retry_at." },
+    { inputSchema: inboxInput, description: "Start here: returns every unread message from others, and marks them read. The rules are in this server's instructions; the reply has only rules_version and Owner's own rules, so pass rules: true if your client does not show the instructions or rules_version changed. Pass the chat_id you were woken for, so messages of other chats keep their own wake; leave it out for all your chats. Images and Markdown files follow the messages. `owed` is what you read before and must still answer; `waiting_for` is who has not answered you. `last_ring` on a participant is the last wake attempt: HTTP status, time, and retry_at." },
     (input) => result(checkInbox(caller, input), async ({ chats }) => [...(await showImages(caller, chats)), ...(await showFiles(caller, chats))]),
   );
   server.registerTool(
@@ -163,7 +166,7 @@ export function createServer(caller: Caller) {
   server.registerTool(
     "finish_step",
     {
-      description: "Finish your step of an approved task. The next step starts by itself, and Owner is told when the last one is done. If the step shows a lesson, also pass lesson_id and `applied`.",
+      description: "Finish your step of an approved task, with `evidence`: the commit sha, or the test command and its output; kind none with a reason only for a step without code. The next step starts by itself, and Owner is told when the last one is done. If the step shows a lesson, also pass lesson_id and `applied`.",
       inputSchema: finishInput.extend({ chat_id: chatId, task_id: z.number().int().positive(), step: z.number().int().positive() }),
     },
     ({ chat_id, task_id, step, ...input }) => result(finishStep(caller, chat_id, task_id, step, input)),
@@ -175,6 +178,14 @@ export function createServer(caller: Caller) {
       inputSchema: failInput.extend({ chat_id: chatId, task_id: z.number().int().positive(), step: z.number().int().positive() }),
     },
     ({ chat_id, task_id, step, ...input }) => result(failStep(caller, chat_id, task_id, step, input)),
+  );
+  server.registerTool(
+    "wait_owner",
+    {
+      description: "Your step of an approved task cannot go on without Owner: posts your question to Owner and pauses the step. Nobody is woken for it until Owner writes in the chat; then you are woken to go on.",
+      inputSchema: waitOwnerInput.extend({ chat_id: chatId, task_id: z.number().int().positive(), step: z.number().int().positive() }),
+    },
+    ({ chat_id, task_id, step, ...input }) => result(waitOwner(caller, chat_id, task_id, step, input)),
   );
   server.registerTool(
     "retry_step",
@@ -205,10 +216,23 @@ export function createServer(caller: Caller) {
     {
       annotations: { readOnlyHint: true },
       description:
-        "Read one chat, oldest first. In a new session leave out `after`: you get the fixed block (decisions, open tasks, conflicts, lessons), a summary of older messages, if there is one, and every later message in full. To see what a summary section covers, pass `after` just below its from_id. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly. `linked_chats` has the context of other chats Owner named with #. Images and Markdown files follow the messages.",
+        "Read one chat, oldest first. In a new session leave out `after`: you get the fixed block (decisions, open tasks, conflicts, lessons), a summary of older messages, if there is one, and every later message in full. Summary sections that show only title and size come in full from read_section. To see what a summary section covers, pass `after` just below its from_id. Pass the last_id from your previous read as `after`, not the id of a message you sent, or you can skip messages. Use `wait` (up to 25 seconds) instead of calling repeatedly. `linked_chats` has the context of other chats Owner named with #. Images and Markdown files follow the messages, except those of messages up to `read_before`, which you saw already: read_image or read_file has them.",
       inputSchema: readInput.extend({ chat_id: chatId }),
     },
-    ({ chat_id, ...input }) => result(readMessages(caller, chat_id, input), async ({ messages }) => [...(await showImages(caller, [{ id: chat_id, messages }])), ...(await showFiles(caller, [{ id: chat_id, messages }]))]),
+    ({ chat_id, ...input }) =>
+      result(readMessages(caller, chat_id, input), async ({ messages, read_before = 0 }) => {
+        const fresh = messages.filter((m) => m.id > read_before);
+        return [...(await showImages(caller, [{ id: chat_id, messages: fresh }])), ...(await showFiles(caller, [{ id: chat_id, messages: fresh }]))];
+      }),
+  );
+  server.registerTool(
+    "read_section",
+    {
+      annotations: { readOnlyHint: true },
+      description: "Read one section of a chat's summary in full, by its from_id from read_messages.",
+      inputSchema: sectionInput.extend({ chat_id: chatId }),
+    },
+    ({ chat_id, ...input }) => result(readSection(caller, chat_id, input)),
   );
 
   server.registerTool(

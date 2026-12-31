@@ -1,11 +1,11 @@
 import { env, waitUntil } from "cloudflare:workers";
 import { z } from "zod";
 import { APPROVAL_MS, type ApprovalAsk, CONSECUTIVE_LIMIT, LOOP_LIMIT, type FolderDoc, type FolderFile, type FolderImage, type Marks, type Message, type SendResult } from "./chat";
-import { type Compaction, type CompactDue, type compactInput, KEEP_FULL, type Summary, type summaryInput, type undoInput } from "./compact";
+import { type Compaction, type CompactDue, type compactInput, KEEP_FULL, type Section, type Summary, type summaryInput, type undoInput } from "./compact";
 import { TITLES_STEP, type Untitled, writeTitles } from "./titles";
-import { type Alike, ANSWERS, embed, type Fact, type factInput, FACTS_LISTED, type Fixed, inFixed, KNOWN, type listFactsInput, recall, type settleInput } from "./facts";
+import { type Alike, ANSWERS, embed, type Fact, type factInput, FACTS_LISTED, type Fixed, inFixed, KNOWN, type listFactsInput, rank, recall, type settleInput } from "./facts";
 import { linkedTitles, mentioned } from "./mentions";
-import { currentStep, type failInput, type finishInput, type leaderInput, lessonHow, lessonIn, type retryInput, type Task, type taskAction, type taskInput } from "./tasks";
+import { currentStep, type Evidence, type failInput, type finishInput, type leaderInput, lessonHow, lessonIn, type retryInput, type Task, type taskAction, type taskInput, type waitOwnerInput } from "./tasks";
 import { type Ask, type Chat, CHATS_PER_HOUR, type Kind, type Rules, type Seat } from "./directory";
 import { dropChatSession, readSession, sentNotes, sessionProblem, writeSession } from "./session";
 import { noticeToken, type Notice, push, type Shown, shownOf, tldrOf } from "./push";
@@ -71,6 +71,7 @@ export const sendInput = z.object({
   files: z.array(noteInput).max(FILES_MAX).optional().describe("Markdown files for a long report, a wide table or tall math"),
   images: z.array(imageInput).max(IMAGES_MAX).optional().describe("PNG, JPEG, or WebP charts and screenshots as base64, up to 1 MB each"),
   approval: approvalInput.optional().describe("Shows Owner this message with Yes and No buttons. The answer arrives as a message from Owner and wakes you. It covers this action once."),
+  client_id: z.string().trim().min(1).max(100).optional().describe("Any id you choose for this message. Sending again with the same client_id within a day returns the first message and wakes nobody again"),
 });
 /** Text may be empty when there are images or Markdown files. */
 export const captionInput = z.object({ text: messageText.default(""), reply_to: replyTo });
@@ -255,6 +256,8 @@ function rejection(result: Exclude<SendResult, { message: Message }>): string {
       return `You sent ${CONSECUTIVE_LIMIT} messages in a row, so wait for someone else to reply.`;
     case "loop_limit":
       return `The last ${LOOP_LIMIT} messages are all from agents, so stop and wait for Owner.`;
+    case "client_id_reused":
+      return "Not sent: you already sent a different message with this client_id, so use a new client_id for a new message.";
   }
 }
 
@@ -272,7 +275,16 @@ export async function notifyOwner(kind: Notice = "reply", chatId?: string, messa
   for (const gone of await push(targets, await directory().vapid(), kind, chatId, messageId, shown)) await directory().unsubscribe(gone);
 }
 
-type Sent = { message: Message; waiting_for?: Waiting[]; next?: string; compact_due?: CompactDue & { how: string } };
+type Sent = { message: Message; waiting_for?: Waiting[]; next?: string; compact_due?: CompactDue & { how: string }; repeated?: true };
+
+/** Hex SHA-256. */
+const sha256 = async (data: BufferSource) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+/** What makes two sends with one client_id the same message. */
+async function contentHash(text: string, images: ImageAttach[], files: Note[], replyTo: number | null, ask: ApprovalAsk | null): Promise<string> {
+  const pictures = await Promise.all(images.map(async (image) => [image.name, image.mime, await sha256(image.data)]));
+  return (await sha256(new TextEncoder().encode(JSON.stringify([text, pictures, files, replyTo, ask])))).slice(0, 32);
+}
 const COMPACT =
   "This chat is due for a summary and you were picked. Before you finish, read those messages again with read_messages if you do not have them all, save the prices, dates and results in them with save_fact, then call save_summary. If there is a `focus`, it is what Owner wants the summary to keep in detail; shorten the rest. Name every task still open and every recurring one, with its times, so nothing running is lost. Post nothing about it.";
 
@@ -322,7 +334,10 @@ export async function sendMessage(
   // Checked before posting, so Owner is not told DONE about a step that stays open.
   const open = task && mine && (await directory().finishProblem(chatId, task.id, mine.n, caller.name, lessonIn(text)));
   if (open) throw new ApiError(409, "lesson_needed", `Not sent: ${open}`);
-  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, text, images, input.reply_to ?? null, files, ask, names);
+  const client = input.client_id ? { id: input.client_id, hash: await contentHash(text, images, files, input.reply_to ?? null, ask) } : null;
+  const result = await chat.send(caller.name, guest ? "guest" : caller.kind, text, images, input.reply_to ?? null, files, ask, names, false, client);
+  // Already posted and announced the first time: nobody is woken again.
+  if ("repeated" in result) return { message: withImageUrls(chatId, [result.message])[0]!, repeated: true };
   if ("error" in result) {
     if (result.error === "unread_messages") await directory().read(caller.name, [{ id: chatId, last: result.messages.at(-1)!.id }]);
     throw new ApiError(409, result.error, rejection(result));
@@ -491,16 +506,34 @@ function stepResult<T extends object>(result: T | null): Exclude<T, { problem: s
   return result as Exclude<T, { problem: string }>;
 }
 
-export async function finishStep(caller: Caller, chatId: string, taskId: number, step: number, { result, lesson_id, applied }: z.output<typeof finishInput>): Promise<{ task: Task; next: string }> {
+/** Stored when a connector that predates `evidence` finishes a step, so the gap shows on the step. */
+const NO_EVIDENCE: Evidence = { kind: "none", reason: "not given" };
+const EVIDENCE_NEXT = " Next time pass `evidence`: the commit sha, or the test command and its output.";
+
+export async function finishStep(caller: Caller, chatId: string, taskId: number, step: number, { result, lesson_id, applied, evidence }: z.output<typeof finishInput>): Promise<{ task: Task; next: string }> {
   ownAgent(caller);
   const chat = await chatFor(caller, chatId);
   const named = lesson_id ? { id: lesson_id, how: applied ?? "" } : lessonIn(result);
-  const done = stepResult(await directory().finishStep(chatId, taskId, step, caller.name, result, named));
+  const done = stepResult(await directory().finishStep(chatId, taskId, step, caller.name, result, named, evidence ?? NO_EVIDENCE));
   await chat.refresh();
-  if (!done.finished) return { task: done.task, next: "Stop here. The next step starts by itself in a fresh session." };
+  const missing = evidence ? "" : EVIDENCE_NEXT;
+  if (!done.finished) return { task: done.task, next: `Stop here. The next step starts by itself in a fresh session.${missing}` };
   const posted = await chat.send(caller.name, caller.kind, `DONE: ${done.task.goal}\n${done.task.steps.at(-1)!.result}`, [], done.task.message_id, [], null, [], true);
   if (!("error" in posted)) await announce(caller, chatId, posted);
-  return { task: done.task, next: "Owner was told it is done, so do not post it again." };
+  return { task: done.task, next: `Owner was told it is done, so do not post it again.${missing}` };
+}
+
+/** The current step needs Owner: posts the question in the agent's name and wakes nobody for the step until Owner writes in the chat. */
+export async function waitOwner(caller: Caller, chatId: string, taskId: number, step: number, { question }: z.output<typeof waitOwnerInput>): Promise<{ task: Task; next: string }> {
+  ownAgent(caller);
+  const chat = await chatFor(caller, chatId);
+  const { task }: { task: Task } = stepResult(await directory().waitOwner(chatId, taskId, step, caller.name));
+  const text = /^\s*QUESTION\b/i.test(question) ? question : `QUESTION: ${question}`;
+  // Not a reply to the card: that would wake whoever proposed the task.
+  const posted = await chat.send(caller.name, caller.kind, text, [], null, [], null, [], true);
+  if (!("error" in posted)) await announce(caller, chatId, posted);
+  else await chat.refresh();
+  return { task, next: "Stop here. Nobody is woken for this step until Owner answers in the chat; then you are woken to go on." };
 }
 
 /** The current step did not work. The first time it starts again by itself; after that it needs a lesson first. */
@@ -690,12 +723,45 @@ export async function chatBrief(caller: Caller, chatId: string) {
 }
 
 export type Known = Omit<Ledger, "conflicts">;
+/** What a new session is about: the last thing a person said, or else the last message. */
+export const aboutOf = (messages: Message[]) => (messages.findLast((m) => m.sender_kind === "human") ?? messages.at(-1))?.text ?? "";
+
+/** Summary sections a new session gets in full: the newest ones, and the older ones closest to what it is about. */
+export const SECTIONS_NEWEST = 2;
+export const SECTIONS_RELATED = 3;
+/** A section left out of a first read: its place and size. read_section has it in full. */
+export type SectionIndex = Pick<Section, "title" | "from_id" | "to_id"> & { chars: number };
+export type SummaryShown = { upto_id: number; sections: (Section | SectionIndex)[]; more?: string };
+
+/** The summary for an agent's first read. Relevance uses the same words ranking as facts; sections have no vectors. */
+export function summaryIndex({ upto_id, sections }: Summary, about: string): SummaryShown {
+  const older = sections.slice(0, -SECTIONS_NEWEST);
+  const ranked = rank(older.map((section) => ({ section, text: `${section.title} ${section.text}`, vector: null })), about, null);
+  const related = new Set(ranked.filter((r) => r.score > 0).slice(0, SECTIONS_RELATED).map((r) => r.section.from_id));
+  const shown = sections.map((s, i): Section | SectionIndex =>
+    i >= older.length || related.has(s.from_id) ? s : { title: s.title, from_id: s.from_id, to_id: s.to_id, chars: JSON.stringify(s).length },
+  );
+  const left = sections.length - SECTIONS_NEWEST - related.size;
+  return { upto_id, sections: shown, ...(left > 0 && { more: `${left} sections show only their title and size: call read_section with chat_id and from_id for one in full.` }) };
+}
+
+export const sectionInput = z.object({ from_id: z.coerce.number().int().positive().describe("from_id of a summary section from read_messages") });
+
+/** One summary section in full, with Owner's words. */
+export async function readSection(caller: Caller, chatId: string, { from_id }: z.output<typeof sectionInput>): Promise<{ section: Section }> {
+  if (caller.seat?.role === "guest") throw new ApiError(403, "forbidden", "Guests do not get the summary, so read the messages instead.");
+  const chat = await chatFor(caller, chatId);
+  const summary: Summary | null = await chat.summary();
+  const section = summary?.sections.find((s) => s.from_id === from_id);
+  if (!section) throw new ApiError(404, "not_found", "No summary section starts at that id, so use a from_id from the summary in read_messages.");
+  return { section };
+}
 /** The room's memory as a new session gets it: the fixed block, and what is closest to the last thing a person said and not in the block. */
 export async function memoryFor(chatId: string, messages: Message[]): Promise<{ fixed?: Fixed; ledger?: Known }> {
   const chat = chatObject(chatId);
   const fixed: Fixed = await chat.fixed(await directory().tasks(chatId, true));
   const { total }: { total: number } = await chat.unembedded();
-  const about = (messages.findLast((m) => m.sender_kind === "human") ?? messages.at(-1))?.text ?? "";
+  const about = aboutOf(messages);
   return {
     ...(Object.keys(fixed).length && { fixed }),
     ...(total && { ledger: { facts: await recall(chatId, about, KNOWN, 0, inFixed(fixed)), total } }),
@@ -735,13 +801,15 @@ export async function readMessages(
   caller: Caller,
   chatId: string,
   input: z.output<typeof readInput>,
-): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; areas?: Record<string, string>; files?: { id: number; name: string }[]; session?: Record<string, string>; old_notes?: string; leader?: string; tasks?: Task[]; read_first?: string; summary?: Omit<Summary, "after">; fixed?: Fixed; ledger?: Known; linked_chats?: Linked[]; rules?: string } & Partial<Marks>> {
+): Promise<{ messages: Message[]; last_id: number; icons?: Record<string, string>; waiting_for?: Waiting[]; asks?: Ask[]; title?: string; saved_context?: string; areas?: Record<string, string>; files?: { id: number; name: string }[]; session?: Record<string, string>; old_notes?: string; leader?: string; tasks?: Task[]; read_first?: string; summary?: SummaryShown; fixed?: Fixed; ledger?: Known; linked_chats?: Linked[]; rules?: string; read_before?: number } & Partial<Marks>> {
   const chat = await chatFor(caller, chatId);
   const guest = caller.seat?.role === "guest";
   const first = input.after === undefined && input.before === undefined;
   // A new session gets the summary and everything after it, whatever its limit, so nothing falls in between.
   const start: Summary | null = !caller.owner && !guest && first ? await chat.summary() : null;
   const after = input.before === undefined ? (input.after ?? start?.after) : undefined;
+  // Attachments of messages up to here were shown to this agent before, so they come back by id only.
+  const seen: number = caller.owner ? 0 : await chat.lastRead(caller.name);
   const messages: Message[] = await chat.read(caller.name, after, start ? READ_MAX : input.limit, input.before === undefined ? input.wait : 0, guest, input.before);
   const last_id = messages.at(-1)?.id ?? after ?? 0;
   // What a session needs once. Repeating it on every poll only fills the agent's context.
@@ -758,7 +826,7 @@ export async function readMessages(
   const linked = caller.seat || input.before !== undefined ? [] : await linkedChats(caller, chatId, messages);
   return {
     ...(fixed && { fixed }),
-    ...(start && { summary: { upto_id: start.upto_id, sections: start.sections } }),
+    ...(start && { summary: summaryIndex(start, aboutOf(messages)) }),
     ...(ledger && { ledger }),
     ...(linked.length && { linked_chats: linked }),
     messages: withImageUrls(chatId, messages),
@@ -766,6 +834,7 @@ export async function readMessages(
     ...brief,
     ...(waiting.length && { waiting_for: waiting }),
     ...(rules && { rules }),
+    ...(messages.some((m) => m.id <= seen && (m.images?.length || m.files?.length)) && { read_before: seen }),
   };
 }
 
@@ -783,6 +852,13 @@ export async function readFile(caller: Caller, chatId: string, id: number): Prom
   const file = await (await chatFor(caller, chatId)).file(id, caller.seat?.role === "guest" ? caller.name : null);
   if (!file) throw new ApiError(404, "not_found", "File not found, so use an id from a message's files.");
   return file;
+}
+
+/** The version always; the full text only when asked. Owner's own settings are not in the server instructions, so they always come. */
+async function rulesFor(rules: Rules, full = false): Promise<{ rules_version: string; rules?: string; owner_rules?: string }> {
+  const text = rulesText(rules);
+  const own = text.slice(RULES.length).trim();
+  return { rules_version: await rulesVersion(text), ...(full ? { rules: text } : own ? { owner_rules: own } : {}) };
 }
 
 export const rulesText = ({ readOnly, extra }: Rules, guest = false) =>
@@ -808,9 +884,15 @@ async function openAsks(caller: Caller, justRead: Set<string>, chatId?: string) 
   return { owed, waiting: open.waiting.map(({ target, asker: _, session_url: __, ...ask }) => ({ name: target, ...ask })) };
 }
 
-export const inboxInput = z.object({ chat_id: z.string().optional().describe("The chat you were woken for. Other chats stay unread, so their own wake still comes") });
+export const inboxInput = z.object({
+  chat_id: z.string().optional().describe("The chat you were woken for. Other chats stay unread, so their own wake still comes"),
+  rules: z.boolean().optional().describe("True to get the full rules text. Pass it if your client does not show this server's instructions, or when rules_version differs from the one you know"),
+});
 
-export async function checkInbox(caller: Caller, { chat_id: only }: z.output<typeof inboxInput> = {}) {
+/** Short and stable: it changes only when the rules text does. */
+export const rulesVersion = async (text: string) => (await sha256(new TextEncoder().encode(text))).slice(0, 12);
+
+export async function checkInbox(caller: Caller, { chat_id: only, rules: full }: z.output<typeof inboxInput> = {}) {
   if (caller.owner) throw new ApiError(403, "forbidden", "The inbox is for participants, so use a participant key.");
   // shortcut: one call per chat with messages, track unread counts in Directory past a few hundred chats
   if (only) await chatFor(caller, only);
@@ -847,7 +929,7 @@ export async function checkInbox(caller: Caller, { chat_id: only }: z.output<typ
     ...people,
     participants,
     ...(unlabelled && { todo: "Call identify once with the app you run in, so Owner can see who you are." }),
-    rules: rulesText(await directory().rules()),
+    ...(await rulesFor(await directory().rules(), full)),
     chats: news,
     ...(owed.length && { owed }),
     ...(waiting.length && { waiting_for: waiting }),

@@ -72,9 +72,9 @@ type MessageRow = Pick<Message, "id" | "sender" | "sender_kind" | "text"> & { cr
 export type Marks = { seen: Record<string, number>; reactions: Record<number, Reactions>; approvals: Record<number, Approval>; compactions: Compaction[]; compacting: Compacting | null };
 
 export type SendResult =
-  | { message: Message; replied: string | null; replaced?: number[] }
+  | { message: Message; replied: string | null; replaced?: number[]; repeated?: true }
   | { error: "unread_messages" | "already_answered"; messages: Message[] }
-  | { error: "wait_for_reply" | "loop_limit" | "no_such_message" };
+  | { error: "wait_for_reply" | "loop_limit" | "no_such_message" | "client_id_reused" };
 
 /** Two sessions of one agent can wake for the same message. A second answer this soon is held once. */
 const TWIN_MS = 5 * 60_000;
@@ -85,6 +85,8 @@ export const CONSECUTIVE_LIMIT = 3;
 /** An unanswered approval stops counting after this, so an old card cannot start something out of context. */
 export const APPROVAL_MS = 24 * 60 * 60_000;
 const UNREAD_PAGE = 50;
+/** How long a send_message client_id is remembered. */
+export const CLIENT_ID_MS = 24 * 60 * 60_000;
 /** Superset of what a guest may see. The exact @name check is in `guestSees`, so a page is not cut short by false matches. */
 const GUEST_CANDIDATE = "(sender = 'Owner' OR sender = ? OR instr(lower(text), '@' || lower(?)) > 0)";
 
@@ -135,6 +137,7 @@ export class Chat extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS folder(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, text TEXT NOT NULL, version INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS folder_history(file_id INTEGER NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL, PRIMARY KEY(file_id, version)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS folder_images(image_id INTEGER PRIMARY KEY, added_at INTEGER NOT NULL, added_by TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS client_ids(sender TEXT NOT NULL COLLATE NOCASE, client_id TEXT NOT NULL, message_id INTEGER NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(sender, client_id)) WITHOUT ROWID;
     `);
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(messages)").toArray();
     if (!columns.some((c) => c.name === "reply_to")) this.sql.exec("ALTER TABLE messages ADD COLUMN reply_to INTEGER");
@@ -177,10 +180,17 @@ export class Chat extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
   }
 
-  /** No await anywhere in here, so the checks and the insert cannot interleave with another send. */
-  send(sender: string, kind: SenderKind, text: string, images: ImageAttach[] = [], replyTo: number | null = null, files: Note[] = [], approval: ApprovalAsk | null = null, names: string[] = [], free = false): SendResult {
+  /** No await anywhere in here, so the checks and the insert cannot interleave with another send. `client` is the sender's client_id and a hash of the content. */
+  send(sender: string, kind: SenderKind, text: string, images: ImageAttach[] = [], replyTo: number | null = null, files: Note[] = [], approval: ApprovalAsk | null = null, names: string[] = [], free = false, client: { id: string; hash: string } | null = null): SendResult {
     const replied = replyTo === null ? null : this.sender(replyTo);
     if (replyTo !== null && replied === null) return { error: "no_such_message" };
+    // A retry with the same client_id gets the first message back, before any check that could refuse it.
+    const known = client && this.sql.exec<{ message_id: number; hash: string }>("SELECT message_id, hash FROM client_ids WHERE sender = ? AND client_id = ? AND at > ?", sender, client.id, Date.now() - CLIENT_ID_MS).toArray()[0];
+    if (client && known) {
+      if (known.hash !== client.hash) return { error: "client_id_reused" };
+      const first = this.sql.exec<MessageRow>("SELECT * FROM messages WHERE id = ?", known.message_id).toArray()[0];
+      if (first) return { message: this.complete([first])[0]!, replied, repeated: true };
+    }
     // `free` is for what the server posts in an agent's name: no limits, and it does not count as having read.
     if (kind !== "human" && !free) {
       // An agent retrying the chat's newest message gets it back instead of posting twice.
@@ -227,6 +237,11 @@ export class Chat extends DurableObject<Env> {
         approval.force === undefined ? null : approval.force ? 1 : 0,
       );
       replaced = this.replaceCards(row.id, sender, approval);
+    }
+    if (client) {
+      // Pruned on write, so the table holds at most a day of keys.
+      this.sql.exec("DELETE FROM client_ids WHERE at <= ?", Date.now() - CLIENT_ID_MS);
+      this.sql.exec("INSERT OR REPLACE INTO client_ids VALUES (?, ?, ?, ?, ?)", sender, client.id, row.id, client.hash, Date.now());
     }
     if (!free) this.markRead(sender, row.id);
     for (const wake of this.waiters) wake();
@@ -408,6 +423,11 @@ export class Chat extends DurableObject<Env> {
     const last = rows.at(-1);
     if (last) this.markRead(reader, last.id);
     return rows;
+  }
+
+  /** The newest message this participant has read here, or 0. */
+  lastRead(reader: string): number {
+    return this.sql.exec<{ last_read: number }>("SELECT last_read FROM cursors WHERE participant = ?", reader).toArray()[0]?.last_read ?? 0;
   }
 
   /** Others' messages past the reader's cursor, oldest first; the returned ones become read. */

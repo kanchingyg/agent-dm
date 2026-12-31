@@ -32,8 +32,16 @@ export const taskInput = z.object({
     .describe("In order. Each runs in its own fresh session, so make each one big enough to be worth a wake"),
   replaces: z.number().int().positive().optional().describe("Id of the task this new plan replaces"),
 });
+/** What shows a step is done. Only the shape is checked: the server has no repository access. */
+export const evidenceInput = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("commit"), sha: z.string().trim().regex(/^[0-9a-f]{7,40}$/i, "7 to 40 hex characters"), repo: line(200).optional().describe("owner/name") }),
+  z.object({ kind: z.literal("test"), command: line(300).describe("The command you ran"), output: line(1_000).describe("The lines of its output that show it passed") }),
+  z.object({ kind: z.literal("none"), reason: line(300).describe("Why this step has no commit or test, for example: research only") }),
+]);
+export type Evidence = z.output<typeof evidenceInput>;
 export const finishInput = z.object({
   result: line(1_500).describe("What came out: commit, link or file, and what the next step must know. The next session sees only this and the plan"),
+  evidence: evidenceInput.optional().describe("Required: the commit sha, or the test command and its output, that shows the step is done. Use kind none with a reason only for a step without code"),
   lesson_id: z.number().int().positive().optional().describe("Only when your step shows a lesson: its id"),
   applied: line(500).optional().describe("Only with lesson_id: how you applied that lesson"),
 });
@@ -44,6 +52,9 @@ export const failInput = z.object({
 export const retryInput = z.object({
   lesson_id: z.number().int().positive().describe("Id of the lesson from save_fact, saved with its message_id or source"),
   differently: line(300).describe("What the next session will do differently"),
+});
+export const waitOwnerInput = z.object({
+  question: line(1_000).describe("What you need from Owner. It is posted as QUESTION: in your name, and Owner's answer in the chat wakes you"),
 });
 export const taskAction = z.object({ action: z.enum(["stop", "retry"]) });
 export const leaderInput = z.object({ name: line(80).describe("Exact name of the agent"), why: line(200) });
@@ -58,9 +69,10 @@ export type Step = {
   title: string;
   done_when: string;
   who: string;
-  /** held: it failed twice and waits for a lesson. stalled: nobody answers, so only Owner can start it again. */
-  status: "todo" | "doing" | "held" | "done" | "stalled";
+  /** held: it failed twice and waits for a lesson. stalled: nobody answers, so only Owner can start it again. owner: waits for Owner's answer, and nobody is woken for it until then. */
+  status: "todo" | "doing" | "held" | "done" | "stalled" | "owner";
   result?: string;
+  evidence?: Evidence;
   session_url?: string;
   /** Bumped each time the step starts. fail_step must send this number. */
   attempt?: number;
@@ -85,6 +97,9 @@ export function lessonIn(text: string): Applied | undefined {
 export const lessonHow = (id: number, n: number) =>
   `Call save_fact with kind lesson: \`claim\` is what to avoid, \`value\` is why, and message_id or source (a link to the commit) proves it. If the room already has that lesson, use its id. Then call retry_step with task_id ${id}, step ${n}, that lesson_id and \`differently\`.`;
 
+export const evidenceText = (e: Evidence) =>
+  e.kind === "commit" ? `commit ${e.sha}${e.repo ? ` in ${e.repo}` : ""}` : e.kind === "test" ? `test ${e.command}: ${e.output}` : `none: ${e.reason}`;
+
 export const entryText = ({ id, status, claim, value, message_id, source }: Partial<Entry>) =>
   `#${id} (${status}) ${claim}: ${value}${message_id ? ` [message ${message_id}]` : ""}${source ? ` [${source}]` : ""}`;
 
@@ -92,6 +107,7 @@ function stepText(s: Step, of: number): string {
   const lines = [`step ${s.n} of ${of} [${s.status}] ${s.who}: ${s.title}. Done when: ${s.done_when}`];
   if (s.attempt && (s.status === "doing" || s.status === "held")) lines.push(`  attempt: ${s.attempt} (pass this to fail_step)`);
   if (s.result) lines.push(`  result: ${s.result}`);
+  if (s.evidence) lines.push(`  evidence: ${evidenceText(s.evidence)}`);
   if (s.status !== "done" && s.failures?.length) {
     lines.push(`  failures so far: ${s.failed}${s.recurred ? `, ${s.recurred} of them after a lesson` : ""}${s.failures.length < s.failed! ? `. The last ${s.failures.length}` : ""}:`);
     for (const f of s.failures) lines.push(`  - ${f.by}${f.after_lesson ? ` (after lesson #${f.after_lesson})` : ""}: ${f.reason}`);

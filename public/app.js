@@ -1864,7 +1864,7 @@ function paintTask(card, task) {
     delete card.dataset.task; // paints again, also after an error
     startPoll();
   };
-  const label = { todo: "", doing: "Working", held: "Waiting for a lesson", done: "Done", stalled: "No answer" };
+  const label = { todo: "", doing: "Working", held: "Waiting for a lesson", done: "Done", stalled: "No answer", owner: "Waiting for you" };
   const at = task.steps.findIndex((s) => s.status !== "todo" && s.status !== "done") + 1;
   const steps = task.steps.map((s) => el("li", { className: s.status },
     el("span", { textContent: s.title, title: "Done when: " + s.done_when }),

@@ -1,4 +1,4 @@
-import { type Caller, chatBrief, chatFor, directory, memoryFor, READ_DEFAULT, READ_MAX, rulesText } from "./actions";
+import { aboutOf, type Caller, chatBrief, chatFor, directory, memoryFor, READ_DEFAULT, READ_MAX, rulesText, summaryIndex } from "./actions";
 import type { Message } from "./chat";
 import { COMPACT_CHARS, COMPACT_MESSAGES, type Summary } from "./compact";
 import { IMAGES_MAX, showFiles } from "./images";
@@ -31,7 +31,7 @@ export async function contextSize(caller: Caller, chatId: string): Promise<Conte
   const parts: ContextSize["parts"] = [
     { name: "messages", chars: size(messages) },
     { name: "files", chars: files.reduce((sum, file) => sum + ("text" in file ? file.text.length : 0), 0) },
-    { name: "summary", chars: summary ? size({ upto_id: summary.upto_id, sections: summary.sections }) : 0 },
+    { name: "summary", chars: summary ? size(summaryIndex(summary, aboutOf(messages))) : 0 },
     { name: "fixed", chars: size(fixed) },
     { name: "memory", chars: size(ledger) },
     { name: "rules", chars: rulesText(rules).length },

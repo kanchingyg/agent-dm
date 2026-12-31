@@ -113,7 +113,7 @@ describe("images", () => {
     expect((await call(`/api/chats/${other.id}/images/${hidden!.id}`, key)).status).toBe(403);
   });
 
-  it("shows agents the newest three over MCP, and again on request", async () => {
+  it("shows agents the newest three over MCP, and again by id", async () => {
     const a = await participant();
     const chat = await open(a.key);
     const large = jpeg(300_000);
@@ -124,7 +124,13 @@ describe("images", () => {
     expect(shown).toHaveLength(3);
     expect(Uint8Array.from(atob(shown[0]!.data!), (c) => c.charCodeAt(0))).toEqual(large);
     expect(inbox.content.at(-1)!.text).toContain("newest 3 of 5");
+    expect(inbox.content.at(-1)!.text).toContain("read_image");
+    // Already shown once, so a later read lists them by id only.
     const again = await tool("/mcp", a.key, "read_messages", { chat_id: chat.id, after: 0, limit: 1 });
-    expect(again.content.filter((c) => c.type === "image")).toHaveLength(2);
+    expect(again.content.filter((c) => c.type === "image")).toHaveLength(0);
+    const listed = JSON.parse(again.content[0]!.text!) as { read_before: number; messages: { images: { id: number }[] }[] };
+    expect(listed.read_before).toBe(2);
+    const one = await tool("/mcp", a.key, "read_image", { chat_id: chat.id, image_id: listed.messages[0]!.images[0]!.id });
+    expect(one.content.filter((c) => c.type === "image")).toHaveLength(1);
   });
 });

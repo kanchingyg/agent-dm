@@ -3,7 +3,7 @@ import type { CompactDue } from "./compact";
 import { COMPACT_FIRST, LESSON_FIRST, type Ping, ring, type Ring, STEP_FIRST, type Wake } from "./doorbell";
 import { type Fact, type Fixed, inFixed, KNOWN, recall } from "./facts";
 import { readSession, sentNotes } from "./session";
-import { type Applied, currentStep, entryText, FAILURES_SHOWN, LESSON_MS, lessonHow, type Step, STEP_FAILS, STEP_MS, STEP_RINGS, type Task, type TaskPlan } from "./tasks";
+import { type Applied, currentStep, entryText, type Evidence, FAILURES_SHOWN, LESSON_MS, lessonHow, type Step, STEP_FAILS, STEP_MS, STEP_RINGS, type Task, type TaskPlan } from "./tasks";
 import { mentioned } from "./mentions";
 import { type AgentLoad, decayedTokens, pickTurnAgent, READ_DEADLINE_MAX_MS, readDeadlineMs } from "./turn";
 import { newVapid, push } from "./push";
@@ -102,7 +102,7 @@ export type Rules = { readOnly: boolean; extra: string };
 export const CHATS_PER_HOUR = 5;
 
 type TaskRow = Omit<Task, "steps"> & { chat_id: string; created_at: number };
-type StepRow = Pick<Step, "n" | "title" | "done_when" | "who" | "status"> & { result: string | null; session_url: string | null; lesson: number | null; differently: string | null; attempt: number };
+type StepRow = Pick<Step, "n" | "title" | "done_when" | "who" | "status"> & { result: string | null; session_url: string | null; lesson: number | null; differently: string | null; attempt: number; evidence: string | null };
 
 const SELECT_CHAT = `SELECT c.*,
   (SELECT json_group_array(participant) FROM members WHERE chat_id = c.id) AS participants,
@@ -173,6 +173,7 @@ export class Directory extends DurableObject<Env> {
     const stepCols = this.sql.exec<{ name: string }>("PRAGMA table_info(steps)").toArray();
     if (!stepCols.some((c) => c.name === "lesson")) this.sql.exec("ALTER TABLE steps ADD COLUMN lesson INTEGER");
     if (!stepCols.some((c) => c.name === "differently")) this.sql.exec("ALTER TABLE steps ADD COLUMN differently TEXT");
+    if (!stepCols.some((c) => c.name === "evidence")) this.sql.exec("ALTER TABLE steps ADD COLUMN evidence TEXT");
     if (!stepCols.some((c) => c.name === "attempt")) {
       this.sql.exec("ALTER TABLE steps ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0");
       // In-flight steps need a number agents can send once they are woken again.
@@ -826,17 +827,18 @@ export class Directory extends DurableObject<Env> {
   }
 
   private toTask({ chat_id: _, created_at: __, ...row }: TaskRow): Task {
-    const steps = this.sql.exec<StepRow>("SELECT n, title, done_when, who, status, result, session_url, lesson, differently, attempt FROM steps WHERE task_id = ? ORDER BY n", row.id).toArray();
+    const steps = this.sql.exec<StepRow>("SELECT n, title, done_when, who, status, result, session_url, lesson, differently, attempt, evidence FROM steps WHERE task_id = ? ORDER BY n", row.id).toArray();
     const failures = this.sql.exec<{ n: number; by: string; reason: string; at: number; lesson: number | null }>("SELECT n, by, reason, at, lesson FROM failures WHERE task_id = ? ORDER BY id", row.id).toArray();
     return {
       ...row,
-      steps: steps.map(({ result, session_url, lesson, differently, attempt, ...step }) => {
+      steps: steps.map(({ result, session_url, lesson, differently, attempt, evidence, ...step }) => {
         const failed = failures.filter((f) => f.n === step.n);
         const recurred = failed.filter((f) => f.lesson).length;
         return {
           ...step,
           ...(attempt && { attempt }),
           ...(result && { result }),
+          ...(evidence && { evidence: JSON.parse(evidence) as Evidence }),
           ...(session_url && { session_url }),
           ...(failed.length && {
             failed: failed.length,
@@ -923,7 +925,7 @@ export class Directory extends DurableObject<Env> {
   }
 
   /** Saves the result of the current step and starts the next one in a fresh session. */
-  async finishStep(chatId: string, id: number, n: number, who: string, result: string, applied?: Applied): Promise<{ task: Task; finished: boolean } | { problem: string } | null> {
+  async finishStep(chatId: string, id: number, n: number, who: string, result: string, applied?: Applied, evidence?: Evidence): Promise<{ task: Task; finished: boolean } | { problem: string } | null> {
     const before = this.current(chatId, id, n, who);
     const problem = await this.finishProblem(chatId, id, n, who, applied);
     if (problem) return { problem };
@@ -932,11 +934,32 @@ export class Directory extends DurableObject<Env> {
     if (!found || "problem" in found) return found;
     if (!before || "problem" in before || before.step.failed !== found.step.failed || before.step.lesson?.id !== found.step.lesson?.id) return { problem: `Step ${n} changed while you finished it, so read the task again.` };
     const used = (found.step.failed ?? 0) >= STEP_FAILS && applied && !result.includes(applied.how) ? `\nLESSON #${applied.id}: ${applied.how}` : "";
-    this.sql.exec("UPDATE steps SET status = 'done', result = ? WHERE task_id = ? AND n = ?", result + used, id, n);
+    this.sql.exec("UPDATE steps SET status = 'done', result = ?, evidence = ? WHERE task_id = ? AND n = ?", result + used, evidence ? JSON.stringify(evidence) : null, id, n);
     const finished = n === found.task.steps.length;
     if (finished) this.sql.exec("UPDATE tasks SET status = 'done' WHERE id = ?", id);
     else this.startStep(id, n + 1);
     return { task: this.task(chatId, id)!, finished };
+  }
+
+  /** The current step waits for Owner's answer: no ring starts or re-wakes it until Owner writes in the chat. */
+  waitOwner(chatId: string, id: number, n: number, who: string): { task: Task } | { problem: string } | null {
+    const found = this.current(chatId, id, n, who);
+    if (!found || "problem" in found) return found;
+    if (found.step.status !== "doing") return { problem: `Step ${n} is ${found.step.status}, so only a step in progress can wait for Owner.` };
+    this.sql.exec("UPDATE steps SET status = 'owner' WHERE task_id = ? AND n = ?", id, n);
+    return { task: this.task(chatId, id)! };
+  }
+
+  /** Owner wrote in the chat, so steps waiting for Owner go on. One ring counts as used, so a session that shows life is not started again. Returns who does each. */
+  private resumeForOwner(chatId: string): { task_id: number; n: number; who: string }[] {
+    return this.sql
+      .exec<{ task_id: number; n: number; who: string }>("UPDATE steps SET status = 'doing', rings = 1, ring_at = ? WHERE status = 'owner' AND task_id IN (SELECT id FROM tasks WHERE chat_id = ? AND status = 'active') RETURNING task_id, n, who", Date.now(), chatId)
+      .toArray();
+  }
+
+  /** True when one of this agent's steps in the chat waits for Owner. */
+  private waitsForOwner(chatId: string, name: string): boolean {
+    return this.sql.exec("SELECT 1 FROM steps s JOIN tasks t ON t.id = s.task_id WHERE t.chat_id = ? AND s.who = ? AND s.status = 'owner' AND t.status = 'active'", chatId, name).toArray().length > 0;
   }
 
   /** Records why the current step failed and starts it again, or holds it for a lesson. A lesson it had did not help, so it needs another. */
@@ -984,7 +1007,7 @@ export class Directory extends DurableObject<Env> {
   /** False means it is not open. */
   stopTask(chatId: string, id: number): boolean {
     const stopped = this.sql.exec("UPDATE tasks SET status = 'stopped' WHERE id = ? AND chat_id = ? AND status IN ('proposed', 'active') RETURNING id", id, chatId).toArray().length > 0;
-    if (stopped) this.sql.exec("UPDATE steps SET status = 'todo' WHERE task_id = ? AND status IN ('doing', 'held', 'stalled')", id);
+    if (stopped) this.sql.exec("UPDATE steps SET status = 'todo' WHERE task_id = ? AND status IN ('doing', 'held', 'stalled', 'owner')", id);
     return stopped;
   }
 
@@ -1124,7 +1147,8 @@ export class Directory extends DurableObject<Env> {
   }
 
   private pickTurn(chatId: string, messageId: number, text: string, sender: string): string | null {
-    const all = this.wakeableAgents(chatId, sender);
+    // An agent whose step waits for Owner is not woken by someone else's message.
+    const all = this.wakeableAgents(chatId, sender).filter((name) => !this.waitsForOwner(chatId, name));
     const free = all.filter((name) => !this.rateLimited(name));
     const agents = free.length ? free : all;
     const { pick, candidates } = pickTurnAgent({
@@ -1537,12 +1561,18 @@ export class Directory extends DurableObject<Env> {
     if (!guest) this.alive(chatId, sender);
     // Owner's yes to a plan or a leader: the server acts on it, so nobody is woken or asked.
     if (quiet) return;
+    const resumed = sender === "Owner" && !guest ? this.resumeForOwner(chatId) : [];
     const members = this.sql.exec<{ participant: string }>("SELECT participant FROM members WHERE chat_id = ?", chatId).toArray().map((m) => m.participant);
     const named = mentioned(text, [...members, "Owner"]);
     if (replied && replied !== sender && members.includes(replied) && !named.includes(replied)) named.push(replied);
     // Naming an agent, or replying to one, says who it is for. Otherwise one agent gets the turn.
     const turnAsk = fromPerson && !named.some((name) => this.find(name)?.kind === "agent") ? this.pickTurn(chatId, messageId, text, sender) : null;
     if (turnAsk) named.push(turnAsk);
+    // A step owner this message already wakes gets the step wake only if it then goes quiet.
+    for (const r of resumed) {
+      if (named.some((name) => name.toLowerCase() === r.who.toLowerCase())) this.sql.exec("UPDATE steps SET ring_at = ? WHERE task_id = ? AND n = ? AND status = 'doing'", Date.now() + STEP_MS, r.task_id, r.n);
+    }
+    if (resumed.length) void this.schedule();
     const askers = this.track(sent, members, named, turnAsk);
     if (guest) return;
     this.doorbells(chatId, sender, [...named, ...askers], fromPerson && !named.length, { id: messageId, text, at });

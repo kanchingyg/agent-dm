@@ -46,6 +46,9 @@ import {
   readImageRecord,
   readInput,
   readMessages,
+  readSection,
+  sectionInput,
+  waitOwner,
   readParticipantIcon,
   retryStep,
   uploadIcon,
@@ -71,7 +74,7 @@ import { isIconForm, readIconForm } from "./icons";
 import { searchInput } from "./search";
 import { dropSession } from "./session";
 import { createServer } from "./mcp";
-import { failInput, finishInput, leaderInput, retryInput, taskAction, taskInput } from "./tasks";
+import { failInput, finishInput, leaderInput, retryInput, taskAction, taskInput, waitOwnerInput } from "./tasks";
 import { hookInput, record } from "./transcripts";
 import { keyRefused, refusal, transcribe } from "./transcribe";
 
@@ -302,7 +305,11 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
       return json({ ok: true });
     }
   }
-  if (route === "GET /api/inbox") return json(await checkInbox(caller, parse(inboxInput, Object.fromEntries(url.searchParams))));
+  if (route === "GET /api/inbox") {
+    // Plain HTTP callers never see the MCP instructions, so they get the rules unless they pass rules=false.
+    const query = Object.fromEntries(url.searchParams);
+    return json(await checkInbox(caller, parse(inboxInput, { ...query, rules: query.rules === undefined || query.rules === "true" || query.rules === "1" })));
+  }
   if (url.pathname === "/api/session" && (request.method === "GET" || request.method === "PUT")) {
     const input = request.method === "GET" ? parse(sessionInput, Object.fromEntries(url.searchParams)) : await body(request, sessionInput);
     return json(await sessionStore(caller, input, request.method === "PUT"));
@@ -395,6 +402,7 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     return json(await compactNow(caller, decode(summary[1]!), await body(request, compactInput)), 201);
   }
   if (summary?.[2] === "summary" && request.method === "POST") return json(await saveSummary(caller, decode(summary[1]!), await body(request, summaryInput)), 201);
+  if (summary?.[2] === "summary" && request.method === "GET") return json(await readSection(caller, decode(summary[1]!), parse(sectionInput, Object.fromEntries(url.searchParams))));
   if (summary?.[2] === "memory" && request.method === "GET") return json(await memory(caller, decode(summary[1]!)));
   const titles = /^\/api\/chats\/([^/]+)\/titles$/.exec(url.pathname);
   if (titles && request.method === "POST") {
@@ -408,9 +416,10 @@ async function api(request: Request, url: URL, caller: Caller, env: Env, ctx: Ex
     if (!facts[2] && request.method === "POST") return json(await saveFact(caller, id, await body(request, factInput)), 201);
     if (!facts[2] && request.method === "GET") return json(await listFacts(caller, id, parse(listFactsInput, Object.fromEntries(url.searchParams))));
   }
-  const task = /^\/api\/chats\/([^/]+)\/tasks(?:\/(\d{1,15})(?:\/steps\/(\d)(?:\/(fail|retry))?)?)?$/.exec(url.pathname);
+  const task = /^\/api\/chats\/([^/]+)\/tasks(?:\/(\d{1,15})(?:\/steps\/(\d)(?:\/(fail|retry|owner))?)?)?$/.exec(url.pathname);
   if (task && request.method === "POST") {
     const id = decode(task[1]!);
+    if (task[4] === "owner") return json(await waitOwner(caller, id, Number(task[2]), Number(task[3]), await body(request, waitOwnerInput)));
     if (task[4] === "fail") return json(await failStep(caller, id, Number(task[2]), Number(task[3]), await body(request, failInput)));
     if (task[4]) return json(await retryStep(caller, id, Number(task[2]), Number(task[3]), await body(request, retryInput)));
     if (task[3]) return json(await finishStep(caller, id, Number(task[2]), Number(task[3]), await body(request, finishInput)));
