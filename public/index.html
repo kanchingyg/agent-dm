@@ -461,7 +461,10 @@ button.react::after{content:"";position:absolute;inset:-9px -2px}
 #ctx.usage{width:min(340px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow-y:auto;padding:var(--s4)}
 #ctx.usage.sheet{width:auto;max-height:85dvh;padding:var(--s6) var(--s4) max(var(--s4),env(safe-area-inset-bottom))}
 #ctx.usage .context-size{min-width:0;margin:0;outline:none}
-#ctx.usage .total small{display:block}
+#ctx.usage .total{font-size:22px;white-space:nowrap}
+#ctx.usage .back{gap:var(--s1);margin:-6px 0 var(--s2) -8px;padding:0 var(--s3) 0 var(--s1);font-size:var(--msg-size);font-weight:600}
+#ctx.usage form>.primary{width:100%;height:44px;justify-content:center;background:var(--accent)}
+#ctx.usage .view>p{margin:var(--s3) 0 0;font-size:var(--t-s)}
 #ctx.usage .row{display:flex;gap:var(--s2)}
 #ctx.usage .row button{flex:1;justify-content:center;border:1px solid var(--line)}
 #mentions{position:absolute;z-index:3;left:0;bottom:calc(100% + var(--s2));width:min(360px,100%);max-height:min(320px,45dvh);overflow-y:auto;padding:6px;border:1px solid var(--line);border-radius:var(--r-l);background:var(--panel);box-shadow:var(--shadow);animation:pop var(--fast) var(--ease)}
@@ -800,7 +803,10 @@ input[role=switch]:checked::before{transform:translateX(18px)}
 .pick-one{display:flex;flex-wrap:wrap;gap:var(--s2);font-size:var(--t-s)}
 .context-size .pick-one label{min-height:44px;white-space:nowrap}
 .context-size .pick-one input{flex:none;width:18px;height:18px;min-height:0;margin:0;padding:0}
-.context-size h4{margin-top:0}
+.context-size h4{margin:0;font-size:var(--t-s);line-height:1.3}
+.until{display:flex;align-items:center;gap:var(--s2);margin-bottom:var(--s3);font-size:var(--t-s);line-height:1.3;font-variant-numeric:tabular-nums}
+.pm{display:inline-grid;margin-right:3px;font-size:.6em;line-height:.62;vertical-align:.14em}
+.pm i{font-style:normal}
 .context-size .folder-new input{margin:0}
 .context-size .total{margin:0;font-size:var(--t-xl,28px);font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums}
 .context-size .total small{color:var(--muted);font-size:var(--t-s);font-weight:400}
@@ -812,7 +818,7 @@ input[role=switch]:checked::before{transform:translateX(18px)}
 .context-size li i{width:10px;height:10px;border-radius:3px}
 .context-size li span:nth-of-type(n+2){text-align:right}
 .context-size li span:last-child{color:var(--muted)}
-.context-size progress{display:block;width:100%;height:6px;margin:var(--s2) 0 var(--s4);border:0;border-radius:var(--r-full);overflow:hidden;appearance:none;background:var(--line)}
+.context-size progress{display:block;flex:1;min-width:0;height:6px;margin:0;border:0;border-radius:var(--r-full);overflow:hidden;appearance:none;background:var(--line)}
 .context-size progress::-webkit-progress-bar{background:var(--line)}
 .context-size progress::-webkit-progress-value{background:var(--fg)}
 .context-size progress::-moz-progress-bar{background:var(--fg)}
@@ -853,7 +859,7 @@ input[role=switch]:checked::before{transform:translateX(18px)}
 #reader.tabbed{height:min(92dvh,900px)}
 #reader.tabbed[open]{grid-template-rows:auto auto minmax(0,1fr)}
 #reader.tabbed .reader-top{border-bottom:0;padding-bottom:0}
-#reader-tabs{--n:4;margin:var(--s2) var(--s4) 0}
+#reader-tabs{--n:3;margin:var(--s2) var(--s4) 0}
 .pane{animation:pane var(--slow) var(--ease)}
 @keyframes pane{from{opacity:0;transform:translateX(var(--from,0))}}
 .pane>article{content-visibility:auto;contain-intrinsic-size:auto 160px}

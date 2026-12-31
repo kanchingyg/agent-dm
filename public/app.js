@@ -503,7 +503,8 @@ function showMenu(c, x, y, fromHeader = false) {
       el("button", { type: "button", onclick: () => { closeHeadMenu(); run(); } }, svg(path), label);
     const acts = c ? [
       tile("People", "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75", () => showPeople(c.id)),
-      tile("Context", "M5 6h14M5 12h14M5 18h9", () => openPanel(c)),
+      tile("Context", "M12 3a9 9 0 1 0 9 9M12 3v9h9", () => openUsage()),
+      tile("Memory", "M5 6h14M5 12h14M5 18h9", () => openPanel(c)),
     ] : [tile("New chat", "M12 5v14M5 12h14", startNewChat)];
     // Fingers pinch the chat instead.
     if (matchMedia("(pointer:fine)").matches) acts.push(tile("Text size", "M3 19 8 6l5 13M5 15h6M15 19l3-8 3 8M16 16.5h4", () => showTypeSize(true)));
@@ -520,7 +521,7 @@ function showMenu(c, x, y, fromHeader = false) {
     ...(matchMedia("(min-width:900px)").matches ? [item("Open to the side", () => openSide(c.id))] : []),
     item("Rename", () => editTitle($("chats").querySelector('[data-chat="' + CSS.escape(c.id) + '"]'), c)),
     item(c.pinned ? "Unpin" : "Pin", () => changeChats([c.id], { method: "PATCH", body: { pinned: !c.pinned } })),
-    item("Context", () => openPanel(c)),
+    item("Memory and files", () => openPanel(c)),
     item("Select", () => togglePick(c.id)),
     el("hr"),
     item(c.archived ? "Unarchive" : "Archive", () => archive([c.id], !c.archived)),
@@ -581,6 +582,7 @@ function popup(x, y, children, className = "") {
   menu.setAttribute("aria-label", className.startsWith("usage") ? "Context" : "Actions");
   menu.replaceChildren(...children);
   menu.hidden = false;
+  menu.style.bottom = "";
   menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
   menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + "px";
   menu.firstElementChild.focus();
@@ -612,18 +614,18 @@ async function chatMarkdown(c) {
 const sectionText = (s) => "### " + s.title + "\n\n" + s.text + (s.owner_said || []).map((o) => "\n\nYou, " + o.id + ": " + o.text).join("");
 const PARTS = { fixed: "Decisions and open tasks", messages: "Recent messages", files: "Attached files", summary: "Summary", memory: "Closest facts", rules: "Rules", saved_context: "Chat context", room: "Room details" };
 const count = (n) => n.toLocaleString("en");
-// The server measures characters. Each model splits text its own way, so this is an estimate and always shown with ≈.
+// The server measures characters. Each model splits text its own way, so this is an estimate and always shown with ± or ≈.
 const tokens = (chars) => { const n = chars / 4; return n < 950 ? String(Math.max(1, Math.round(n / 10) * 10)) : (n / 1000).toFixed(n < 9950 ? 1 : 0) + "k"; };
 
-// What an agent reads before it starts, and a summary by hand.
-function contextBox(c, size) {
+/** A summary by hand. */
+function compactParts(c) {
   const note = el("input", { type: "text", maxLength: 500, placeholder: "What to keep in detail (optional)", ariaLabel: "What the summary should keep in detail" });
   const said = el("p", { className: "muted", role: "status", textContent: "Summarises messages from before today or, if none are left, today's older ones. The newest 15 stay in full. It uses the agent's plan." });
   const names = c.participants.filter((name) => people.get(name)?.kind === "agent" && people.get(name).wakes);
   const first = names.includes(c.leader) ? c.leader : names[0];
   const who = el("div", { className: "pick-one", role: "radiogroup", ariaLabel: "Who summarises" },
     ...names.map((name) => el("label", {}, el("input", { type: "radio", name: "who", value: name, checked: name === first }), name)));
-  const form = el("form", {}, ...(names.length ? [who] : []), el("div", { className: "folder-new" }, note, el("button", { type: "submit", className: "primary", textContent: "Compact now" })));
+  const form = el("form", {}, ...(names.length ? [who] : []), el("div", { className: "folder-new" }, note), el("button", { type: "submit", className: "primary", textContent: "Compact now" }));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const button = form.querySelector("button");
@@ -639,7 +641,7 @@ function contextBox(c, size) {
       button.disabled = false;
     }
   });
-  return el("section", { className: "context-size" }, ...contextParts(size), form, said);
+  return [form, said];
 }
 
 const filled = (size) => Math.min(1, Math.max(size.gathered.messages / size.auto.messages, size.gathered.chars / size.auto.chars));
@@ -651,13 +653,13 @@ function contextParts(size) {
   const share = (part) => (part < 0.01 ? "<1%" : Math.round(part * 100) + "%");
   const full = filled(size);
   return [
-    el("p", { className: "total" }, "≈" + tokens(size.total) + " tokens ", el("small", { textContent: "read by each new session" })),
+    el("p", { className: "total" }, el("span", { className: "pm", role: "img", ariaLabel: "about" }, el("i", { textContent: "+" }), el("i", { textContent: "−" })), tokens(size.total) + " tokens ", el("small", { textContent: "/ read each new session" })),
     el("div", { className: "stacked", ariaHidden: "true" }, ...parts.map((p) => { const bar = swatch(p); bar.style.flex = p.chars + " 1 0"; return bar; })),
     el("ul", {}, ...parts.map((p) => el("li", {}, swatch(p), el("span", { textContent: PARTS[p.name] + (p.name === "messages" ? " (" + size.messages + ")" : "") }),
-      el("span", { textContent: tokens(p.chars) }), el("span", { textContent: share(p.chars / size.total) })))),
-    ...(size.images ? [el("p", { className: "muted", textContent: "Plus " + size.images + (size.images > 1 ? " images." : " image.") })] : []),
-    el("h4", { textContent: "Next automatic summary: " + Math.round(full * 100) + "%" }),
-    el("progress", { max: 1, value: full, ariaLabel: "Until the next automatic summary", title: count(size.gathered.messages) + " of " + size.auto.messages + " messages, ≈" + tokens(size.gathered.chars) + " of " + tokens(size.auto.chars) + " tokens" }),
+      el("span", { textContent: tokens(p.chars) }), el("span", { textContent: share(p.chars / size.total) }))),
+      ...(size.images ? [el("li", {}, el("i"), el("span", { textContent: "Images" }), el("span", { textContent: "×" + size.images }), el("span"))] : [])),
+    el("h4", { textContent: "Next automatic summary" }),
+    el("div", { className: "until" }, el("progress", { max: 1, value: full, ariaLabel: "Until the next automatic summary", title: count(size.gathered.messages) + " of " + size.auto.messages + " messages, ≈" + tokens(size.gathered.chars) + " of " + tokens(size.auto.chars) + " tokens" }), el("b", { textContent: Math.round(full * 100) + "%" })),
   ];
 }
 
@@ -692,21 +694,41 @@ async function readUsage(id) {
 
 const usageOpen = () => !$("ctx").hidden && $("ctx").classList.contains("usage");
 
+// Held by its bottom edge, so it grows and shrinks upwards from the ring.
 function placeUsage() {
-  const box = $("usage").getBoundingClientRect();
+  const ring = $("usage").getBoundingClientRect();
+  const box = ring.width ? ring : $("composer").getBoundingClientRect(); // the ring is away while a phone writes
   $("ctx").style.left = Math.max(8, box.right - $("ctx").offsetWidth) + "px";
-  $("ctx").style.top = Math.max(8, box.top - $("ctx").offsetHeight - 17) + "px";
+  $("ctx").style.top = "auto";
+  $("ctx").style.bottom = Math.max(8, innerHeight - box.top + 17) + "px";
 }
 
-async function openUsage() {
+/** One panel, two views: what fills the context, and Compact, which takes its place and has a way back. */
+async function openUsage(compact = false) {
   if (usageOpen()) return closeCtx();
   const c = chats.find((x) => x.id === currentId);
   if (!c) return;
   const body = el("section", { className: "context-size", tabIndex: -1 }, skeleton());
-  const go = (label, name) => el("button", { type: "button", textContent: label, onclick: () => { closeCtx(); COMMANDS.find((x) => x.name === name).run(c); } });
   const draw = () => { if (sizesRead.has(c.id)) body.replaceChildren(...contextParts(sizesRead.get(c.id))); };
+  const open = el("button", { type: "button", textContent: "Compact…", onclick: () => turn(second, 1, back) });
+  const back = el("button", { type: "button", className: "back", ariaLabel: "Back to Context", title: "Back" }, svg("M15 5 8 12l7 7"), "Compact");
+  back.addEventListener("click", () => turn(first, -1, open));
+  const first = el("div", { className: "view" }, body, el("div", { className: "row" }, open));
+  const second = el("div", { className: "view context-size" }, back, ...compactParts(c));
+  const turn = (view, way, focus) => {
+    const menu = $("ctx");
+    const from = menu.offsetHeight;
+    menu.replaceChildren(view);
+    menu.scrollTop = 0;
+    focus.focus({ preventScroll: true });
+    if (still.matches) return;
+    const timing = { duration: 280, easing: "cubic-bezier(.2,.8,.2,1)" };
+    menu.animate([{ height: from + "px", overflow: "hidden" }, { height: menu.offsetHeight + "px", overflow: "hidden" }], timing);
+    view.animate([{ opacity: 0, transform: "translateX(" + way * 32 + "px)" }, { opacity: 1, transform: "none" }], timing);
+  };
   draw();
-  popup(0, 0, [body, el("div", { className: "row" }, go("Compact…", "compact"), go("Open Context", "context"))], phone.matches && !desktopKeys ? "usage sheet" : "usage"); // a narrow pane is still a computer
+  popup(0, 0, [compact ? second : first], phone.matches && !desktopKeys ? "usage sheet" : "usage"); // a narrow pane is still a computer
+  (compact ? back : body).focus({ preventScroll: true });
   placeUsage();
   $("usage").setAttribute("aria-expanded", "true");
   try {
@@ -715,21 +737,19 @@ async function openUsage() {
   } catch (err) {
     if (!sizesRead.has(c.id)) body.replaceChildren(el("p", { className: "error", role: "alert", textContent: describe(err) }));
   }
-  if (body.isConnected && usageOpen()) placeUsage();
 }
 
-/* ---------- the Context panel: one sheet, four tabs ---------- */
+/* ---------- the chat panel: one sheet, three tabs ---------- */
 
 // Each tab fills its own pane once and keeps it while the panel is open, so going back to it is instant and nothing typed is lost.
 const TABS = [
-  { id: "context", label: "Context", load: loadContext },
   { id: "memory", label: "Memory", load: loadMemory },
   { id: "folder", label: "Folder", load: loadFolder },
   { id: "transcript", label: "Transcript", load: loadTranscript },
 ];
 let panel = null; // { chat, at, panes }
 
-function openPanel(c, id = "context") {
+function openPanel(c, id = "memory") {
   if (!panel || panel.chat.id !== c.id || !$("reader").open) {
     panel = { chat: c, at: -1, panes: new Map() };
     $("reader-title").textContent = c.title;
@@ -818,7 +838,9 @@ function factRow(f) {
   });
 }
 
-async function loadMemory(c, pane) {
+async function loadMemory(c, sheet) {
+  const pane = el("div", {}, skeleton());
+  sheet.replaceChildren(briefForm(c, sheet), pane);
   const memory = await api(chatUrl(c.id, "/memory"));
   const { summary, facts, conflicts, total } = memory;
   const kind = (f) => (f.status === "decided" || f.kind === "decision" ? "decision" : f.kind === "lesson" ? "lesson" : "fact");
@@ -854,14 +876,15 @@ async function loadMemory(c, pane) {
     ...(total > facts.length ? [el("p", { className: "muted", textContent: "Showing the newest " + facts.length + " of " + total + "." })] : []));
 }
 
-async function loadContext(c, pane) {
+// What Owner writes for every agent of this chat.
+function briefForm(c, pane) {
   const saved = chats.find((x) => x.id === c.id)?.context || "";
   const box = el("textarea", { className: "folder-text", value: saved, rows: 5, maxLength: 4000, placeholder: "Goals, links, who does what", ariaLabel: "Chat context" });
   const said = el("span", { className: "muted grow", role: "status" });
   const save = el("button", { type: "submit", className: "primary", textContent: "Save", disabled: true });
   let kept = saved;
   box.addEventListener("input", () => { save.disabled = box.value === kept; said.textContent = ""; });
-  const form = el("form", { className: "brief", onsubmit: async (e) => {
+  return el("form", { className: "brief", onsubmit: async (e) => {
     e.preventDefault();
     const text = box.value;
     save.disabled = true;
@@ -876,13 +899,6 @@ async function loadContext(c, pane) {
     }
     save.disabled = box.value === kept;
   } }, el("p", { className: "muted", textContent: "Agents see this when they wake. Drive links are fine." }), box, el("div", { className: "row" }, said, save));
-  const size = el("div", {}, skeleton());
-  pane.replaceChildren(form, size);
-  try {
-    size.replaceChildren(contextBox(c, await api(chatUrl(c.id, "/context"))));
-  } catch (err) {
-    size.replaceChildren(el("p", { className: "error", textContent: describe(err) })); // the text above can still be edited
-  }
 }
 
 // A few messages per frame, so a long chat shows its start at once and scrolling stays smooth.
@@ -2213,8 +2229,8 @@ const pick = (p) => (p.command ? runCommand(p.command) : p.chat ? linkChat(p.cha
 
 // The names match the terminal app's commands.
 const COMMANDS = [
-  { name: "compact", about: "Summarise older messages", chat: true, run: async (c) => { await openPanel(c); $("reader-body").querySelector(".context-size form")?.scrollIntoView({ block: "center" }); } },
-  { name: "context", about: "What agents read, by size", chat: true, run: (c) => openPanel(c) },
+  { name: "compact", about: "Summarise older messages", chat: true, run: () => openUsage(true) },
+  { name: "context", about: "What agents read, by size", chat: true, run: () => openUsage() },
   { name: "memory", about: "Summary, decisions and facts", chat: true, run: (c) => openPanel(c, "memory") },
   { name: "folder", about: "Shared files", chat: true, run: (c) => openPanel(c, "folder") },
   { name: "people", about: "People, areas and leader", chat: true, run: (c) => showPeople(c.id) },
@@ -2913,7 +2929,7 @@ $("attach").addEventListener("click", () => {
 function placeAttach() {
   $("ctx").style.top = Math.max(8, $("attach").getBoundingClientRect().top - $("ctx").offsetHeight) + "px";
 }
-$("usage").addEventListener("click", openUsage);
+$("usage").addEventListener("click", () => openUsage());
 addEventListener("resize", () => { if (usageOpen()) placeUsage(); });
 // The keyboard opening or closing moves the bar, and the menu goes with it.
 addEventListener("resize", () => { if ($("attach").getAttribute("aria-expanded") === "true") placeAttach(); });
@@ -4075,7 +4091,7 @@ onDrag($("app"), (target, x) => {
 // A dialog closes by dragging it down or pressing outside, unless something typed in it would be lost.
 // The key is shown once, and marking up draws with the finger.
 const holds = (dialog) => ["key-dialog", "markup", "viewer"].includes(dialog.id) || dialog.dataset.dirty || (dialog.id === "reader" && typedPanes().length > 0);
-// Each tab of the Context panel keeps its own mark, so saving one does not forget what was typed in another. Hidden tabs are out of the page.
+// Each tab of the chat panel keeps its own mark, so saving one does not forget what was typed in another. Hidden tabs are out of the page.
 const typedPanes = () => [...(panel?.panes.values() ?? [])].map((pane) => pane.node).filter((node) => node.dataset.dirty);
 document.addEventListener("input", (e) => { const box = e.target.closest(".pane, dialog"); if (box) box.dataset.dirty = "1"; });
 document.addEventListener("close", (e) => {
