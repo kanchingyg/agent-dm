@@ -2159,7 +2159,7 @@ const COMMANDS = [
   { name: "new", about: "Start a new chat", run: () => startNewChat() },
   { name: "dictate", about: "Speak instead of typing", run: () => toggleRecording() },
   { name: "participants", about: "All participants, keys and pings", run: () => showPeople(null) },
-  { name: "rules", about: "Agent rules and auto-approve", run: () => $("rules").click() },
+  { name: "rules", about: "Settings: agent rules, auto-approve and typing", run: () => $("rules").click() },
   { name: "theme", about: "Next one: light, dark or like the device", run: () => $("theme").click() },
   { name: "text-size", about: "Bigger or smaller messages", run: () => showTypeSize(true) },
 ];
@@ -4303,16 +4303,22 @@ function paintRuleChats(chosen) {
     el("input", { type: "radio", name: "rule-chat", value: id, required: true, checked: id === chosen }), chatName(id))));
 }
 
+function switchFor(rule) {
+  const box = el("input", { type: "checkbox", checked: !!rule.enabled, onchange: async () => {
+    await guard(box, "approval-rule-error", () => api("/api/approval-rules/" + rule.id, { method: "PUT", body: { enabled: box.checked } }));
+    if ($("approval-rule-error").textContent) box.checked = !box.checked;
+  } });
+  box.setAttribute("role", "switch");
+  return box;
+}
+
 async function paintApprovalRules() {
   const { rules } = await api("/api/approval-rules");
   $("approval-rules").replaceChildren(...rules.map((rule) => el("div", { className: "approval-rule" },
-    el("span", { textContent: (rule.enabled ? "On" : "Off") + " · push " + rule.repo + " " + rule.branch }),
-    el("span", { className: "muted", textContent: "In " + chatName(rule.chat_id) }),
+    el("label", { className: "setting" },
+      el("span", {}, el("b", { textContent: rule.repo + " · " + rule.branch }), el("small", { textContent: "Pushes in " + chatName(rule.chat_id) })),
+      switchFor(rule)),
     el("div", { className: "row" },
-      el("button", { type: "button", textContent: rule.enabled ? "Disable" : "Enable", onclick: () => guard($("approval-rule-add"), "approval-rule-error", async () => {
-        await api("/api/approval-rules/" + rule.id, { method: "PUT", body: { enabled: !rule.enabled } });
-        await paintApprovalRules();
-      }) }),
       el("button", { type: "button", textContent: "Change", onclick: () => {
         editingRule = rule.id;
         paintRuleChats(rule.chat_id);
@@ -4320,6 +4326,7 @@ async function paintApprovalRules() {
         $("approval-rule-repo").value = rule.repo;
         $("approval-rule-branch").value = rule.branch;
         $("approval-rule-add").textContent = "Save rule";
+        $("approval-rule-new").scrollIntoView({ block: "start" });
       } }),
       el("button", { type: "button", textContent: "Remove", onclick: () => guard($("approval-rule-add"), "approval-rule-error", async () => {
         await api("/api/approval-rules/" + rule.id, { method: "DELETE" });
@@ -4327,7 +4334,26 @@ async function paintApprovalRules() {
       }) })))));
 }
 
+const settingsTabs = [...$("settings-tabs").children];
+function showSettings(to) {
+  for (const tab of settingsTabs) {
+    tab.setAttribute("aria-selected", String(tab === to));
+    tab.tabIndex = tab === to ? 0 : -1;
+    $(tab.getAttribute("aria-controls")).hidden = tab !== to;
+  }
+}
+for (const tab of settingsTabs) tab.addEventListener("click", () => showSettings(tab));
+$("settings-tabs").addEventListener("keydown", (e) => {
+  const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const to = settingsTabs.at((settingsTabs.indexOf(e.target) + step) % settingsTabs.length);
+  showSettings(to);
+  to.focus();
+});
+
 $("rules").addEventListener("click", async () => {
+  showSettings(settingsTabs[0]);
   $("rules-error").textContent = "";
   $("approval-rule-error").textContent = "";
   editingRule = 0;
@@ -4361,7 +4387,7 @@ $("rules-form").addEventListener("submit", (event) => {
   event.preventDefault();
   guard($("rules-save"), "rules-error", async () => {
     await api("/api/rules", { method: "PUT", body: { readOnly: $("rules-readonly").checked, extra: $("rules-extra").value } });
-    $("rules-dialog").close();
+    delete $("rules-dialog").dataset.dirty;
     toast("Rules saved");
   });
 });
