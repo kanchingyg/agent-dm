@@ -35,11 +35,7 @@ const ENTER_SENDS = "agentdm.enterSends";
 const PLACE = "agentdm.place";
 let loginTimer = 0;
 const desktopKeys = matchMedia("(pointer:fine)").matches && !matchMedia("(max-width:700px)").matches;
-if (desktopKeys && localStorage.getItem("agentdm.enterSendsDefault") !== "desktop-on") {
-  localStorage.setItem(ENTER_SENDS, "1");
-  localStorage.setItem("agentdm.enterSendsDefault", "desktop-on");
-}
-let enterSends = localStorage.getItem(ENTER_SENDS) === "1";
+let enterSends = (localStorage.getItem(ENTER_SENDS) ?? (desktopKeys ? "1" : "")) === "1";
 
 function draftStore() {
   try {
@@ -3796,10 +3792,7 @@ for (const target of [window, window.visualViewport]) target?.addEventListener("
 
 // Weak GPUs cannot keep blurred glass over a live thread at 60 fps.
 // Sample frames once; if they run slow, switch to lite: same features, solid panels instead of blur.
-// Override with localStorage.lite = "1" or "0".
-const lite = (on) => document.documentElement.classList.toggle("lite", on);
-if (localStorage.lite === "1" || localStorage.lite === "0") lite(localStorage.lite === "1");
-else {
+{
   const gaps = [];
   let last = 0;
   const sample = (now) => {
@@ -3808,7 +3801,7 @@ else {
     last = now;
     if (gaps.length < 120) { requestAnimationFrame(sample); return; }
     gaps.sort((a, b) => a - b);
-    if (gaps[60] > 20 || gaps.filter((gap) => gap > 34).length > 18) lite(true);
+    if (gaps[60] > 20 || gaps.filter((gap) => gap > 34).length > 18) document.documentElement.classList.add("lite");
   };
   requestAnimationFrame(sample);
 }
@@ -4234,8 +4227,9 @@ const rain = $("rain");
 const still = matchMedia("(prefers-reduced-motion:reduce)");
 let drops = [];
 let rainMark = "";
-setInterval(() => {
-  if (document.hidden || still.matches || !rain.offsetParent) { rainMark = ""; return; }
+let raining = 0;
+function pour() {
+  if (document.hidden || still.matches) { rainMark = ""; return; }
   if (rain.width !== rain.clientWidth || rain.height !== rain.clientHeight) {
     rain.width = rain.clientWidth;
     rain.height = rain.clientHeight;
@@ -4255,7 +4249,13 @@ setInterval(() => {
     ink.fillText(glyphs[Math.floor(Math.random() * glyphs.length)], i * 18, y * 18);
     drops[i] = y * 18 > rain.height && Math.random() > 0.975 ? 0 : y + 1;
   });
-}, 90);
+}
+// The clock runs only while the start screen shows, not behind every chat.
+new IntersectionObserver((seen) => {
+  clearInterval(raining);
+  rainMark = "";
+  if (seen.at(-1).isIntersecting) raining = setInterval(pour, 90);
+}).observe(rain);
 
 // The DM wordmark, from fxapy's: wave, scan band and the odd glitch; livelier under the pointer.
 const DM = ["####  #     #", "#   # ##   ##", "#   # # # # #", "#   # #  #  #", "#   # #     #", "####  #     #"].join("");
@@ -4573,7 +4573,7 @@ document.addEventListener("visibilitychange", () => {
 });
 $("update").addEventListener("click", () => { rememberPlace(); location.reload(); });
 refreshIfStale();
-setInterval(refreshIfStale, 60000);
+setInterval(refreshIfStale, 600000); // coming back to the app checks too
 document.addEventListener("visibilitychange", refreshIfStale);
 
 closeChat();
