@@ -51,29 +51,23 @@ function draftKey(id = currentId) {
   return id || "";
 }
 
-const flying = new Map(); // chat id -> text sent and not confirmed: kept in the draft until then
-
 function keepDraft() {
   const key = draftKey();
   const text = $("text").value;
-  const sending = flying.get(currentId);
   const title = currentId ? "" : $("chat-title").value;
   const all = draftStore();
   const savedNotes = notes.map(({ name, text }) => ({ name, text }));
-  if (!text && !sending && !title && !savedNotes.length && !shots.length && !replyTo) delete all[key];
-  else all[key] = currentId ? { text, notes: savedNotes, ...(sending && { sending }), ...(replyTo && { reply: { id: replyTo.id, sender: replyTo.sender, text: replyTo.text } }) } : { text, title, notes: savedNotes };
+  if (!text && !title && !savedNotes.length && !shots.length && !replyTo) delete all[key];
+  else all[key] = currentId ? { text, notes: savedNotes, ...(replyTo && { reply: { id: replyTo.id, sender: replyTo.sender, text: replyTo.text } }) } : { text, title, notes: savedNotes };
   localStorage.setItem(DRAFTS, JSON.stringify(all));
   shotDrafts.set(key, shots);
   noteDrafts.set(key, notes);
   persistShots(key, shots);
 }
 
-// A message that did not go out comes back above whatever was typed after it.
-const withUnsent = (unsent, typed) => [unsent, typed].filter(Boolean).join("\n");
-
 function restoreDraft() {
   const saved = draftStore()[draftKey()] || {};
-  $("text").value = flying.has(currentId) ? saved.text || "" : withUnsent(saved.sending, saved.text);
+  $("text").value = [saved.sending, saved.text].filter(Boolean).join("\n"); // `sending`: left by a version without the outbox
   if (!currentId) $("chat-title").value = saved.title || "";
   setShots(shotDrafts.get(draftKey()) || []);
   setNotes(noteDrafts.get(draftKey()) || saved.notes || []);
@@ -105,6 +99,7 @@ async function api(path, { method = "GET", body, signal, key = adminKey } = {}) 
   if (!res.ok || !data) {
     if (res.status === 401 && adminKey && key === adminKey) logout("Your key was rejected. Log in again.");
     const err = new Error(data?.error?.message || "Request failed (" + res.status + ")");
+    err.code = data?.error?.code;
     err.status = res.status;
     throw err;
   }
@@ -174,6 +169,7 @@ function enter(list) {
   if (arrival) goTo(arrival.chat, arrival.message);
   else if (before) openChat(before);
   else restoreDraft();
+  loadOutbox().then(flushAll);
   arrival = null;
   offerShared();
   if (!solo && localStorage.getItem("agent-dm-side")) openSide(localStorage.getItem("agent-dm-side"));
@@ -189,6 +185,7 @@ function showLogin(message = "") {
 function logout(message = "") {
   subscription().then((s) => s?.unsubscribe()).catch(() => {});
   adminKey = "";
+  dropOutbox(null, !message); // a rejected key keeps what was not sent for the next login
   clearTimeout(loginTimer);
   localStorage.removeItem(STORE);
   localStorage.removeItem(PLACE);
@@ -332,6 +329,7 @@ function chatItem(c) {
     ...(c.pinned ? [el("span", { className: "pin", title: "Pinned" }, icon(PIN))] : []),
     el("span", { className: "name", textContent: (selecting ? (picked.has(c.id) ? "☑ " : "☐ ") : "") + c.title }),
     el("span", { className: "at" },
+      ...(outbox.some((item) => item.chat === c.id && item.problem) ? [el("span", { className: "unsent-mark", textContent: "No enviado" })] : []),
       ...(unread ? [el("span", { className: "unread", textContent: unread > 99 ? "99+" : String(unread), ariaLabel: unread + " unread" })] : []),
       el("span", { className: "sub", textContent: c.last_message_at ? listTime(c.last_message_at) : "" })));
   button.dataset.chat = c.id;
@@ -425,6 +423,7 @@ async function changeChats(ids, change) {
   try {
     for (const id of ids) await api(chatPath(id), change);
     if (change.method === "DELETE") {
+      for (const id of ids) dropOutbox(id);
       if (ids.includes(currentId)) {
         closeChat();
         if (!solo) localStorage.removeItem(PLACE);
@@ -446,11 +445,11 @@ async function archive(ids, archived) {
 }
 
 let toastTimer = 0;
-function toast(text, undo) {
+function toast(text, undo, undoLabel = "Undo") {
   clearTimeout(toastTimer);
   const node = $("toast");
   const hide = () => { node.hidden = true; };
-  node.replaceChildren(text, ...(undo ? [el("button", { type: "button", textContent: "Undo", onclick: () => { hide(); undo(); } })] : []));
+  node.replaceChildren(text, ...(undo ? [el("button", { type: "button", textContent: undoLabel, onclick: () => { hide(); undo(); } })] : []));
   // An open sheet makes everything outside it untouchable, so the toast goes inside.
   ([...document.querySelectorAll("dialog[open]")].at(-1) || document.body).append(node);
   node.hidden = false;
@@ -1350,6 +1349,7 @@ function renderHeader() {
   }
   paintBusy();
   paintTagged();
+  $("offline").hidden = navigator.onLine || !chat;
   $("title").disabled = !chat;
   $("title").title = chat ? "Press to rename" : "New chat";
   $("title").setAttribute("aria-haspopup", "false");
@@ -1438,7 +1438,7 @@ function openChat(id) {
   renderHeader();
   setReply(null);
   restoreDraft();
-  if (flying.has(id)) { setSending(true); $("text").readOnly = false; }
+  paintOutbox();
   // With unread messages the copy on the phone would open in the wrong place, so the server goes first.
   if (!count && drawKept(id)) return void startPoll();
   recall(id).then(() => {
@@ -1768,14 +1768,16 @@ function addMessages(messages, arriving = false) {
       node.dataset.brand = brandOf(m.sender);
       if (arriving) node.classList.add("arriving");
     }
-    // Our own send can arrive before an earlier message from someone else: keep id order.
-    if (m.sender === "Owner" && m.text?.trim() === flying.get(currentId)?.trim()) thread.querySelector(".sending")?.remove();
+    // Our own send can be read by the poll before its request returns.
+    if (m.sender === "Owner") hideLanded(currentId, m);
+    // Keep id order, above what is not sent yet.
     let before = thread.querySelector(".sending, .typing");
     for (let n = before ? before.previousElementSibling : thread.lastElementChild; n && Number(n.dataset.id) > m.id; n = n.previousElementSibling) before = n;
     thread.insertBefore(node, before);
     growth.observe(node);
   }
   if (messages.length) { paintDays(); paintQuotes(); if (!pinned) thread.scrollTop = top; }
+  paintOutbox();
   const tail = [...thread.querySelectorAll(".msg")].slice(-20);
   $("paused").hidden = !(tail.length === 20 && tail.every((n) => n.dataset.kind !== "human"));
   stick();
@@ -2595,7 +2597,7 @@ async function startPoll() {
       wait = data.messages.length < PAGE ? 20 : 0;
     } catch (err) {
       if (ac.signal.aborted) return;
-      $("status").textContent = describe(err);
+      $("status").textContent = navigator.onLine ? describe(err) : ""; // the header already says it
       if (err.status === 404) {
         forgetChat(id);
         closeChat();
@@ -2642,18 +2644,267 @@ function resizeText(opts = {}) {
   paintTagged();
 }
 
-// The message is in the chat at once, faded until the server has it.
-function showSending(id, text) {
-  flying.set(id, text);
-  $("text").value = "";
-  $("text").readOnly = false; // the next message can be typed while this one is on its way
-  keepDraft();
-  resizeText();
-  $("thread").querySelector(".empty:not(.loading)")?.remove();
-  $("thread").append(el("div", { className: "sending mine" }, el("div", { className: "line-row" }, el("div", { className: "line" }, messageBody(text)))));
-  pinned = true;
+/* ---------- outbox ---------- */
+
+// Every message is written here first and leaves only when the server has it, so none is lost. Its client_id lets it be sent again safely.
+/* outbox-rules-start */
+const RESEND_MS = 23 * 3600000; // the server remembers a client_id for a day; past that, sending again could post it twice
+const BACKOFF = [2000, 5000, 15000, 30000];
+// Waits for Owner: the server refused it, or it is too old to send by itself.
+const blocked = (item, now) => item.problem?.kind === "rejected" || now - item.at > RESEND_MS;
+// The oldest one that may go now, so a newer message never passes one that is still on its way.
+const nextToSend = (items, chat, asked, now) => items.filter((i) => i.chat === chat).sort((a, b) => a.at - b.at).find((i) => asked.has(i.id) || !blocked(i, now));
+function problemOf(err) {
+  const { status } = err;
+  if (status === undefined) return { kind: "offline", text: "Esperando conexión" };
+  if (status >= 400 && status < 500 && ![401, 408, 425, 429].includes(status)) return { kind: "rejected", text: err.message, code: err.code };
+  return { kind: "server", text: "El servidor no respondió" };
+}
+
+const outbox = []; // { id, chat, text, reply, images, folder, files, at, problem }
+const busy = new Map(); // chat id -> id of the message being sent
+const asked = new Set(); // ids Owner pressed Reintentar on
+const landed = new Set(); // in the thread already, though the request has not returned
+const retries = new Map(); // chat id -> { timer, tries }
+
+async function flush(chat) {
+  if (!adminKey || busy.has(chat)) return;
+  clearTimeout(retries.get(chat)?.timer);
+  const item = nextToSend(outbox, chat, asked, Date.now());
+  if (!item) return;
+  if (!navigator.onLine) return failed(item, { kind: "offline", text: "Esperando conexión" });
+  busy.set(chat, item.id);
+  paintOutbox();
+  try {
+    const { message } = await postOutbox(item);
+    busy.delete(chat);
+    asked.delete(item.id);
+    retries.delete(chat);
+    if (!adminKey) return;
+    delivered(item, message);
+    flush(chat);
+  } catch (err) {
+    busy.delete(chat);
+    asked.delete(item.id);
+    landed.delete(item.id);
+    if (!adminKey) return;
+    if (err.status === 404) { dropOutbox(chat); return; } // the chat was deleted
+    failed(item, problemOf(err));
+  }
+}
+
+function failed({ id }, problem) {
+  const item = outbox.find((i) => i.id === id);
+  if (!item) return; // erased from the other pane meanwhile
+  const changed = item.problem?.kind !== problem.kind || item.problem?.text !== problem.text;
+  item.problem = problem;
+  if (changed) saveOutbox(item);
+  if (changed && item.chat === currentId) $("status").textContent = "No enviado. " + problem.text;
+  if (problem.kind === "rejected") flush(item.chat); // those behind it need not wait
+  else {
+    const tries = retries.get(item.chat)?.tries || 0;
+    retries.set(item.chat, { tries: tries + 1, timer: setTimeout(() => flush(item.chat), BACKOFF[Math.min(tries, BACKOFF.length - 1)]) });
+  }
+  if (changed) outboxChanged();
+  else paintOutbox();
+}
+/* outbox-rules-end */
+
+// Back online, back on screen or reopened: everything waiting goes now.
+function flushAll() {
+  for (const { timer } of retries.values()) clearTimeout(timer);
+  retries.clear();
+  outboxChanged();
+  for (const chat of new Set(outbox.map((item) => item.chat))) flush(chat);
+}
+
+// Kept as bytes: WebKit can refuse a Blob in IndexedDB.
+const jpeg = (bytes) => new Blob([bytes], { type: "image/jpeg" });
+
+function postOutbox({ id, chat, text, reply, images, files }) {
+  const blobs = images.map(jpeg);
+  const attached = blobs.length || files.length;
+  const body = attached ? messageForm(text, blobs, reply?.id, files) : { text, reply_to: reply?.id };
+  if (attached) body.append("client_id", id);
+  else body.client_id = id;
+  // A request that hangs would hold back everything behind it.
+  return api(chatUrl(chat, "/messages"), { method: "POST", body, signal: AbortSignal.timeout?.(attached ? 90000 : 30000) });
+}
+
+function delivered(item, message) {
+  if (item.chat === currentId && history) {
+    message.images?.forEach((image, i) => { const key = item.chat + "/" + (image.id ?? image); if (!pictures.has(key)) pictures.set(key, URL.createObjectURL(jpeg(item.images[i]))); }); // shown without downloading
+  }
+  const keep = (message.images || []).filter((_, i) => item.folder[i]);
+  Promise.all(keep.map((image) => keepInFolder(item.chat, image.id))).catch((err) => { if (currentId === item.chat) $("status").textContent = "Sent, but not saved to the folder. " + describe(err); });
+  removeUnsent(item);
+  if (item.chat === currentId) {
+    if ($("status").textContent.startsWith("No enviado")) $("status").textContent = "";
+    if (history) addMessages([message]);
+  }
+  refreshChats();
+}
+
+let outboxDb = null;
+function outboxStore(mode, run) {
+  outboxDb ||= new Promise((resolve, reject) => {
+    const open = indexedDB.open("agentdm.outbox", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("outbox", { keyPath: "id" });
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  return outboxDb.then((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction("outbox", mode);
+    const request = run(tx.objectStore("outbox"));
+    tx.oncomplete = () => resolve(request?.result);
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  }));
+}
+// The second pane and other tabs share the queue, and are told when it changes.
+const outboxPeers = "BroadcastChannel" in window ? new BroadcastChannel("agentdm.outbox") : null;
+if (outboxPeers) outboxPeers.onmessage = () => { if (adminKey) loadOutbox(); };
+// A private window can refuse IndexedDB: the queue in memory still works.
+const writeOutbox = (run) => outboxStore("readwrite", run).then(() => outboxPeers?.postMessage(1), () => {});
+const saveOutbox = (item) => writeOutbox((store) => { store.put(item); });
+
+async function loadOutbox() {
+  const saved = await outboxStore("readonly", (store) => store.getAll()).catch(() => null);
+  if (!saved || !adminKey) return;
+  outbox.splice(0, outbox.length, ...saved.sort((a, b) => a.at - b.at));
+  outboxChanged();
+}
+
+function outboxChanged() {
+  paintOutbox();
+  renderChats();
+}
+
+function removeUnsent(item) {
+  const at = outbox.findIndex((i) => i.id === item.id);
+  if (at >= 0) outbox.splice(at, 1);
+  landed.delete(item.id);
+  writeOutbox((store) => { store.delete(item.id); });
+  outboxChanged();
+}
+
+/** `chat` null is every chat. `erase` also takes them off the phone. */
+function dropOutbox(chat, erase = true) {
+  for (const item of outbox.filter((i) => !chat || i.chat === chat)) {
+    outbox.splice(outbox.indexOf(item), 1);
+    if (erase) writeOutbox((store) => { store.delete(item.id); });
+  }
+  if (!chat && erase) writeOutbox((store) => { store.clear(); });
+  paintOutbox();
+}
+
+function hideLanded(chat, m) {
+  const item = outbox.find((i) => i.id === busy.get(chat));
+  if (!item?.text || m.text?.trim() !== item.text.trim() || Date.parse(m.created_at) < item.at - 60000) return;
+  landed.add(item.id);
+  $("thread").querySelector('[data-client="' + item.id + '"]')?.remove();
+}
+
+const writtenAt = (at) => (new Date(at).toDateString() === new Date().toDateString() ? "" : new Date(at).toLocaleDateString("es-AR", { day: "numeric", month: "short" }) + " ") + timeOf(new Date(at));
+
+function unsentNode(item) {
+  const button = (label, run) => el("button", { type: "button", textContent: label, onclick: run });
+  const node = el("div", { className: "sending mine" },
+    ...(item.reply ? [quote(item.reply.id)] : []),
+    el("div", { className: "line-row" },
+      el("time", { dateTime: new Date(item.at).toISOString(), textContent: writtenAt(item.at) }),
+      el("div", { className: "line" },
+        ...(item.images.length ? [el("div", { className: "shots" }, ...item.images.map((bytes) => {
+          const img = el("img", { alt: "", src: URL.createObjectURL(jpeg(bytes)), onload: () => { URL.revokeObjectURL(img.src); stick(); } });
+          return el("button", { type: "button", disabled: true, ariaLabel: "Imagen sin enviar" }, img);
+        }))] : []),
+        ...(item.text ? [messageBody(item.text)] : []),
+        ...(item.files.length ? [el("div", { className: "files" }, ...item.files.map((file) => el("button", { type: "button", className: "file-card", disabled: true }, el("b", { textContent: file.name }))))] : []))),
+    el("div", { className: "unsent", hidden: true },
+      el("p", {}, el("b", { textContent: "No enviado" }), el("span")),
+      el("div", { className: "row", role: "group", ariaLabel: "Mensaje no enviado" },
+        button("Reintentar", () => retryUnsent(item.id)), button("Editar", () => editUnsent(item.id)), button("Borrar", () => deleteUnsent(item.id)))));
+  node.dataset.client = item.id;
+  return node;
+}
+
+// Updated in place, so a retry does not redraw the bubble or move the thread.
+function paintOutbox() {
+  const thread = $("thread");
+  const mine = currentId ? outbox.filter((item) => item.chat === currentId && !landed.has(item.id)) : [];
+  const drawn = new Map([...thread.querySelectorAll(".sending")].map((node) => [node.dataset.client, node]));
+  let ahead = null; // the problem that holds back the ones after it
+  for (const item of mine) {
+    let node = drawn.get(item.id);
+    drawn.delete(item.id);
+    if (!node) {
+      node = unsentNode(item);
+      thread.querySelector(".empty:not(.loading)")?.remove();
+      thread.insertBefore(node, thread.querySelector(".typing"));
+      growth.observe(node);
+    }
+    const stale = Date.now() - item.at > RESEND_MS && item.problem?.kind !== "rejected";
+    const why = stale ? "Pasó más de un día: mirá si llegó antes de reintentar" : item.problem?.text || (ahead && (ahead === "offline" ? "Esperando conexión" : "Espera al anterior"));
+    if (!blocked(item, Date.now())) ahead ||= item.problem?.kind;
+    const sending = busy.get(item.chat) === item.id;
+    const box = node.querySelector(".unsent");
+    box.hidden = !why;
+    if (why) box.querySelector("span").textContent = " · " + (sending ? "Enviando…" : why);
+    for (const b of box.querySelectorAll("button")) b.disabled = sending;
+  }
+  for (const node of drawn.values()) node.remove();
   stick();
 }
+
+function retryUnsent(id) {
+  const item = outbox.find((i) => i.id === id);
+  if (!item) return;
+  if (item.problem?.code === "client_id_reused") { // that id names another message now
+    removeUnsent(item);
+    item.id = crypto.randomUUID();
+    outbox.push(item);
+    outbox.sort((a, b) => a.at - b.at);
+    saveOutbox(item);
+  }
+  asked.add(item.id);
+  retries.delete(item.chat);
+  flush(item.chat);
+}
+
+function editUnsent(id) {
+  const item = outbox.find((i) => i.id === id);
+  if (!item || busy.get(item.chat) === id) return;
+  if ($("text").value || shots.length || notes.length) return toast("Primero enviá o vaciá lo que estás escribiendo");
+  $("text").value = item.text;
+  setReply(item.reply);
+  setShots(item.images.map(jpeg).map((blob, i) => ({ url: URL.createObjectURL(blob), ready: Promise.resolve(blob), folder: item.folder[i] })));
+  setNotes(item.files);
+  keepDraft();
+  removeUnsent(item);
+  $("status").textContent = "";
+  resizeText();
+  $("text").focus();
+  flush(item.chat);
+}
+
+function deleteUnsent(id) {
+  const item = outbox.find((i) => i.id === id);
+  if (!item || busy.get(item.chat) === id) return;
+  removeUnsent(item);
+  $("status").textContent = "";
+  // Those behind it wait for the Deshacer, so bringing it back keeps the order.
+  clearTimeout(retries.get(item.chat)?.timer);
+  retries.set(item.chat, { tries: 0, timer: setTimeout(() => flush(item.chat), 6000) });
+  toast("Mensaje borrado", () => {
+    outbox.push(item);
+    outbox.sort((a, b) => a.at - b.at);
+    saveOutbox(item);
+    outboxChanged();
+    flush(item.chat);
+  }, "Deshacer");
+}
+
+addEventListener("online", () => { renderHeader(); flushAll(); startPoll(); });
+addEventListener("offline", () => { renderHeader(); for (const chat of new Set(outbox.map((item) => item.chat))) flush(chat); });
 
 async function send(event) {
   event.preventDefault();
@@ -2672,7 +2923,7 @@ async function send(event) {
   setSending(true);
   $("status").textContent = "";
   try {
-    const blobs = await Promise.all(sending.map((s) => s.ready));
+    const images = await Promise.all(sending.map(async (s) => (await s.ready).arrayBuffer()));
     if (currentId !== id) return; // moved to another chat meanwhile: it stays a draft
     if (!id) {
       const participants = [...$("with").querySelectorAll("input:checked")].map((i) => i.value);
@@ -2683,52 +2934,38 @@ async function send(event) {
       const attachedNotes = notes;
       openChat(chat.id);
       id = chat.id;
-      $("text").value = text; // still there if the send fails
       setShots(attached);
       setNotes(attachedNotes);
-      resizeText();
-      setSending(true);
     }
-    const files = notes.map(({ name, text }) => ({ name, text }));
-    if (text.trim() && !blobs.length && !files.length) showSending(id, text);
-    const { message } = await api(chatUrl(id, "/messages"), { method: "POST", body: blobs.length || files.length ? messageForm(text, blobs, answering?.id, files) : { text, reply_to: answering?.id } });
-    const keep = (message.images || []).filter((_, i) => sending[i]?.folder);
-    Promise.all(keep.map((image) => keepInFolder(id, image.id))).catch((err) => { if (currentId === id) $("status").textContent = "Sent, but not saved to the folder. " + describe(err); });
-    const shown = flying.delete(id);
-    const typed = shown && draftStore()[id]?.text; // written while this one was on its way
-    clearDraft(id);
-    if (typed) localStorage.setItem(DRAFTS, JSON.stringify({ ...draftStore(), [id]: { text: typed } }));
+    const item = { id: crypto.randomUUID(), chat: id, text, reply: answering && { id: answering.id, sender: answering.sender, text: answering.text.slice(0, 200) },
+      images, folder: sending.map((s) => Boolean(s.folder)), files: notes.map(({ name, text }) => ({ name, text })), at: Date.now(), problem: null };
+    outbox.push(item);
+    await saveOutbox(item); // on the phone before it leaves the box
     if (fromHome) {
       clearDraft("");
       shotDrafts.delete("");
       noteDrafts.delete("");
     }
-    const unsent = (list) => (list || []).filter((s) => !sending.includes(s)); // pasted while this was on its way
-    shotDrafts.set(id, unsent(shotDrafts.get(id)));
-    persistShots(id, shotDrafts.get(id));
-    noteDrafts.set(id, []);
     if (currentId === id) {
-      message.images?.forEach((image, i) => { const key = id + "/" + (image.id ?? image); if (!pictures.has(key)) pictures.set(key, sending[i].url); }); // shown without downloading
-      setShots(unsent(shots));
+      $("text").value = "";
+      setShots(shots.filter((s) => !sending.includes(s))); // pasted while this was getting ready
       setNotes([]);
-      if (replyTo?.id === answering?.id) setReply(null);
-      if (!shown) $("text").value = "";
+      setReply(null);
       keepDraft();
       resizeText();
       pinned = true;
-      addMessages([message]);
-      stick(); // the poll may have added it already
+    } else {
+      clearDraft(id); // left for another chat while it was being saved
+      shotDrafts.delete(id);
+      noteDrafts.delete(id);
     }
-    refreshChats();
+    outboxChanged();
+    retries.delete(id); // writing again is a reason to try now
+    flush(id);
   } catch (err) {
-    if (currentId === id) {
-      if (flying.has(id)) { $("text").value = withUnsent(flying.get(id), $("text").value); resizeText(); }
-      $("status").textContent = "Not sent. " + describe(err);
-    }
+    if (currentId === id) $("status").textContent = "Not sent. " + describe(err);
   } finally {
-    flying.delete(id);
     if (currentId === id) {
-      $("thread").querySelector(".sending")?.remove();
       setSending(false);
       $("text").focus();
     }
@@ -3188,7 +3425,7 @@ addEventListener("resize", () => { if (usageOpen()) placeUsage(); });
 addEventListener("resize", () => { if ($("attach").getAttribute("aria-expanded") === "true") placeAttach(); });
 // Pressing the bar around the text writes in it, and the image button does not take the focus from it.
 document.querySelector("#composer .bar").addEventListener("mousedown", (e) => {
-  if (e.target.closest("#attach")) return e.preventDefault();
+  if (e.target.closest("#attach, #send")) return e.preventDefault(); // leaving the box would bring the ring back and move Send from under the finger
   if (e.target.closest("button,input,textarea,#mentions")) return;
   e.preventDefault();
   $("text").focus();
@@ -4213,7 +4450,7 @@ $("login-form").addEventListener("submit", (e) => {
   login($("admin-key").value.trim(), true);
 });
 $("logout").addEventListener("click", async () => {
-  if (await ask({ title: "Log out?", text: "You need the admin key to come back. Drafts with photos are erased.", yes: "Log out", danger: true })) logout();
+  if (await ask({ title: "Log out?", text: "You need the admin key to come back. Drafts with photos are erased." + (outbox.length ? " Los mensajes sin enviar también se borran." : ""), yes: "Log out", danger: true })) logout();
 });
 $("head-menu").inert = true;
 const phone = matchMedia("(max-width:700px)");
@@ -4612,7 +4849,7 @@ for (const b of document.querySelectorAll("[data-close]")) b.addEventListener("c
 $("key-dialog").addEventListener("close", () => $("key-rows").replaceChildren());
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { poll?.abort(); return; }
-  if (adminKey) { refreshChats(); startPoll(); }
+  if (adminKey) { refreshChats(); startPoll(); flushAll(); }
 });
 
 // Falling glyphs behind the start screen, borrowed from Estudioso's terminals.
@@ -4954,7 +5191,7 @@ async function refreshIfStale() {
   else served().then(compareVersion, () => {});
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && !$("update").hidden && !$("text").value && !$("chat-title").value && !flying.size && !document.querySelector("dialog[open]")) location.reload();
+  if (document.hidden && !$("update").hidden && !$("text").value && !$("chat-title").value && !busy.size && !document.querySelector("dialog[open]")) location.reload();
 });
 $("update").addEventListener("click", () => { rememberPlace(); location.reload(); });
 refreshIfStale();

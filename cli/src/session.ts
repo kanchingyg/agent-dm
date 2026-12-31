@@ -44,6 +44,7 @@ export class Session {
   notes: Note[];
   shots: Shot[];
   reply: Draft["reply"];
+  attempt: Draft["attempt"];
   skipped = new Set<string>(); // agents left out of a new chat
   sending = false;
   /** A Yes or No waiting for the same key again. Stays until it is sent, replaced or cleared. */
@@ -65,6 +66,7 @@ export class Session {
     this.notes = draft?.notes ?? [];
     this.shots = draft?.shots ?? [];
     this.reply = draft?.reply;
+    this.attempt = draft?.attempt;
   }
 
   get chat() {
@@ -271,7 +273,7 @@ export class Session {
     const key = this.chatId ?? "";
     const title = this.chatId ? "" : this.title;
     if (!this.box.text && !title && !this.notes.length && !this.shots.length && !this.reply) delete drafts[key];
-    else drafts[key] = { text: this.box.text, ...(title && { title }), notes: this.notes, shots: this.shots, ...(this.reply && { reply: this.reply }) };
+    else drafts[key] = { text: this.box.text, ...(title && { title }), notes: this.notes, shots: this.shots, ...(this.reply && { reply: this.reply }), ...(this.attempt && { attempt: this.attempt }) };
     this.model.keep();
   }
 
@@ -313,7 +315,12 @@ export class Session {
         session.sending = true;
       }
       const sent = { box: session.box, notes: session.notes, shots: session.shots, reply: session.reply };
-      const message = await this.model.api.send(session.chatId!, { text, reply: sent.reply?.id, images, files: sent.notes });
+      const of = JSON.stringify([text, sent.reply?.id, sent.shots.map((shot) => shot.path), sent.notes]);
+      if (session.attempt?.of !== of) session.attempt = { id: crypto.randomUUID(), of };
+      session.keepDraft(); // so Enter after a restart is still the same send
+      this.model.keepNow();
+      const message = await this.model.api.send(session.chatId!, { text, reply: sent.reply?.id, images, files: sent.notes, client: session.attempt.id });
+      session.attempt = undefined;
       // What was typed or attached while this was on its way stays.
       if (session.box.text === sent.box.text) session.box = edit("");
       session.notes = session.notes.filter((note) => !sent.notes.includes(note));
@@ -326,7 +333,7 @@ export class Session {
       session.finished = null;
       void this.model.refresh();
     } catch (error) {
-      // Never sent again by itself: it may have arrived, and twice is worse than late.
+      // Not sent again by itself. Enter repeats the same client_id, so one that did arrive is not posted twice.
       this.model.say(`${describe(error)} Your message is still here. Press Enter to try again.`, true);
     } finally {
       this.sending = false;

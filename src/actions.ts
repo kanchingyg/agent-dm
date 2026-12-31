@@ -74,7 +74,7 @@ export const sendInput = z.object({
   client_id: z.string().trim().min(1).max(100).optional().describe("Any id you choose for this message. Sending again with the same client_id within a day returns the first message and wakes nobody again"),
 });
 /** Text may be empty when there are images or Markdown files. */
-export const captionInput = z.object({ text: messageText.default(""), reply_to: replyTo });
+export const captionInput = z.object({ text: messageText.default(""), reply_to: replyTo, client_id: sendInput.shape.client_id });
 export const REACTIONS = ["👍", "👀", "✅", "❤️", "😂", "👎"] as const;
 export const reactInput = z.object({ emoji: z.enum(REACTIONS).nullable() });
 

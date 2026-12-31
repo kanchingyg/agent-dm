@@ -116,7 +116,20 @@ header p{font-size:var(--t-xs);color:var(--muted)}
 .msg.arriving,.sending{animation:in var(--slow) var(--ease)}
 :root.lite .msg.arriving{animation:none}
 .sending .line-row .line{max-width:100%!important}
-.sending .body{opacity:.55}
+.sending .body,.sending .shots,.sending .files{opacity:.55}
+.sending button.file-card:disabled,.sending .shots button:disabled{opacity:1}
+.msg+.sending{margin-top:40px}
+.unsent{display:grid;justify-items:end;gap:var(--s1);margin-top:var(--s1);font-size:var(--t-xs);color:var(--muted);text-align:right}
+.unsent[hidden]{display:none}
+.unsent p{margin:0}
+.unsent b{color:var(--err);font-weight:600}
+.unsent .row{display:flex;gap:var(--s2)}
+.unsent button{height:36px;padding:0 var(--s3);font-size:var(--t-s)}
+@media (pointer:coarse){.unsent button{height:44px}}
+#offline{display:block;padding:0 var(--s2);font:400 11px/14px Geist,system-ui,sans-serif;letter-spacing:normal;color:var(--muted);text-align:center}
+#offline[hidden]{display:none}
+header h2:has(#offline:not([hidden])) #title{min-height:0;line-height:22px}
+#chats .unsent-mark{font-size:var(--t-xs);color:var(--err)}
 .day{max-width:760px;margin:0 auto var(--s6);text-align:center;color:var(--muted);font-size:var(--t-xs);font-weight:500}
 .swipe-icon{position:absolute;left:0;bottom:var(--s2);color:var(--muted);pointer-events:none}
 @keyframes in{from{opacity:0;transform:translateY(10px) scale(.99)}}
@@ -647,6 +660,7 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   #thread{padding-left:var(--s3);padding-right:var(--s3);padding-top:calc(var(--head) + var(--s3))}
   .msg,.sending{margin-bottom:22px}
   #thread>.msg:last-of-type{margin-bottom:0}
+  .msg+.sending{margin-top:22px}
   .body{padding:var(--s2) var(--s3);line-height:1.5}
   #status,#paused,#composer,#hint{padding-left:max(var(--s2),env(safe-area-inset-left));padding-right:max(var(--s2),env(safe-area-inset-right))}
   #dock{padding-bottom:max(var(--s2),env(safe-area-inset-bottom))}
@@ -658,7 +672,7 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   .msg:not(.mine) .line-row>time{position:absolute;top:0;right:0;padding:0;line-height:var(--h-s)}
   /* Title beside the back arrow, so a long one gets the room. */
   header{grid-template-columns:auto minmax(0,1fr) auto}
-  #title{text-align:left}
+  #title,#offline{text-align:left}
   header .title-edit{width:100%;text-align:left}
   .head-menu-inner{flex-direction:column}
   .head-acts{flex:none}
@@ -1007,7 +1021,7 @@ input[role=switch]:checked::before{transform:translateX(18px)}
     <div id="shade" aria-hidden="true"></div>
     <header>
       <button type="button" id="menu" class="icon" aria-label="Chats" title="Chats" aria-controls="side" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></button>
-      <h2><button type="button" id="title" title="Press to rename" aria-haspopup="false">New chat</button></h2>
+      <h2><button type="button" id="title" title="Press to rename" aria-haspopup="false">New chat</button><small id="offline" role="status" hidden>Sin conexión</small></h2>
       <div class="head-end">
       <button type="button" id="members" aria-haspopup="dialog" hidden></button>
       <button type="button" id="chat-more" class="icon" aria-label="Chat actions" title="Chat actions" aria-controls="head-menu" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg></button>

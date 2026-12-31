@@ -100,7 +100,7 @@ function mimeForName(name: string): ImageMime | null {
 }
 
 /** A message sent as a form: optional `text`, up to three image `images`, and up to three Markdown `files`. */
-export async function readForm(request: Request): Promise<{ text: string | undefined; reply_to: string | undefined; images: ImageAttach[]; files: Note[] }> {
+export async function readForm(request: Request): Promise<{ text: string | undefined; reply_to: string | undefined; client_id: string | undefined; images: ImageAttach[]; files: Note[] }> {
   if (Number(request.headers.get("Content-Length")) > FORM_BYTES_MAX) throw tooLarge();
   const form = await request.formData().catch(() => {
     throw new ApiError(400, "invalid_request", "Send the images as a valid form and try again.");
@@ -119,7 +119,7 @@ export async function readForm(request: Request): Promise<{ text: string | undef
     const value = form.get(name);
     return typeof value === "string" ? value : undefined;
   };
-  return { text: field("text"), reply_to: field("reply_to"), images, files };
+  return { text: field("text"), reply_to: field("reply_to"), client_id: field("client_id"), images, files };
 }
 
 export type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
