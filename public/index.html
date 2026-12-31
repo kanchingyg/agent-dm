@@ -438,24 +438,25 @@ button.react::after{content:"";position:absolute;inset:-9px -2px}
   #text{min-height:var(--h)}
   #attach,#mic,#send{width:44px;height:44px}
 }
-/* How full the context is: outside the bar, on the middle of Send. With no room beside the bar, the bar makes it. */
-#composer{position:relative}
-#usage{position:absolute;right:var(--s2);bottom:9px;width:64px;height:48px;padding:0;gap:5px;border-color:transparent;background:transparent;color:var(--muted);font-size:var(--t-xs);font-variant-numeric:tabular-nums}
+/* How full the context is: always right after the bar, on the middle of Send. A row, so it has its place at every width and in both panes. */
+#composer{display:flex;align-items:flex-end;gap:var(--s2)}
+.bar{flex:1;min-width:0}
+#usage{flex:none;width:64px;height:48px;margin-bottom:9px;padding:0;gap:5px;border-color:transparent;background:transparent;color:var(--muted);font-size:var(--t-xs);font-variant-numeric:tabular-nums}
 @media (hover:hover){#usage:hover{background:var(--hover);border-color:transparent;color:var(--fg)}}
 #usage[aria-expanded=true]{background:var(--hover);color:var(--fg)}
 #usage svg{flex:none;transform:rotate(-90deg);stroke-width:3}
 #usage circle{opacity:.25}
 #usage .full{opacity:1;stroke-linecap:butt;stroke-dasharray:calc(var(--full,0)*100) 100;transition:stroke-dasharray var(--slow) var(--ease)}
 #usage.near .full{stroke:var(--err)}
-#composer:has(#usage:not([hidden])){padding-right:calc(64px + var(--s3))}
-@container (min-width:940px){#composer:has(#usage:not([hidden])){padding-right:var(--s4)}#usage{right:auto;left:calc(100% - var(--s2))}}
 @media (max-width:700px){
-  #usage{right:var(--s1);bottom:5px;width:44px;height:44px}
+  #composer{gap:var(--s1)}
+  #usage{height:44px;margin-bottom:5px}
+}
+/* Only a real phone, not a narrow pane: the ring alone, and while writing the text has all the width. */
+@media (max-width:700px) and (pointer:coarse){
+  #usage{width:44px}
   #usage-share{display:none}
-  #composer:has(#usage:not([hidden])){padding-right:calc(44px + var(--s2))}
-  /* While writing on a phone the text has all the width. */
   #composer:has(#text:focus) #usage{display:none}
-  #composer:has(#text:focus){padding-right:var(--s2)}
 }
 #ctx.usage{width:min(340px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow-y:auto;padding:var(--s4)}
 #ctx.usage.sheet{width:auto;max-height:85dvh;padding:var(--s6) var(--s4) max(var(--s4),env(safe-area-inset-bottom))}

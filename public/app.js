@@ -706,7 +706,7 @@ async function openUsage() {
   const go = (label, name) => el("button", { type: "button", textContent: label, onclick: () => { closeCtx(); COMMANDS.find((x) => x.name === name).run(c); } });
   const draw = () => { if (sizesRead.has(c.id)) body.replaceChildren(...contextParts(sizesRead.get(c.id))); };
   draw();
-  popup(0, 0, [body, el("div", { className: "row" }, go("Compact…", "compact"), go("Open Context", "context"))], phone.matches ? "usage sheet" : "usage");
+  popup(0, 0, [body, el("div", { className: "row" }, go("Compact…", "compact"), go("Open Context", "context"))], phone.matches && !desktopKeys ? "usage sheet" : "usage"); // a narrow pane is still a computer
   placeUsage();
   $("usage").setAttribute("aria-expanded", "true");
   try {
