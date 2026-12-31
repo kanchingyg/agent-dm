@@ -1003,69 +1003,7 @@ function closeSide() {
   $("pane").removeAttribute("src");
 }
 
-// The line between the two chats: drag it, use the arrows, or press it twice for equal halves.
-const SPLIT = "agent-dm-split";
-function setSplit(share, keep = true) {
-  const at = Math.min(0.75, Math.max(0.25, Number(share) || 0.5)); // the least width of each pane is in index.html
-  for (const pane of [document.querySelector("main"), $("pane")]) pane.style.setProperty("--split", at);
-  $("split").setAttribute("aria-valuenow", Math.round(at * 100));
-  if (keep) localStorage.setItem(SPLIT, at);
-}
-function splitNow() {
-  const left = document.querySelector("main").getBoundingClientRect();
-  return left.width / ($("pane").getBoundingClientRect().right - left.left);
-}
-setSplit(localStorage.getItem(SPLIT), false);
-// While the line moves, messages out of sight keep their width, so each frame lays out only what shows. Both panes run this.
-function holdFar(on) {
-  document.documentElement.classList.toggle("splitting", on);
-  const thread = $("thread");
-  const nodes = [...thread.children];
-  const { top, height } = thread.getBoundingClientRect();
-  const boxes = nodes.map((node) => node.getBoundingClientRect());
-  if (on) {
-    thread.style.overflowX = "hidden"; // a held message can be wider than the pane
-    boxes.forEach((box, i) => { if (box.bottom < top - height || box.top > top + 2 * height) nodes[i].style.width = box.width + "px"; });
-    return;
-  }
-  const at = boxes.findIndex((box) => box.bottom > top + 4);
-  thread.style.overflowX = "";
-  for (const node of nodes) node.style.width = "";
-  if (pinned) stick();
-  else if (at >= 0) thread.scrollTop += nodes[at].getBoundingClientRect().top - boxes[at].top;
-}
-const holdBoth = (on) => { holdFar(on); $("pane").contentWindow?.holdFar?.(on); };
-// One width per frame, measured once at the press: reading the page after each move would lay both chats out again.
-let splitFrame = 0, splitTo = 0, splitBox = null;
-$("split").addEventListener("pointerdown", (e) => {
-  if (!e.isPrimary || e.button) return;
-  $("split").setPointerCapture(e.pointerId); // or the second pane, a frame, takes the pointer
-  $("split").classList.add("moving");
-  const { left } = document.querySelector("main").getBoundingClientRect();
-  splitBox = { left, width: $("pane").getBoundingClientRect().right - left };
-  holdBoth(true);
-});
-// Safari starts selecting text from the mouse event, whatever happens to the pointer one.
-$("split").addEventListener("mousedown", (e) => { e.preventDefault(); $("split").focus({ preventScroll: true, focusVisible: false }); });
-$("split").addEventListener("pointermove", (e) => {
-  if (!$("split").hasPointerCapture(e.pointerId)) return;
-  splitTo = (e.clientX - splitBox.left) / splitBox.width;
-  timeFrames();
-  splitFrame ||= requestAnimationFrame(() => { splitFrame = 0; setSplit(splitTo, false); });
-});
-$("split").addEventListener("lostpointercapture", () => {
-  $("split").classList.remove("moving");
-  if (splitFrame) { cancelAnimationFrame(splitFrame); splitFrame = 0; setSplit(splitTo, false); }
-  setSplit(splitNow());
-  holdBoth(false);
-});
-$("split").addEventListener("dblclick", () => setSplit(0.5));
-$("split").addEventListener("keydown", (e) => {
-  const step = { ArrowLeft: -0.03, ArrowRight: 0.03 }[e.key];
-  if (!step) return;
-  e.preventDefault();
-  setSplit(splitNow() + step);
-});
+localStorage.removeItem("agent-dm-split"); // left by the draggable split, which is gone
 
 function setCollapsed(collapsed) {
   $("app").classList.toggle("collapsed", collapsed);
@@ -1716,10 +1654,40 @@ function turnStep(text, nodes) {
   return step;
 }
 
-function fadeTurns() {
+// The list never scrolls: it shows the turns that fit, around the one being read. Earlier and Later step through the rest.
+let turnSteps = [];
+let turnsFrom = 0;
+function turnsRoom() {
+  const thread = $("thread");
+  const css = getComputedStyle(thread);
+  const open = thread.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
+  return Math.max(1, Math.min(12, Math.floor((open - 32) / 26) - 2)); // two rows are kept for Earlier and Later
+}
+
+function paintTurns(at) {
+  const room = turnsRoom();
+  if (at < turnsFrom) turnsFrom = at;
+  if (at >= turnsFrom + room) turnsFrom = at - room + 1;
+  turnsFrom = Math.max(0, Math.min(turnsFrom, turnSteps.length - room));
+  const to = turnsFrom + room;
+  const more = (text, onclick) => {
+    const node = el("button", { type: "button", className: "more", onclick }, el("span", { textContent: text }), el("i", { ariaHidden: "true" }));
+    node.ariaLabel = text + " messages";
+    return node;
+  };
+  const rows = turnSteps.slice(turnsFrom, to);
+  if (turnsFrom > 0 || (history && !noOlder)) rows.unshift(more("Earlier", earlierTurns));
+  if (to < turnSteps.length) rows.push(more("Later", () => showMessage(turnSteps[Math.min(turnSteps.length, to + room) - 1].nodes[0])));
   const nav = $("turns");
-  nav.classList.toggle("fade-top", nav.scrollTop > 2);
-  nav.classList.toggle("fade-bottom", nav.scrollTop + nav.clientHeight < nav.scrollHeight - 2);
+  if (rows.length === nav.children.length && rows.every((row, i) => row === nav.children[i] || (row.className === "more" && nav.children[i].ariaLabel === row.ariaLabel))) return;
+  nav.replaceChildren(...rows);
+}
+
+async function earlierTurns() {
+  const first = turnSteps[turnsFrom];
+  if (!turnsFrom) await loadOlder();
+  const at = first ? turnSteps.findIndex((step) => step.nodes.includes(first.nodes[0])) : 0;
+  if (at > 0) showMessage(turnSteps[Math.max(0, at - turnsRoom())].nodes[0]);
 }
 
 // Short titles written by a small model, by message id. Until one arrives, a turn shows its own words.
@@ -1774,13 +1742,8 @@ function drawTurns() {
     else steps.push({ title, nodes: run });
   }
   steps = steps.map(({ title, nodes }) => turnStep(title || nodes.map(turnLabel).join(" · "), nodes));
-  const earlier = history && !noOlder
-    ? [el("button", { type: "button", onclick: () => loadOlder() }, el("span", { textContent: "Earlier" }), el("i", { ariaHidden: "true" }))]
-    : [];
-  if (earlier[0]) earlier[0].ariaLabel = "Earlier";
-  $("turns").hidden = steps.length < 2 && !earlier.length;
-  $("turns").replaceChildren(...earlier, ...steps);
-  fadeTurns();
+  $("turns").hidden = steps.length < 2 && !(history && !noOlder);
+  turnSteps = steps;
   markTurn();
 }
 
@@ -1788,16 +1751,14 @@ function drawTurns() {
 function markTurn() {
   if (noTurns()) return;
   const thread = $("thread");
-  const steps = [...$("turns").children];
   const line = thread.getBoundingClientRect().top + thread.clientHeight / 3;
   const atEnd = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 8;
-  const at = atEnd ? steps.length - 1 : Math.max(0, steps.findLastIndex((step) => step.nodes?.[0]?.getBoundingClientRect().top <= line));
-  const nav = $("turns");
-  const step = nav.children[at];
+  const at = atEnd ? turnSteps.length - 1 : Math.max(0, turnSteps.findLastIndex((step) => step.nodes[0].getBoundingClientRect().top <= line));
+  paintTurns(Math.max(0, at));
+  const step = turnSteps[at];
   if (!step || step.hasAttribute("aria-current")) return;
-  nav.querySelector("[aria-current]")?.removeAttribute("aria-current");
+  for (const other of turnSteps) other.removeAttribute("aria-current");
   step.setAttribute("aria-current", "step");
-  if (!nav.matches(":hover")) nav.scrollTop = step.offsetTop - nav.clientHeight / 2;
 }
 
 // What changes after a message is sent: who has read, who reacted, and whose answer is awaited.
@@ -1866,7 +1827,7 @@ function renderMarks() {
     if (isTyping(now)) typing.push(now);
     else if (byId.has(a.message_id)) at(byId.get(a.message_id)).asks.push(now);
   }
-  paintTyping(typing, nodes);
+  paintTyping(typing);
   for (const [name, last] of Object.entries(marks.seen)) {
     const node = nodes.findLast((n) => Number(n.dataset.id) <= last);
     if (node && node.dataset.sender !== name && newest.get(name)?.message_id !== Number(node.dataset.id)) at(node).seen.push(name);
@@ -1937,45 +1898,7 @@ function isTyping({ target, state, since }) {
   return state !== "waiting" || Boolean(p?.wakes && !p.wake_retry_at && !p.next_wake_at && !p.wake_failed && !p.silent);
 }
 
-const TYPING = {
-  claude: ["Clauding", "Pondering", "Simmering", "Noodling", "Percolating", "Musing"],
-  topic: ["Digging into", "Thinking about", "Connecting", "Working through", "Chewing on"],
-  other: ["Thinking", "Working", "Writing"],
-};
-const SMALL_WORDS = new Set("about after again also because before being could every first other please should their there these thing things think those where which while would ahora algo aunque cada como cuando deberia deberias desde donde entonces estaba estan estas estos hacen hacer hasta mejor mismo mucha mucho mientras nuestro porque puede quiero siempre sobre solamente tambien tiene tienen todas todos digamos bueno buena favor message mensaje".split(" "));
-
-/** The words that say most in the message an agent is answering. */
-function topicsOf(node) {
-  const names = [...people.keys()].join(" ").toLowerCase();
-  const words = (node?.querySelector(".body")?.textContent || "").match(/\p{L}{5,18}/gu) || [];
-  const seen = new Map();
-  for (const word of words) {
-    const key = word.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
-    if (!SMALL_WORDS.has(key) && !names.includes(key)) seen.set(key, word.toLowerCase());
-  }
-  return [...seen.values()].sort((a, b) => b.length - a.length).slice(0, 5);
-}
-
-/** How long this agent usually takes, from the messages on screen: to its first word after yours, or from "on it" to the result. */
-function usualWait(name, nodes, started) {
-  const took = [];
-  let from = 0;
-  for (const node of nodes) {
-    const at = Date.parse(node.querySelector("time").dateTime);
-    if (node.dataset.sender === "Owner") { if (!started) from ||= at; continue; }
-    if (node.dataset.sender !== name) continue;
-    const fyi = /^\s*FYI\b/i.test(node.querySelector(".body")?.textContent || "");
-    if (from) took.push(at - from);
-    from = started && fyi ? at : 0;
-  }
-  const last = took.slice(-9).sort((a, b) => a - b);
-  return last.length < 3 ? 0 : Math.max(10000, last[last.length >> 1]); // the middle one, so a night's wait does not count
-}
-
-const spell = (ms) => (ms < 55000 ? Math.max(5, Math.round(ms / 5000) * 5) + " s" : ms < 3600000 ? Math.round(ms / 60000) + " min" : Math.round(ms / 3600000) + " h");
-let typingTimer = 0;
-
-function paintTyping(asks, nodes) {
+function paintTyping(asks) {
   const thread = $("thread");
   const rows = new Map(asks.map((a) => [a.target, a]));
   if (marks.compacting?.who) rows.set(marks.compacting.who, { target: marks.compacting.who, compacting: true, since: marks.compacting.at });
@@ -1987,45 +1910,18 @@ function paintTyping(asks, nodes) {
   for (const [name, a] of rows) {
     const key = JSON.stringify([a.message_id, a.state, a.compacting, a.session_url, brandOf(name)]);
     if (kept.get(name)?.dataset.key === key) { kept.delete(name); continue; }
-    const brand = brandOf(name);
-    const asked = nodes.find((n) => Number(n.dataset.id) === a.message_id);
-    const topics = brand === "grok" || brand === "cursor" ? topicsOf(asked) : [];
-    const say = a.compacting ? ["Compacting the chat"]
-      : topics.length ? topics.map((word, i) => TYPING.topic[i % TYPING.topic.length] + " " + word)
-      : brand === "duet" || brand === "claude" ? TYPING.claude : TYPING.other;
     const row = el("div", { className: "typing-row" }, avatar(name),
-      el("b", { textContent: name }),
-      el("span", { className: "typing-say", ariaHidden: "true" }), // the words change; a reader hears the label once
-      el("span", { className: "typing-dots", ariaHidden: "true" }, el("i"), el("i"), el("i")),
-      el("small", { ariaHidden: "true" }),
-      ...(a.session_url ? [el("a", { className: "session", href: a.session_url, target: "_blank", rel: "noopener noreferrer", textContent: "Open", title: "Open session", ariaLabel: "Open " + name + "'s session" })] : []));
+      a.session_url ? el("a", { className: "typing-name", href: a.session_url, target: "_blank", rel: "noopener noreferrer", textContent: name, title: "Open session", ariaLabel: "Open " + name + "'s session" })
+        : el("b", { className: "typing-name", textContent: name }),
+      ...(a.compacting ? [el("span", { className: "muted", textContent: "Compacting" })] : []),
+      el("span", { className: "typing-dots", ariaHidden: "true" }, el("i"), el("i"), el("i")));
     row.setAttribute("role", "group");
     row.setAttribute("aria-label", name + (a.compacting ? " is compacting the chat" : " is working on an answer"));
-    Object.assign(row.dataset, { name, key, brand });
-    row.say = say;
-    row.since = Date.parse(a.state === "read" && asked?.querySelector("time").dateTime || a.since); // counted from your message, as usualWait does
-    row.usual = a.compacting ? 0 : usualWait(name, nodes, a.state === "working");
+    Object.assign(row.dataset, { name, key });
     const old = kept.get(name);
     if (old) { old.replaceWith(row); kept.delete(name); } else box.append(row);
   }
   for (const row of kept.values()) row.remove();
-  tickTyping();
-  typingTimer ||= setInterval(tickTyping, 4000);
-}
-
-function tickTyping() {
-  const rows = $("thread").querySelectorAll(".typing-row");
-  if (!rows.length) { clearInterval(typingTimer); typingTimer = 0; return; }
-  if (document.hidden) return;
-  for (const row of rows) {
-    const waited = Math.max(0, Date.now() - row.since);
-    const say = row.querySelector(".typing-say");
-    const text = row.say[Math.floor(waited / 8000) % row.say.length];
-    if (say.textContent !== text) say.replaceChildren(el("span", { textContent: text }));
-    const left = row.usual - waited;
-    row.querySelector("small").textContent = !row.usual ? (waited > 60000 ? spell(waited) : "")
-      : left > 0 ? "≈" + spell(left) + " left" : waited > row.usual * 1.5 ? spell(waited) + ", longer than usual" : "any moment";
-  }
 }
 
 // Where a summary took the place of older messages for new sessions. The half in its id keeps it right after the last one it covers.
@@ -4062,9 +3958,10 @@ const sizes = new ResizeObserver(() => {
     // Not on main: that restyled every message each time the message bar grew a line.
     for (const id of ["thread", "jump", "veil", "turns", "home"]) $(id).style.setProperty("--dock", nextDock + "px");
     stick();
-    fadeTurns();
+    markTurn();
   });
 });
+addEventListener("resize", () => { if (!turnTick) turnTick = requestAnimationFrame(() => { turnTick = 0; markTurn(); }); });
 sizes.observe(document.querySelector("header"));
 sizes.observe($("dock"));
 
@@ -4192,7 +4089,6 @@ document.querySelector("main").addEventListener("drop", (e) => {
   else if (id !== currentId) openSide(id);
 });
 addEventListener("dragend", () => { $("drop").hidden = true; });
-$("turns").addEventListener("scroll", fadeTurns, { passive: true });
 // The ticks stay out of sight until the mouse comes near their edge.
 const main = document.querySelector("main");
 main.addEventListener("pointermove", (e) => {

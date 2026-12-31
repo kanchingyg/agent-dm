@@ -253,8 +253,6 @@ code{display:block;margin-top:var(--s1);max-height:96px;overflow-y:auto;padding:
 main{flex:1;min-width:0;display:flex;flex-direction:column;container-type:inline-size;position:relative;isolation:isolate;overflow:clip;--head:64px}
 /* Not inherited, so a taller message bar does not restyle the messages. */
 @property --dock{syntax:"<length>";inherits:false;initial-value:100px}
-/* Set on the two panes alone: inherited from #app, a drag would restyle every message. */
-@property --split{syntax:"<number>";inherits:false;initial-value:.5}
 /* Not inherited either: a moving pointer must not restyle the icons inside the glass, which flicker in Safari. */
 @property --mx{syntax:"<length-percentage>";inherits:false;initial-value:50%}
 @property --my{syntax:"<length-percentage>";inherits:false;initial-value:-60%}
@@ -281,18 +279,15 @@ main:not(.is-home) #dock>#status{pointer-events:none}
 main:not(.is-home) #veil{position:absolute;z-index:1;left:0;right:0;bottom:0;height:calc(var(--dock) + 40px);pointer-events:none;background:linear-gradient(transparent,color-mix(in srgb,var(--bg) 45%,transparent) 56px,color-mix(in srgb,var(--bg) 94%,transparent) calc(100% - 28px));-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);-webkit-mask:linear-gradient(transparent,#000 56px);mask:linear-gradient(transparent,#000 56px)}
 .bar{background-color:color-mix(in srgb,var(--panel) 66%,transparent)}
 /* One tick per message of yours; pointing at them opens the list, a solid card: fading it would let the messages behind show through. */
-#turns{position:absolute;z-index:4;right:0;top:calc(var(--head) + var(--s2));bottom:calc(var(--dock) + var(--s2));margin:auto 0;height:max-content;max-height:calc(100% - var(--head) - var(--dock) - var(--s4));display:flex;flex-direction:column;overflow-x:hidden;overflow-y:auto;padding:var(--s2) 0;border:1px solid transparent;border-radius:var(--r-l)}
+#turns{position:absolute;z-index:4;right:0;top:calc(var(--head) + var(--s2));bottom:calc(var(--dock) + var(--s2));margin:auto 0;height:max-content;max-height:calc(100% - var(--head) - var(--dock) - var(--s4));display:flex;flex-direction:column;overflow:hidden;padding:var(--s2) 0;border:1px solid transparent;border-radius:var(--r-l)}
 #turns:not(.near,:hover,:focus-within){opacity:0}
 #turns{transition:opacity var(--slow) var(--ease)}
-#turns.fade-top{mask-image:linear-gradient(transparent,#000 16px,#000);-webkit-mask-image:linear-gradient(transparent,#000 16px,#000)}
-#turns.fade-bottom{mask-image:linear-gradient(#000,#000 calc(100% - 16px),transparent);-webkit-mask-image:linear-gradient(#000,#000 calc(100% - 16px),transparent)}
-#turns.fade-top.fade-bottom{mask-image:linear-gradient(transparent,#000 16px,#000 calc(100% - 16px),transparent);-webkit-mask-image:linear-gradient(transparent,#000 16px,#000 calc(100% - 16px),transparent)}
 #turns button{justify-content:flex-end;gap:var(--s3);width:100%;height:12px;flex:none;padding:0 2px 0 var(--s2);border:0;border-radius:0;background:none;color:var(--muted);font-size:var(--t-s);font-weight:400;transition:none}
 #turns button:active{transform:none}
 #turns span{display:none;overflow:hidden;text-overflow:ellipsis;max-width:170px}
 #turns i{flex:none;width:9px;height:2px;border-radius:2px;background:currentColor;opacity:.45}
 #turns [aria-current] i{width:13px;height:3px;background:var(--mark);opacity:1}
-#turns:is(:hover,:focus-within){right:var(--s2);max-height:min(340px,calc(100% - var(--head) - var(--dock) - var(--s4)));padding:var(--s1);background:var(--panel);border-color:var(--line);box-shadow:var(--shadow);-webkit-mask-image:none;mask-image:none}
+#turns:is(:hover,:focus-within){right:var(--s2);padding:var(--s1);background:var(--panel);border-color:var(--line);box-shadow:var(--shadow)}
 #turns:is(:hover,:focus-within) button{height:26px;border-radius:var(--r-s);font-size:var(--t-xs)}
 #turns:is(:hover,:focus-within) span{display:block}
 @media (hover:hover){#turns button:hover{color:var(--fg);background:var(--hover)}}
@@ -396,17 +391,14 @@ header.menu-open #head-menu{opacity:1;visibility:visible;transform:none;transiti
 .at-end .typing{position:relative;z-index:2}
 .typing-row{display:flex;align-items:center;gap:var(--s2);min-width:0;min-height:32px;font-size:var(--t-s);animation:in var(--slow) var(--ease)}
 .typing-row .avatar{flex:none}
-.typing-row b{flex:none;font-weight:600}
-.typing-say{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
-.typing-say span{animation:fade var(--slow) var(--ease)}
-.typing-row small{flex:none;color:var(--muted);font-size:var(--t-xs);font-variant-numeric:tabular-nums}
+.typing-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;font-weight:600;text-decoration:none}
+a.typing-name:hover{text-decoration:underline;text-underline-offset:2px}
 .typing-dots{display:inline-flex;flex:none;gap:3px}
 .typing-dots i{width:4px;height:4px;border-radius:50%;background:var(--muted);animation:typing 1.2s ease-in-out infinite}
 .typing-dots i:nth-child(2){animation-delay:.16s}
 .typing-dots i:nth-child(3){animation-delay:.32s}
 :root.away .typing-dots i{animation:none}
 @keyframes typing{0%,60%,100%{opacity:.25}30%{opacity:1}}
-@keyframes fade{from{opacity:0}}
 .foot button{height:24px;padding:0 var(--s2);font-size:var(--t-xs)}
 /* Reactions sit over the bottom corner of the bubble, on the side it starts from. */
 .reacts{position:absolute;z-index:1;top:calc(100% - 9px);left:var(--s3);display:flex;gap:var(--s1);width:max-content}
@@ -598,21 +590,10 @@ a.button{display:inline-flex;align-items:center;justify-content:center;height:va
 /* The size while two fingers pinch. */
 #pinch-size{position:absolute;z-index:5;top:40%;left:50%;padding:var(--s3) var(--s4);border-radius:var(--r-m);border:1px solid var(--line);background:var(--panel);box-shadow:var(--shadow);font:600 var(--t-l) var(--mono);opacity:0;transform:translate(-50%,-50%) scale(.92);pointer-events:none;transition:opacity var(--fast) var(--ease),transform var(--fast) var(--ease)}
 #pinch-size.on{opacity:1;transform:translate(-50%,-50%)}
-#pane{flex:calc(1 - var(--split,.5)) 1 0;min-width:300px;border:0;height:100%}
-/* The line between two chats: thin at rest, with a grip in the middle; the part that takes the mouse is wider than it looks. */
-#split{position:relative;z-index:6;flex:none;width:1px;background:var(--line);cursor:col-resize;touch-action:none;outline:none;transition:background var(--fast)}
-#split::before{content:"";position:absolute;inset:0 -6px}
-#split::after{content:"";position:absolute;top:50%;left:50%;width:5px;height:36px;border-radius:var(--r-full);background:var(--muted);box-shadow:0 0 0 3px var(--bg);opacity:.55;transform:translate(-50%,-50%);transition:height var(--slow) var(--spring),opacity var(--fast)}
-/* While the line moves: nothing is selected, the second pane does not take the mouse, and no glass is blurred again at each width. */
-.splitting body{-webkit-user-select:none;user-select:none;cursor:col-resize}
-.splitting #pane{pointer-events:none}
-.splitting :is(header,.bar,#veil){-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
-#split{-webkit-user-select:none;user-select:none}
-#split.moving,#split:focus-visible{background:var(--mark)}
-#split.moving::after,#split:focus-visible::after{height:64px;opacity:1}
-@media (hover:hover){#split:hover{background:var(--mark)}#split:hover::after{height:64px;opacity:1}}
+#pane{flex:1;min-width:0;border:0;height:100%}
+/* The line between two chats: fixed, a hairline that fades at both ends. */
+#split{flex:none;width:1px;background:linear-gradient(transparent,var(--line) 15%,var(--line) 85%,transparent);pointer-events:none}
 #app:not(.side) #split{display:none}
-@media (min-width:900px){#app.side main{flex:var(--split,.5) 1 0;min-width:300px}}
 #drop{position:fixed;z-index:9;top:var(--s2);bottom:var(--s2);right:var(--s2);width:40%;display:grid;place-items:center;border:2px dashed var(--mark);border-radius:var(--r-xl);background:color-mix(in srgb,var(--mark) 14%,transparent);pointer-events:none}
 /* Files are dropped on the message box, which grows upwards to be easy to hit. */
 #drop-files{position:absolute;z-index:4;left:-1px;right:-1px;bottom:-1px;height:max(calc(100% + 2px),148px);display:grid;place-content:center;justify-items:center;gap:var(--s2);border:2px dashed color-mix(in srgb,var(--mark) 45%,transparent);border-radius:var(--r-l);background:var(--panel);box-shadow:var(--shadow);color:var(--muted);font-weight:500;transform-origin:bottom;animation:drop-in var(--slow) var(--ease);transition:border-color var(--fast),background var(--fast),color var(--fast)}
@@ -1070,7 +1051,7 @@ input[role=switch]:checked::before{transform:translateX(18px)}
     <button type="button" id="update" hidden>Update ready</button>
     </div>
   </main>
-  <div id="split" role="separator" aria-orientation="vertical" aria-label="Width of the two chats" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50" tabindex="0" title="Drag to resize. Double-click for equal halves"></div>
+  <div id="split" aria-hidden="true"></div>
   <iframe id="pane" title="Second chat" hidden></iframe>
 </div>
 <div id="leaving" role="status" hidden>Press back again to leave. Tap to stay.</div>
