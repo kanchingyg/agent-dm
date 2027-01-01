@@ -174,6 +174,7 @@ export class Directory extends DurableObject<Env> {
     if (!askCols.some((c) => c.name === "told")) this.sql.exec("ALTER TABLE asks ADD COLUMN told INTEGER NOT NULL DEFAULT 0");
     if (!askCols.some((c) => c.name === "told_at")) this.sql.exec("ALTER TABLE asks ADD COLUMN told_at INTEGER NOT NULL DEFAULT 0");
     if (!askCols.some((c) => c.name === "shared")) this.sql.exec("ALTER TABLE asks ADD COLUMN shared INTEGER NOT NULL DEFAULT 0");
+    if (!askCols.some((c) => c.name === "passed_to")) this.sql.exec("ALTER TABLE asks ADD COLUMN passed_to TEXT COLLATE NOCASE");
     if (!askCols.some((c) => c.name === "session_url")) this.sql.exec("ALTER TABLE asks ADD COLUMN session_url TEXT");
     const stepCols = this.sql.exec<{ name: string }>("PRAGMA table_info(steps)").toArray();
     if (!stepCols.some((c) => c.name === "lesson")) this.sql.exec("ALTER TABLE steps ADD COLUMN lesson INTEGER");
@@ -1333,10 +1334,17 @@ export class Directory extends DurableObject<Env> {
     for (const a of answered) this.sql.exec("DELETE FROM asks WHERE chat_id = ? AND message_id = ? AND target = ?", chatId, a.message_id, sender);
     if (answered.length) this.release(sender);
     if (answered.length < open.length) this.working(chatId, sender);
+    // An FYI: that names one agent may pass the work on, so that agent's answer closes what the sender still owes a person.
+    const to = progress && agents.has(sender) ? named.filter((name) => name !== sender && agents.has(name)) : [];
+    if (to.length === 1) {
+      for (const a of open) if (!agents.has(a.asker)) this.sql.exec("UPDATE asks SET passed_to = ? WHERE chat_id = ? AND message_id = ? AND target = ? AND shared = 1", to[0], chatId, a.message_id, sender);
+    }
     // Where Owner set areas, a message that named nobody is for whoever it fits, so one answer settles it for all.
     if (settles) {
       // Only the message it replies to, or the newest it owed: an earlier one may fit another agent.
       this.settleShared(chatId, replyTo ?? answered.at(-1)?.message_id ?? 0);
+      const passed = this.sql.exec<{ target: string }>("DELETE FROM asks WHERE chat_id = ? AND passed_to = ? AND message_id < ? RETURNING target", chatId, sender, messageId).toArray();
+      for (const target of new Set(passed.map((a) => a.target))) this.release(target);
     }
     const askers = answered.map((a) => a.asker);
     // An agent's update asks for nothing back, nor does its answer unless it also asks a question. Otherwise two agents would owe each other forever.

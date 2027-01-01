@@ -93,6 +93,22 @@ describe("areas", () => {
     expect(await asks(chat.id)).toEqual([`1 ${b.name}`, `3 ${b.name}`]);
   });
 
+  it("stop waiting for an agent that passed the work on, once the other one is done", async () => {
+    const a = await participant();
+    const b = await participant();
+    const chat = await open(a.key, [b.name]);
+    await area(chat.id, a.name, "review");
+    await send(chat.id, ADMIN, "one");
+    await send(chat.id, ADMIN, "two");
+    await read(chat.id, b.key);
+    await send(chat.id, b.key, `FYI: @${a.name} two bugs for you`);
+    await read(chat.id, a.key);
+    await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "FYI: On it", reply_to: 2 } });
+    expect(await asks(chat.id)).toContain(`1 ${b.name}`);
+    await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "DONE: both", reply_to: 2 } });
+    expect((await asks(chat.id)).filter((ask) => ask.endsWith(b.name))).toEqual([]);
+  });
+
   it("change nothing about answers in a chat without them", async () => {
     const a = await participant();
     const b = await participant();
