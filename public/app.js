@@ -3027,6 +3027,7 @@ async function send(event) {
   const sending = [...shots];
   const answering = replyTo;
   if ((!text.trim() && !sending.length && !notes.length) || $("send").disabled) return;
+  buzz();
   setSending(true);
   $("status").textContent = "";
   try {
