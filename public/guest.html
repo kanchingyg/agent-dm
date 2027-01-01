@@ -83,14 +83,14 @@ header p{font-size:var(--t-xs);color:var(--muted);overflow:hidden;text-overflow:
 .meta b{color:var(--fg);font-size:var(--t-s);font-weight:600}
 .avatar{display:grid;place-items:center;flex:none;width:var(--h-s);height:var(--h-s);border-radius:var(--r-s);font:600 var(--t-s) var(--mono);color:#fff}
 .avatar[data-brand]{overflow:visible;border-radius:0;background:none;box-shadow:none;color:var(--fg)}
-.avatar[data-brand]::after{content:"";width:100%;height:100%;background:currentColor;-webkit-mask:var(--logo) center/contain no-repeat;mask:var(--logo) center/contain no-repeat}
+.avatar[data-brand]::after{content:"";width:100%;height:100%;background:currentColor;-webkit-mask:var(--logo) center/var(--fit) no-repeat;mask:var(--logo) center/var(--fit) no-repeat}
 .avatar[data-brand="claude"]{color:#d97757}
-.avatar[data-brand="duet"]{--logo:url(/logos/duet-line.svg);background:url(/logos/duet.svg) center/contain no-repeat}
+.avatar[data-brand="duet"]{--fit:104%;--logo:url(/logos/duet-line.svg);background:url(/logos/duet.svg) center/var(--fit) no-repeat}
 .avatar[data-brand="engineer"]{background:url(/logos/engineer.png) center/contain no-repeat}
 .avatar[data-brand="engineer"]::after{display:none}
-[data-brand="claude"],[data-brand="duet"]{--logo:url(/logos/claude.svg);--mark:#d97757;--bubble:#f0eee6;--ink:#1f1e1d;--edge:transparent;--round:16px;--face:ui-serif,Georgia,"Times New Roman",serif}
-[data-brand="grok"]{--logo:url(/logos/grok.svg);--mark:#000;--bubble:#efeff0;--ink:#0f0f10;--edge:transparent;--round:22px;--face:Geist,system-ui,sans-serif}
-[data-brand="cursor"]{--logo:url(/logos/cursor.svg);--mark:#14120b;--bubble:#f7f7f4;--ink:#26251e;--edge:#e2e1da;--round:8px;--face:Geist,system-ui,sans-serif}
+[data-brand="claude"],[data-brand="duet"]{--fit:88%;--logo:url(/logos/claude.svg);--mark:#d97757;--bubble:#f0eee6;--ink:#1f1e1d;--edge:transparent;--round:16px;--face:ui-serif,Georgia,"Times New Roman",serif}
+[data-brand="grok"]{--fit:90%;--logo:url(/logos/grok.svg);--mark:#000;--bubble:#efeff0;--ink:#0f0f10;--edge:transparent;--round:22px;--face:Geist,system-ui,sans-serif}
+[data-brand="cursor"]{--fit:87%;--logo:url(/logos/cursor.svg);--mark:#14120b;--bubble:#f7f7f4;--ink:#26251e;--edge:#e2e1da;--round:8px;--face:Geist,system-ui,sans-serif}
 :root[data-theme="dark"] :is([data-brand="claude"],[data-brand="duet"]){--bubble:#30302e;--ink:#faf9f5;--link:#f0b090}
 :root[data-theme="dark"] [data-brand="grok"]{--bubble:#202023;--ink:#f4f4f5;--link:#7aa7ff}
 :root[data-theme="dark"] [data-brand="cursor"]{--bubble:#181818;--ink:#e4e4e4;--edge:#333;--link:#8eb6ff}
