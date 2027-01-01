@@ -23,7 +23,12 @@ import android.os.IBinder;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.util.Size;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 
 /**
  * Offers to send a screenshot just taken, in the app or right before opening it. The browser binds to it while
@@ -102,12 +107,35 @@ public class ScreenshotService extends Service {
         }
     }
 
-    private void offer(Uri picture, String type) {
+    /**
+     * A copy of this app's own, because the browser is not always let into the phone's gallery through this app.
+     * Only the last one is kept. The web app knows it is a screenshot by the name.
+     */
+    private Uri copy(Uri picture, String type) throws IOException {
+        File folder = new File(getCacheDir(), "screenshots");
+        folder.mkdirs();
+        File copy = new File(folder, "image/png".equals(type) ? "Screenshot.png" : "image/webp".equals(type) ? "Screenshot.webp" : "Screenshot.jpg");
+        try (InputStream in = getContentResolver().openInputStream(picture); OutputStream out = new FileOutputStream(copy)) {
+            if (in == null) throw new IOException("Nothing to read");
+            byte[] part = new byte[65536];
+            for (int n; (n = in.read(part)) > 0; ) out.write(part, 0, n);
+        }
+        return FileProvider.getUriForFile(this, getString(R.string.authority), copy);
+    }
+
+    private void offer(Uri taken, String type) {
+        Uri picture;
+        try {
+            picture = copy(taken, type);
+        } catch (IOException e) {
+            Log.w("agentdm", "Could not read the screenshot", e);
+            return;
+        }
         prefs(this).edit().putString(OFFERED, picture.toString()).apply();
         NotificationManager notices = getSystemService(NotificationManager.class);
         notices.createNotificationChannel(
                 new NotificationChannel(CHANNEL, getString(R.string.screenshots), NotificationManager.IMPORTANCE_HIGH));
-        // The same way in as sharing from the gallery: the web app then asks which chat.
+        // The same way in as sharing from the gallery: the web app adds it to the chat that is open, or asks which one.
         Intent send = new Intent(this, LauncherActivity.class)
                 .setAction(Intent.ACTION_SEND)
                 .setType(type)
@@ -123,7 +151,7 @@ public class ScreenshotService extends Service {
                 .setTimeoutAfter(RECENT_SECONDS * 1000L);
         if (Build.VERSION.SDK_INT >= 29) {
             try {
-                Bitmap preview = getContentResolver().loadThumbnail(picture, new Size(512, 512), null);
+                Bitmap preview = getContentResolver().loadThumbnail(taken, new Size(512, 512), null);
                 notice.setLargeIcon(preview).setStyle(new Notification.BigPictureStyle().bigPicture(preview).bigLargeIcon((Bitmap) null));
             } catch (IOException e) {
                 Log.w("agentdm", "No preview of the screenshot", e); // offered without it

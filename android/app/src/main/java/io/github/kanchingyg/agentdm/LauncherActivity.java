@@ -41,7 +41,7 @@ public class LauncherActivity extends com.google.androidbrowserhelper.trusted.La
         launchTwa();
     }
 
-    /** The library takes only pictures another app handed over, and the offered one is read with this app's own permission. */
+    /** The library takes only pictures another app handed over, and the offered one is this app's own copy. */
     @Override
     protected boolean isTrustedContentUri(Uri uri) {
         return super.isTrustedContentUri(uri) || ScreenshotService.wasOffered(this, uri);

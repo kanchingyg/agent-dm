@@ -2408,11 +2408,13 @@ async function forward(m) {
   } catch (err) { $("status").textContent = describe(err); }
 }
 
-// Without a mouse there is no hover: a tap on the message shows its actions.
+// Without a mouse there is no hover: a tap on the message shows its actions, until one is used or something else is touched.
+const closeActs = (but) => { for (const open of $("thread").querySelectorAll(".line.open")) if (open !== but) open.classList.remove("open"); };
+addEventListener("pointerdown", (e) => { if (!$("ctx").contains(e.target)) closeActs(e.target.closest?.(".line")); });
 $("thread").addEventListener("click", (e) => {
+  if (e.target.closest(".acts button")) return closeActs();
   if (!matchMedia("(hover: none)").matches || e.target.closest("button, a")) return;
   const line = e.target.closest(".line");
-  for (const open of $("thread").querySelectorAll(".line.open")) if (open !== line) open.classList.remove("open");
   line?.classList.toggle("open");
 });
 
@@ -2429,7 +2431,7 @@ function setReply(m) {
   $("replying").hidden = !m;
   if (m) $("replying").firstElementChild.textContent = "Replying to " + (m.sender === "Owner" ? "yourself" : m.sender) + ": " + snippet(m.text);
 }
-$("reply-cancel").addEventListener("click", () => { setReply(null); keepDraft(); $("text").focus(); });
+$("reply-cancel").addEventListener("click", () => { setReply(null); keepDraft(); if (!phone.matches) $("text").focus(); }); // on a phone the keyboard stays as it was
 
 function quote(id) {
   // Drawn, or on the phone and still above what is drawn.
@@ -3532,11 +3534,11 @@ function placeAttach() {
 $("usage").addEventListener("click", () => openUsage());
 addEventListener("resize", () => { if (usageOpen()) placeUsage(); });
 // The keyboard opening or closing moves the bar, and the menu goes with it.
-addEventListener("resize", () => { if ($("attach").getAttribute("aria-expanded") === "true") placeAttach(); });
+new ResizeObserver(() => { if ($("attach").getAttribute("aria-expanded") === "true") placeAttach(); }).observe($("app"));
 // Pressing the bar around the text writes in it, and the image button does not take the focus from it.
 document.querySelector("#composer .bar").addEventListener("mousedown", (e) => {
-  if (e.target.closest("#attach, #send")) return e.preventDefault(); // leaving the box would bring the ring back and move Send from under the finger
-  if (e.target.closest("button,input,textarea,#mentions")) return;
+  if (e.target.closest("button")) return e.preventDefault(); // leaving the box would close the keyboard and move the button from under the finger
+  if (e.target.closest("input,textarea,#mentions")) return;
   e.preventDefault();
   $("text").focus();
 });
@@ -5283,10 +5285,30 @@ const sharedStore = async (mode, run) => {
 };
 const takeShared = () => sharedStore("readwrite", (store) => store.delete("last")).catch(() => {});
 
+let shareLost = new URLSearchParams(location.search).has("share"); // sw.js got a share with nothing in it
 async function offerShared() {
   if (solo) return;
   const shared = await sharedStore("readonly", (store) => store.get("last")).catch(() => null);
-  if (!shared) return;
+  if (!shared) {
+    if (shareLost) toast("The picture did not arrive. Add it with the image button.");
+    shareLost = false;
+    return;
+  }
+  // A screenshot belongs to the chat it was taken in, and the toast moves it elsewhere.
+  if (currentId && !shared.text && shared.files.length === 1 && /screenshot|captura/i.test(shared.files[0].name)) {
+    const here = currentId;
+    await takeShared();
+    await restoreShots();
+    if (currentId !== here) return offerChats(shared, "Add to which chat?");
+    const before = shots;
+    await addShots(shared.files);
+    const added = shots.find((shot) => !before.includes(shot));
+    if (added) toast("Screenshot added", () => {
+      if (currentId === here) { setShots(shots.filter((shot) => shot !== added)); keepDraft(); }
+      offerChats(shared, "Add to which chat?", here);
+    }, "Other chat");
+    return;
+  }
   await refreshChats();
   if (adminKey) offerChats(shared, "Add to which chat?");
 }

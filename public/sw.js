@@ -32,9 +32,10 @@ async function keepShared(request) {
         tx.onerror = () => reject(tx.error);
       });
       db.close();
+      return Response.redirect("/", 303);
     }
-  } catch { /* the app still opens */ }
-  return Response.redirect("/", 303);
+  } catch { /* the app still opens, and says so */ }
+  return Response.redirect("/?share=lost", 303);
 }
 const tags = (responses) => responses.map((r) => r?.headers.get("etag")?.replace(/^W\//, "")).join();
 let updating = null;

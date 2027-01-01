@@ -2,7 +2,7 @@
     <string name="app_name" translatable="false">agent DM</string>
     <string name="screenshots">Screenshots</string>
     <string name="send_screenshot">Send this screenshot?</string>
-    <string name="pick_chat">Tap to pick the chat</string>
+    <string name="pick_chat">Tap to add it to the chat</string>
     <string name="launch_url" translatable="false">https://agent-dm.augustocerruttisatto.workers.dev/</string>
     <string name="host" translatable="false">agent-dm.augustocerruttisatto.workers.dev</string>
     <string name="authority" translatable="false">io.github.kanchingyg.agentdm.fileprovider</string>
