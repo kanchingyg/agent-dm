@@ -1326,12 +1326,23 @@ function renderHome() {
 // Pinged, and has not read this chat's newest message. The poll knows it was read before the participant list does.
 const isPinged = (name) => !!people.get(name)?.pinged && !(marks.seen[name] >= Number($("thread").querySelector(".msg:last-of-type")?.dataset.id));
 
+// Another agent has answered since this one last said something about it, so this one is not at work on it.
+function isCovered({ target, message_id, since }) {
+  return [...$("thread").querySelectorAll(".msg")].some((n) => Number(n.dataset.id) > message_id && n.dataset.sender !== target
+    && people.get(n.dataset.sender)?.kind === "agent" && Date.parse(n.querySelector("time")?.dateTime) > Date.parse(since)
+    && /^\s*(ANSWER|DONE)\b/i.test(n.querySelector(".body")?.textContent || ""));
+}
+
+// The open asks as they stand now. One it only read, and another agent answered, asks for nothing more.
+function openAsks() {
+  return (marks.asks || []).map((a) => (a.state === "waiting" && marks.seen[a.target] >= a.message_id ? { ...a, state: "read" } : a))
+    .filter((a) => a.state !== "read" || !isCovered(a));
+}
+
 function busyNames() {
   const busy = new Set();
-  for (const a of marks.asks || []) {
-    const read = a.state === "waiting" && marks.seen[a.target] >= a.message_id;
-    const now = read ? { ...a, state: "read" } : a;
-    if (now.state !== "waiting" && isTyping(now)) busy.add(a.target);
+  for (const now of openAsks()) {
+    if (now.state !== "waiting" && isTyping(now)) busy.add(now.target);
   }
   return busy;
 }
@@ -2055,14 +2066,12 @@ function renderMarks() {
   const at = (node) => foot.get(node) || foot.set(node, { reactions: [], asks: [] }).get(node);
   for (const [id, reactions] of Object.entries(marks.reactions)) if (byId.has(Number(id))) at(byId.get(Number(id))).reactions = Object.entries(reactions);
   const typing = [];
-  const newest = new Map(marks.asks.map((a) => [a.target, a])); // an answer closes them all, so one line each is enough
+  const newest = new Map(openAsks().map((a) => [a.target, a])); // an answer closes them all, so one line each is enough
   const members = current()?.participants;
   for (const a of newest.values()) {
     if (members && !members.includes(a.target)) continue; // taken out of the chat: its wait is over
-    const read = a.state === "waiting" && marks.seen[a.target] >= a.message_id;
-    const now = read ? { ...a, state: "read" } : a;
-    if (isTyping(now)) typing.push(now);
-    else if (byId.has(a.message_id)) at(byId.get(a.message_id)).asks.push(now);
+    if (isTyping(a)) typing.push(a);
+    else if (byId.has(a.message_id)) at(byId.get(a.message_id)).asks.push(a);
   }
   paintTyping(typing);
   // A question to no agent, with nothing from the owner after it, is the owner's to answer.
@@ -2125,8 +2134,9 @@ function renderMarks() {
 /* ---------- an agent at work, as if it were typing ---------- */
 
 // It gave a sign of life in the last 10 minutes, or its ping went out within the last one. Any older, and trouble, stays under the message.
-function isTyping({ target, state, since }) {
-  if (state === "you" || state === "stalled") return false;
+function isTyping(ask) {
+  const { target, state, since } = ask;
+  if (state === "you" || state === "stalled" || (state === "working" && isCovered(ask))) return false;
   const p = people.get(target);
   if (state === "waiting") return Date.now() - Date.parse(since) < 60000 && Boolean(p?.wakes && !p.wake_retry_at && !p.next_wake_at && !p.wake_failed && !p.silent);
   return Date.now() - Math.max(Date.parse(since), Date.parse(marks.seen_at[target]) || 0) < 600000;
