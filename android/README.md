@@ -4,6 +4,8 @@ The web app in its own window, as a Trusted Web Activity. It runs on the phone's
 
 Not published yet: the built APK is `agent-dm.apk` in this folder, and the server does not serve it. To publish it there, move it to `../public/` and deploy.
 
+Version 1.2 offers to send a screenshot taken in the app, or up to 2 minutes before opening it. It asks for the photos permission once, and looks only while the app is on screen. `agent-dm.apk` is still 1.1 until 1.2 is signed.
+
 ## Build
 
 Needs JDK 17 or newer and the Android SDK (platform 36). Raise `versionCode` in `app/build.gradle` first.

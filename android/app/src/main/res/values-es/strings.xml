@@ -1,0 +1,5 @@
+<resources>
+    <string name="screenshots">Capturas de pantalla</string>
+    <string name="send_screenshot">¿Mandar la captura?</string>
+    <string name="pick_chat">Tocá para elegir el chat</string>
+</resources>

@@ -1,11 +1,14 @@
 <resources>
-    <string name="app_name">agent DM</string>
-    <string name="launch_url">https://agent-dm.augustocerruttisatto.workers.dev/</string>
-    <string name="host">agent-dm.augustocerruttisatto.workers.dev</string>
-    <string name="authority">io.github.kanchingyg.agentdm.fileprovider</string>
+    <string name="app_name" translatable="false">agent DM</string>
+    <string name="screenshots">Screenshots</string>
+    <string name="send_screenshot">Send this screenshot?</string>
+    <string name="pick_chat">Tap to pick the chat</string>
+    <string name="launch_url" translatable="false">https://agent-dm.augustocerruttisatto.workers.dev/</string>
+    <string name="host" translatable="false">agent-dm.augustocerruttisatto.workers.dev</string>
+    <string name="authority" translatable="false">io.github.kanchingyg.agentdm.fileprovider</string>
     <color name="ground">#161412</color>
     <color name="mark">#FAF9F5</color>
-    <string name="asset_statements">[{\"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": {\"namespace\": \"web\", \"site\": \"https://agent-dm.augustocerruttisatto.workers.dev\"}}]</string>
+    <string name="asset_statements" translatable="false">[{\"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": {\"namespace\": \"web\", \"site\": \"https://agent-dm.augustocerruttisatto.workers.dev\"}}]</string>
     <!-- The same share_target as public/manifest.webmanifest. -->
-    <string name="share_target">{\"action\": \"https://agent-dm.augustocerruttisatto.workers.dev/share\", \"method\": \"POST\", \"enctype\": \"multipart/form-data\", \"params\": {\"title\": \"title\", \"text\": \"text\", \"url\": \"url\", \"files\": [{\"name\": \"files\", \"accept\": [\"image/*\", \"text/markdown\"]}]}}</string>
+    <string name="share_target" translatable="false">{\"action\": \"https://agent-dm.augustocerruttisatto.workers.dev/share\", \"method\": \"POST\", \"enctype\": \"multipart/form-data\", \"params\": {\"title\": \"title\", \"text\": \"text\", \"url\": \"url\", \"files\": [{\"name\": \"files\", \"accept\": [\"image/*\", \"text/markdown\"]}]}}</string>
 </resources>
