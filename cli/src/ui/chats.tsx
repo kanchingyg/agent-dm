@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { type Edit, edit, press } from "../edit";
 import { describe } from "../api";
-import { fold } from "../clean";
+import { fold, unlabeled } from "../clean";
 import { fit, type Line, lineWidth } from "../lines";
 import type { Model } from "../model";
 import { openRename, openContext, openTranscript, downloadChat } from "../screens/room";
@@ -49,7 +49,7 @@ export function ChatList({ width: size, height, active, start = "", onOpen, onLe
   const items: Item[] = words.length
     ? [
         ...model.chats.filter((chat) => words.every((word) => fold(chat.title).includes(word))).map((chat) => item(chat, "Chats")),
-        ...found.hits.map((hit) => ({ id: `${hit.chat_id}#${hit.id}`, title: hit.text, note: [hit.title, hit.sender === "Owner" ? "You" : hit.sender, when(hit.created_at)].join(" · "), group: "Messages" })),
+        ...found.hits.map((hit) => ({ id: `${hit.chat_id}#${hit.id}`, title: unlabeled(hit), note: [hit.title, hit.sender === "Owner" ? "You" : hit.sender, when(hit.created_at)].join(" · "), group: "Messages" })),
       ]
     : [
         { id: "new", title: "+ New chat" },

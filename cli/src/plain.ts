@@ -1,7 +1,7 @@
 import chalk from "chalk";
 import { basename, resolve } from "node:path";
 import { type Api, ApiError, Notice } from "./api";
-import { clean, fold, snippet } from "./clean";
+import { clean, fold, snippet, unlabeled } from "./clean";
 import { chatMarkdown } from "./export";
 import { pad, width } from "./lines";
 import { Usage } from "./login";
@@ -52,7 +52,7 @@ function messageText(message: Message): string {
   const answer = approval && ((approval.replaced_by ? "replaced by a newer card" : approval.answer) ?? (Date.parse(approval.expires_at) < Date.now() ? "expired" : "waiting for you, answer in the app"));
   return [
     `${bold(message.sender)} ${dim(`· ${when(message.created_at)} · #${message.id}${message.reply_to ? ` · reply to #${message.reply_to}` : ""}`)}`,
-    message.text,
+    unlabeled(message),
     approval && `[Yes or No: ${approval.action} · ${approval.target} · ${answer}]`,
     ...(message.images ?? []).map((image) => `[image ${image.name} ${Math.max(1, Math.round(image.size / 1024))} KB · ${image.url ?? `/api/chats/.../images/${image.id}`}]`),
     message.files?.length && `[${message.files.map((file) => file.name).join(", ")}]`,
@@ -71,7 +71,7 @@ export async function readText(api: Api, prefs: Prefs, { chat: wanted, count = 2
 export async function searchText(api: Api, words: string): Promise<string> {
   if (!words.trim()) throw new Usage("Say what to look for: agentdm search words");
   const hits = await api.search(words.trim());
-  return hits.map((hit) => `${bold(snippet(hit.title))} ${dim(`· ${hit.sender} · ${when(hit.created_at)} · #${hit.id}`)}\n${snippet(hit.text, 200)}`).join("\n\n") || "Nothing found.";
+  return hits.map((hit) => `${bold(snippet(hit.title))} ${dim(`· ${hit.sender} · ${when(hit.created_at)} · #${hit.id}`)}\n${snippet(unlabeled(hit), 200)}`).join("\n\n") || "Nothing found.";
 }
 
 export const exportText = async (api: Api, prefs: Prefs, wanted?: string): Promise<string> => (await chatMarkdown(api, pickChat(await api.chats(), prefs, wanted))).trimEnd();

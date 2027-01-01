@@ -1,3 +1,4 @@
+import { unlabeled } from "../clean";
 import { copy, openLink } from "../mac/system";
 import type { Press } from "../edit";
 import { fit, type Line } from "../lines";
@@ -62,7 +63,7 @@ const reply = (session: Session, message: Message) => {
   session.model.changed();
 };
 const copyText = (session: Session, message: Message) => {
-  copy(message.text);
+  copy(unlabeled(message));
   session.model.say("Copied.");
 };
 const stalled = (session: Session, id: number) => (footers(session).get(id)?.asks ?? []).filter((ask) => ask.state === "stalled");
@@ -106,7 +107,7 @@ export function messageActions(session: Session, message: Message): Action[] {
     { id: "react", title: "React", run: () => openReactMenu(session, message.id) },
     ...(message.text ? [{ id: "copy", title: "Copy", run: () => copyText(session, message) }] : []),
     ...(isLong(message.text) ? [{ id: "long", title: session.expanded.has(message.id) ? "Show less" : "Show more", run: () => toggleLong(session, message.id) }] : []),
-    ...(message.text ? [{ id: "read", title: "Open in the reader", run: () => openReader(model, message.sender === "Owner" ? "You" : message.sender, async () => message.text) }] : []),
+    ...(message.text ? [{ id: "read", title: "Open in the reader", run: () => openReader(model, message.sender === "Owner" ? "You" : message.sender, async () => unlabeled(message)) }] : []),
     ...attach,
     ...(compaction ? [
       { id: "summary", title: session.expanded.has(-message.id) ? "Close the summary" : "Show the summary", run: () => session.toggleCompaction(compaction) },

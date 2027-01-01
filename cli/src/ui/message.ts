@@ -4,7 +4,7 @@ import type { Model } from "../model";
 import type { Layout, Session } from "../session";
 import { menuLines } from "./actions";
 import { ago, clock, when } from "../time";
-import { snippet } from "../clean";
+import { snippet, unlabeled } from "../clean";
 import type { Approval, Ask, Compaction, Message, Task } from "../types";
 
 export const richOf = (model: Model): Rich => ({ theme: model.theme, mode: model.mode, names: [...model.people.keys()], chats: model.chats.map((chat) => chat.title), colorOf: (name) => model.face(name).color });
@@ -123,7 +123,7 @@ function body(session: Session, message: Message, size: number): Line[] {
   const key = `${size} ${model.mode} ${model.people.size}`;
   const kept = bodies.get(message);
   if (kept?.key === key) return kept.lines;
-  const lines = markdown(message.text, size, richOf(model));
+  const lines = markdown(unlabeled(message), size, richOf(model));
   bodies.set(message, { key, lines });
   return lines;
 }
@@ -141,7 +141,7 @@ function draw(session: Session, message: Message, size: number, foot: ReturnType
   const above = session.messages[session.messages.indexOf(message) - 1]?.id;
   if (message.reply_to && message.reply_to !== above) { // right under it, the quote only repeats it
     const to = session.message(message.reply_to);
-    content.push([{ t: `↳ ${fit(to ? `${to.sender === "Owner" ? "You" : to.sender}: ${snippet(to.text) || "Image"}` : "An earlier message", Math.min(60, room - 2))}`, c: theme.muted, i: true }]);
+    content.push([{ t: `↳ ${fit(to ? `${to.sender === "Owner" ? "You" : to.sender}: ${snippet(unlabeled(to)) || "Image"}` : "An earlier message", Math.min(60, room - 2))}`, c: theme.muted, i: true }]);
   }
   for (const image of message.images ?? []) {
     const kb = Math.max(1, Math.round(image.size / 1024));

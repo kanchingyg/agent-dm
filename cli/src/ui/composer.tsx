@@ -2,7 +2,7 @@ import { fit, letters, type Line, lineWidth, width } from "../lines";
 import { edit, typedChat, typedMention } from "../edit";
 import type { Model } from "../model";
 import type { Session } from "../session";
-import { snippet } from "../clean";
+import { snippet, unlabeled } from "../clean";
 import { openSize, tokens, toSummary } from "../screens/context";
 import { gauge } from "../motion";
 import { dictating } from "../screens/voice";
@@ -89,7 +89,7 @@ export function Composer({ session, width: size, height, focused, choices, chose
       return [{ t: on ? " ▌ " : "   ", c: theme.mark, bg: on ? theme.hover : theme.panel }, { t: choice.label, b: on, c: choice.color, bg: on ? theme.hover : theme.panel }, { t: `  ${fit(choice.note, size - lineWidth([{ t: choice.label }]) - 7)}`, c: theme.muted, bg: on ? theme.hover : theme.panel }];
     }),
     [{ t: "╭─", ...edge }, { t: label, c: recording ? theme.err : theme.muted, b: true }, { t: "─".repeat(Math.max(0, size - 4 - lineWidth([{ t: label }]) - lineWidth(meter))), ...edge }, ...meter, { t: "─╮", ...edge }],
-    ...(session.reply ? [row([{ t: fit(`↳ Replying to ${session.reply.sender === "Owner" ? "yourself" : session.reply.sender}: ${snippet(session.reply.text)}`, inner - 2), c: theme.link }, { t: " ✕", c: theme.err, k: "unreply" }])] : []),
+    ...(session.reply ? [row([{ t: fit(`↳ Replying to ${session.reply.sender === "Owner" ? "yourself" : session.reply.sender}: ${snippet(unlabeled(session.reply))}`, inner - 2), c: theme.link }, { t: " ✕", c: theme.err, k: "unreply" }])] : []),
     ...(files.length ? [row([{ t: fit(files.join("  "), inner), c: theme.link, k: "Ctrl+Y" }])] : []),
     ...text.map((line, i) => row([{ t: i ? "  " : "› ", c: theme.muted }, ...line.map((seg) => (session.sending ? { ...seg, c: theme.muted } : seg))])),
     [{ t: "╰─", ...edge }, ...buttons, { t: "─".repeat(Math.max(0, size - 4 - lineWidth(buttons) - lineWidth(send))), ...edge }, ...send, { t: "─╯", ...edge }],

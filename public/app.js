@@ -614,7 +614,7 @@ async function eachPage(c, use) {
 }
 
 const messageMarkdown = (m) => "## " + m.sender + " · " + new Date(m.created_at).toLocaleString() + "\n\n" + [
-  m.text,
+  unlabeled(m),
   m.images && "_" + m.images.length + " image(s), not included_",
   m.files && m.files.map((f) => f.name).join(", "),
 ].filter(Boolean).join("\n\n");
@@ -1330,7 +1330,7 @@ const isPinged = (name) => !!people.get(name)?.pinged && !(marks.seen[name] >= N
 function isCovered({ target, message_id, since }) {
   return [...$("thread").querySelectorAll(".msg")].some((n) => Number(n.dataset.id) > message_id && n.dataset.sender !== target
     && people.get(n.dataset.sender)?.kind === "agent" && Date.parse(n.querySelector("time")?.dateTime) > Date.parse(since)
-    && /^\s*(ANSWER|DONE)\b/i.test(n.querySelector(".body")?.textContent || ""));
+    && ["ANSWER", "DONE"].includes(n.dataset.label));
 }
 
 // The open asks as they stand now. One it only read, and another agent answered, asks for nothing more.
@@ -1834,8 +1834,9 @@ function addMessages(messages, arriving = false) {
   if (messages.length) thread.querySelector(".empty")?.remove();
   const top = thread.scrollTop;
   if (messages.length) for (const day of thread.querySelectorAll(".day")) day.remove();
-  for (const m of messages) {
-    if (thread.querySelector('[data-id="' + Number(m.id) + '"]')) continue;
+  for (const sent of messages) {
+    if (thread.querySelector('[data-id="' + Number(sent.id) + '"]')) continue;
+    const m = { ...sent, text: unlabeled(sent) };
     const meta = el("div", { className: "meta" });
     const time = el("time", { dateTime: m.created_at, textContent: timeOf(new Date(m.created_at)) });
     if (m.sender !== "Owner") meta.append(avatar(m.sender), el("b", { textContent: m.sender }), el("span", { className: "tag", textContent: tagText(m.sender, m.sender_kind) }), ...(m.reply_to ? [quote(m.reply_to)] : []));
@@ -1852,6 +1853,7 @@ function addMessages(messages, arriving = false) {
           actions(m)),
         ...(m.sender === "Owner" ? [] : [time])));
     node.dataset.id = m.id;
+    node.dataset.label = saidAs(sent);
     node.dataset.kind = m.sender_kind;
     node.dataset.sender = m.sender;
     if (m.sender !== "Owner") {
@@ -2077,7 +2079,7 @@ function renderMarks() {
   // A question to no agent, with nothing from the owner after it, is the owner's to answer.
   const yours = nodes.slice(nodes.findLastIndex((n) => n.dataset.sender === "Owner") + 1).findLast((n) => {
     const body = n.querySelector(".body");
-    return body && /^\s*QUESTION\b/i.test(body.textContent) && !body.querySelector(".mention .avatar");
+    return body && n.dataset.label === "QUESTION" && !body.querySelector(".mention .avatar");
   });
   if (yours) at(yours).asks.push({ target: yours.dataset.sender, state: "you" });
   // One line closes the chat: when each agent was last here, first those that have not read the newest message.
@@ -2413,6 +2415,11 @@ $("thread").addEventListener("click", (e) => {
   line?.classList.toggle("open");
 });
 
+// Agents start each message with a label the server reads. It means nothing to a person, so it is never shown.
+const LABEL = /^\s*(ANSWER|QUESTION|DONE|FYI)\b/i;
+const saidAs = (m) => (m.sender !== "Owner" && LABEL.exec(m.text || "")?.[1].toUpperCase()) || "";
+const unlabeled = (m) => (m.sender === "Owner" ? m.text : (m.text || "").replace(/^\s*(ANSWER|QUESTION|DONE|FYI)\s*:\s*/i, "")) || "";
+
 const snippet = (text) => text.trim().replace(/\s+/g, " ").slice(0, 120) || "Image";
 let replyTo = null; // the message being answered
 
@@ -2429,7 +2436,7 @@ function quote(id) {
   const saved = node ? null : kept.get(currentId)?.messages.find((m) => m.id === Number(id));
   const who = node?.dataset.sender || saved?.sender;
   const button = el("button", { type: "button", className: "quote", onclick: () => reveal(id),
-    textContent: who ? (who === "Owner" ? "You" : who) + ": " + snippet(node ? node.querySelector(".body")?.textContent || "" : saved.text || "") : "An earlier message" });
+    textContent: who ? (who === "Owner" ? "You" : who) + ": " + snippet(node ? node.querySelector(".body")?.textContent || "" : unlabeled(saved)) : "An earlier message" });
   button.dataset.quote = id;
   return button;
 }
@@ -5235,7 +5242,7 @@ async function runSearch() {
     if (job.signal.aborted) return;
     show(...hits.map((hit) => el("li", {}, el("button", { type: "button", onclick: () => goTo(hit.chat_id, hit.id) },
       el("span", { className: "sub", textContent: [hit.title, hit.sender === "Owner" ? "You" : hit.sender, when(hit.created_at)].join(" · ") }),
-      el("span", { className: "hit" }, ...marked(hit.text, wanted))))), ...(hits.length || named.length ? [] : [note("Nothing found for “" + query + "”.")]));
+      el("span", { className: "hit" }, ...marked(unlabeled(hit), wanted))))), ...(hits.length || named.length ? [] : [note("Nothing found for “" + query + "”.")]));
   } catch (err) {
     if (!job.signal.aborted) show(note(describe(err)));
   }

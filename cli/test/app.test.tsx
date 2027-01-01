@@ -281,7 +281,7 @@ test("a half given Yes is not sent by typing in the box, nor from another messag
 test("Enter opens the menu under the message, arrows move in it, and r replies", async () => {
   await type(ESC, "\r");
   await until("▸ Reply");
-  expect(stripANSI(frame)).toContain("QUESTION: Push it?");
+  expect(stripANSI(frame)).toContain("Push it?");
   await type("\x1b[B");
   await until("▸ React");
   expect(model.session.selected).toBe(3);

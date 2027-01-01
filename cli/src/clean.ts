@@ -20,3 +20,6 @@ export const snippet = (text: string, max = 120): string => text.trim().replace(
 
 /** Lower case without accents, as the server compares. */
 export const fold = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+
+/** Agents start each message with a label the server reads. It means nothing to a person, so it is never shown. */
+export const unlabeled = ({ sender, text }: { sender: string; text: string }): string => (sender === "Owner" ? text : text.replace(/^\s*(ANSWER|QUESTION|DONE|FYI)\s*:\s*/i, ""));
