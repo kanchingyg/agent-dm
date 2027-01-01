@@ -1530,7 +1530,8 @@ function drawKept(id) {
   renderMarks();
   if (at >= 0 && !opening.unread) hold(opening.place);
   if (!chat.messages.length) $("thread").querySelector(".empty")?.replaceWith(placeholder("No messages yet. Write the first one."));
-  $("thread").animate({ opacity: [0, 1] }, { duration: still.matches ? 0 : 160, easing: "ease-out" });
+  // Sideways only: where the chat opens is measured up and down.
+  $("thread").animate({ opacity: [0, 1], transform: ["translateX(20px)", "none"] }, { duration: still.matches ? 0 : 220, easing: "cubic-bezier(.2,.8,.2,1)" });
   showAwaited();
   return true;
 }
