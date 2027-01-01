@@ -819,7 +819,9 @@ function memoryMarkdown({ summary, facts, conflicts, total }) {
 
 // A link is a small token that says where it goes: a commit or compare by short ids, a build run as "build", an agent's session, else its site.
 function sourceLink(href) {
-  if (!/^https?:/.test(href || "") || !URL.canParse(href)) return null;
+  if (!/^https?:/.test(href || "")) return null;
+  let url; // not URL.canParse: the Mac app's WebKit on macOS 13 lacks it, and the chat stops loading
+  try { url = new URL(href); } catch { return null; }
   const token = (kind, textContent) => el("a", { className: "token " + kind, href, title: href, target: "_blank", rel: "noopener noreferrer", textContent });
   const short = (sha) => sha.slice(0, 7);
   const compare = href.match(/\/compare\/([0-9a-f]{7,40})\.\.\.([0-9a-f]{7,40})/i);
@@ -827,7 +829,7 @@ function sourceLink(href) {
   const commit = href.match(/\/commit\/([0-9a-f]{7,40})/i);
   if (commit) return token("commit", short(commit[1]));
   if (/\/(?:runs|check-runs|pages\/view)\/\d+/i.test(href) || /dash\.cloudflare\.com/i.test(href)) return token("build", "build");
-  const { hostname, pathname } = new URL(href);
+  const { hostname, pathname } = url;
   const site = hostname.replace(/^www\./, "");
   if (site === "cursor.com" && /^\/agents\b/.test(pathname)) return token("cursor", "Cursor session");
   if (site === "claude.ai" && /^\/code\/./.test(pathname)) return token("claude", "Claude session");

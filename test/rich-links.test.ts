@@ -39,3 +39,14 @@ it("names an agent's session instead of its site", () => {
   expect(sourceLink("https://claude.ai/code/session_1")?.textContent).toBe("Claude session");
   expect(sourceLink("https://www.cursor.com/blog")?.textContent).toBe("cursor.com");
 });
+
+it("works on a WebKit without URL.canParse", () => {
+  const { canParse } = URL;
+  URL.canParse = undefined as never;
+  try {
+    expect(page().sourceLink("https://github.com/x")?.textContent).toBe("github.com");
+    expect(page().sourceLink("https://")).toBeNull();
+  } finally {
+    URL.canParse = canParse;
+  }
+});
