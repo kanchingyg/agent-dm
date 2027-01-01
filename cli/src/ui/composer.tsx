@@ -36,7 +36,7 @@ export function choicesFor(model: Model, session: Session): Choice[] {
     .sort((a, b) => Number(members.has(b.name)) - Number(members.has(a.name)) || Number(b.name.toLowerCase().startsWith(typed.query)) - Number(a.name.toLowerCase().startsWith(typed.query)))
     .map((person) => ({
       label: `@${person.name}`,
-      note: session.chatId && !members.has(person.name) ? "Adds to this chat" : person.kind === "human" ? "Person" : session.chat?.areas[person.name] || person.label || (person.wakes ? "Wakes" : "No pings"),
+      note: session.chatId && !members.has(person.name) ? "Not in this chat" : person.kind === "human" ? "Person" : session.chat?.areas[person.name] || person.label || (person.wakes ? "Wakes" : "No pings"),
       color: model.face(person.name).color,
       run: () => mention(session, person.name),
     }));
@@ -47,14 +47,14 @@ export function runCommand(session: Session, command: Command, argument: string)
   command.run(session, argument);
 }
 
-/** Puts the name at the @ being typed. Someone who is not in the chat is added to it, as in the web app. */
+/** Puts the name at the @ being typed. Naming someone never adds them to the chat, as in the web app. */
 function mention(session: Session, name: string): void {
   const { text, at } = session.box;
   const from = typedMention(session.box)?.from ?? at;
   const word = `@${name} `;
   session.setBox({ text: text.slice(0, from) + word + text.slice(at), at: from + word.length });
   if (!session.chatId) session.skipped.delete(name);
-  else if (!session.chat?.participants.includes(name)) void session.model.change([session.chatId], (id) => session.model.api.addToChat(id, name));
+  else if (!session.chat?.participants.includes(name)) session.model.say(`${name} is not in this chat. Add them under /people.`);
 }
 
 export function composerHeight(session: Session, size: number, height: number, choices: number): number {

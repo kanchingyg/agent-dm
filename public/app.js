@@ -459,6 +459,7 @@ function toast(text, undo, undoLabel = "Undo") {
   clearTimeout(toastTimer);
   const node = $("toast");
   const hide = () => { node.hidden = true; };
+  node.style.bottom = "";
   node.replaceChildren(text, ...(undo ? [el("button", { type: "button", textContent: undoLabel, onclick: () => { hide(); undo(); } })] : []));
   // An open sheet makes everything outside it untouchable, so the toast goes inside.
   ([...document.querySelectorAll("dialog[open]")].at(-1) || document.body).append(node);
@@ -2033,7 +2034,9 @@ function renderMarks() {
   for (const [id, reactions] of Object.entries(marks.reactions)) if (byId.has(Number(id))) at(byId.get(Number(id))).reactions = Object.entries(reactions);
   const typing = [];
   const newest = new Map(marks.asks.map((a) => [a.target, a])); // an answer closes them all, so one line each is enough
+  const members = current()?.participants;
   for (const a of newest.values()) {
+    if (members && !members.includes(a.target)) continue; // taken out of the chat: its wait is over
     const read = a.state === "waiting" && marks.seen[a.target] >= a.message_id;
     const now = read ? { ...a, state: "read" } : a;
     if (isTyping(now)) typing.push(now);
@@ -2114,22 +2117,25 @@ function paintTyping(asks) {
   if (!rows.size) { box?.remove(); return; }
   box ||= el("div", { className: "typing" });
   if (box !== thread.lastElementChild) thread.append(box);
-  const kept = new Map([...box.children].map((row) => [row.dataset.name, row]));
-  for (const [name, a] of rows) {
-    const key = JSON.stringify([a.message_id, a.state, a.compacting, a.session_url, brandOf(name)]);
-    if (kept.get(name)?.dataset.key === key) { kept.delete(name); continue; }
-    const row = el("div", { className: "typing-row" }, avatar(name),
-      a.session_url ? el("a", { className: "typing-name", href: a.session_url, target: "_blank", rel: "noopener noreferrer", textContent: name, title: "Open session", ariaLabel: "Open " + name + "'s session" })
-        : el("b", { className: "typing-name", textContent: name }),
-      ...(a.compacting ? [el("span", { className: "muted", textContent: "Compacting" })] : []),
-      el("span", { className: "typing-dots", ariaHidden: "true" }, el("i"), el("i"), el("i")));
-    row.setAttribute("role", "group");
-    row.setAttribute("aria-label", name + (a.compacting ? " is compacting the chat" : " is working on an answer"));
-    Object.assign(row.dataset, { name, key });
-    const old = kept.get(name);
-    if (old) { old.replaceWith(row); kept.delete(name); } else box.append(row);
-  }
-  for (const row of kept.values()) row.remove();
+  const key = JSON.stringify([...rows.values()].map((a) => [a.target, a.state, a.compacting, a.session_url, brandOf(a.target)]));
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  // A face already there stays, so only whoever joins comes in moving.
+  const kept = new Map([...box.querySelectorAll(".typing-faces>*")].map((face) => [face.dataset.key, face]));
+  const faces = [...rows.keys()].map((name) => {
+    const id = JSON.stringify([name, brandOf(name)]);
+    const face = kept.get(id) || el("span", {}, avatar(name));
+    face.dataset.key = id;
+    return face;
+  });
+  const names = [...rows.values()].map((a, i) => el("span", {}, ...(i ? [", "] : []),
+    a.session_url ? el("a", { className: "typing-name", href: a.session_url, target: "_blank", rel: "noopener noreferrer", textContent: a.target, title: "Open session", ariaLabel: "Open " + a.target + "'s session" })
+      : el("b", { className: "typing-name", textContent: a.target }),
+    ...(a.compacting ? [el("span", { className: "muted", textContent: " Compacting" })] : [])));
+  box.replaceChildren(el("span", { className: "typing-faces", ariaHidden: "true" }, ...faces), el("span", { className: "typing-names" }, ...names),
+    el("span", { className: "typing-dots", ariaHidden: "true" }, el("i"), el("i"), el("i")));
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", [...rows.values()].map((a) => a.target + (a.compacting ? " is compacting the chat" : " is working on an answer")).join(", "));
 }
 
 // Where a summary took the place of older messages for new sessions. The half in its id keeps it right after the last one it covers.
@@ -2508,7 +2514,7 @@ function showChoices() {
     onpointerdown: (e) => e.preventDefault(), // keeps the caret in the box
     onpointermove: () => choose(i), onclick: () => pick(p) },
     ...(p.command ? [el("span", { textContent: "/" + p.command.name }), el("small", { textContent: p.command.about })] : p.chat ? [el("span", { textContent: "#" + p.chat.title }), el("small", { textContent: outside(p.chat, members) })] : [avatar(p.name), el("span", { textContent: p.name }),
-    el("small", { textContent: currentId && !members.has(p.name) ? "Adds to this chat" : p.kind === "human" ? "Person" : areaOf(p.name) || labelOf(p.name) || (p.wakes ? "Wakes" : "No pings") })]))));
+    el("small", { textContent: currentId && !members.has(p.name) ? "Not in this chat" : p.kind === "human" ? "Person" : areaOf(p.name) || labelOf(p.name) || (p.wakes ? "Wakes" : "No pings") })]))));
   choose(0);
 }
 
@@ -2588,7 +2594,7 @@ function linkChat(title) {
 }
 
 // Puts the name at the @ being typed, or at the caret.
-async function mention(name, from = typedMention()?.from) {
+function mention(name, from = typedMention()?.from) {
   const box = $("text");
   from ??= box.selectionStart;
   const before = box.value.slice(0, from);
@@ -2600,7 +2606,11 @@ async function mention(name, from = typedMention()?.from) {
     skipped.delete(name);
     for (const tick of $("with").querySelectorAll("input")) if (tick.value === name) tick.checked = true;
   } else if (!current()?.participants.includes(name)) {
-    await addToChat(currentId, name).catch((err) => { $("status").textContent = describe(err); });
+    // Naming someone never adds them: that is a tap of its own, right above the box.
+    const id = currentId;
+    toast(name + " isn't in this chat", () => addToChat(id, name).catch((err) => { $("status").textContent = describe(err); }), "Add");
+    $("toast").querySelector("button").onpointerdown = (e) => e.preventDefault(); // keeps the phone's keyboard open
+    $("toast").style.bottom = innerHeight - $("dock").getBoundingClientRect().top + 8 + "px";
   }
 }
 
@@ -4009,7 +4019,7 @@ function personMore(p, chat) {
   if (chat && chat.id === currentId) button("Mention", () => {
     $("people-dialog").close();
     if (taggedNames().has(p.name)) $("text").focus();
-    else mention(p.name, $("text").selectionStart).then(keepDraft);
+    else { mention(p.name, $("text").selectionStart); keepDraft(); }
   });
   if (chat && agent && p.wakes) {
     const leads = chat.leader === p.name;
@@ -4064,6 +4074,7 @@ function weightSwitch(p) {
 async function takeOut(name, chatId) {
   const { leader, areas } = chatOf(chatId);
   keepChat(await api(chatUrl(chatId, "/participants/" + encodeURIComponent(name)), { method: "DELETE" }));
+  if (chatId === currentId) renderMarks();
   openRow = "";
   paintPeople();
   toast(name + " is out of this chat", async () => {
