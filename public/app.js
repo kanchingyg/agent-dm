@@ -89,7 +89,7 @@ function paintSendHint() {
 }
 
 const current = () => chats.find((c) => c.id === currentId);
-const chatUrl = (id, tail) => "/api/chats/" + encodeURIComponent(id) + tail;
+const chatUrl = (id, tail = "") => "/api/chats/" + encodeURIComponent(id) + tail;
 
 async function api(path, { method = "GET", body, signal, key = adminKey } = {}) {
   const headers = { Authorization: "Bearer " + key };
