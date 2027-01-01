@@ -3,6 +3,6 @@
   "target": {
     "namespace": "android_app",
     "package_name": "io.github.kanchingyg.agentdm",
-    "sha256_cert_fingerprints": ["BD:21:77:32:2A:65:80:02:D0:76:64:BE:51:AE:7E:3D:36:09:C1:B4:C2:C4:9A:73:1C:61:10:E2:3E:35:58:74"]
+    "sha256_cert_fingerprints": ["35:2C:AD:5A:DB:29:AD:24:FE:F0:28:D4:4B:DB:6D:E0:94:57:4A:16:86:CE:5A:84:15:6A:97:92:7E:44:72:A4"]
   }
 }]
