@@ -33,7 +33,7 @@ function page(ids: number[]) {
     let currentId = "c1", history = true, noOlder = true, pinned = true, jumping = 0, touchedAt = 0;
     const PLACES = "places";
     const atEnd = () => $("thread").scrollHeight - $("thread").scrollTop - $("thread").clientHeight < 80;
-    const skeleton = () => {}, loadOlder = async () => {};
+    const skeleton = () => {}, loadOlder = async () => {}, clearNotices = () => {};
     ${block}
     return {
       saveSpot, showMessage, goBack, hold, stick, messageNode,

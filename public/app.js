@@ -1168,6 +1168,7 @@ function paintJump() {
   if (!below) jump.classList.remove("new");
   if (below || opening) { clearTimeout(reading); reading = 0; }
   else if (unreadFrom && !reading) reading = setTimeout(hideUnread, 2000);
+  if (!below) clearNotices();
   const back = backs.at(-1);
   const node = back && messageNode(back.id);
   jump.classList.toggle("up", Boolean(node) && offsetOf(node) < back.offset);
@@ -1233,6 +1234,24 @@ async function land() {
   hold({ id: Number(node.dataset.id), offset: unread ? marginOf(node) : place.offset });
 }
 /* reading-place-end */
+
+/* clear-notices-start */
+let clearing = 0;
+/** Takes away this device's notifications for messages Owner has read: the open chat, on screen, down to its end. */
+function clearNotices() {
+  clearing ||= setTimeout(async () => {
+    clearing = 0;
+    if (document.hidden || !currentId || !history || opening || !atEnd()) return;
+    const chat = currentId;
+    const read = lastId;
+    const registration = await navigator.serviceWorker?.getRegistration();
+    for (const notice of (await registration?.getNotifications()) ?? []) {
+      // One that says an answer was not sent holds Owner's text, so it stays.
+      if (notice.data?.chat === chat && notice.data.message <= read && !notice.data.failed) notice.close();
+    }
+  }, 500);
+}
+/* clear-notices-end */
 
 // Any touch of the chat takes over from a place being held or a jump on its way.
 for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) $("thread").addEventListener(type, () => {
@@ -2652,6 +2671,7 @@ async function startPoll() {
       if (live && data.messages.length && !pinned) $("jump").classList.add("new");
       if (opening && !(opening.unread?.first > lastId)) land();
       showAwaited();
+      clearNotices();
       if (!wait || data.messages.length) readUsageSoon();
       if (wait && data.messages.length) refreshChats(); // whoever just read is no longer pinged
       const empty = $("thread").querySelector(".empty");
@@ -5276,7 +5296,10 @@ if ("serviceWorker" in navigator) {
 }
 navigator.serviceWorker?.addEventListener("message", ({ data }) => {
   // A push while the tab is backgrounded must not redraw: visibilitychange refreshes on show.
-  if (data?.refresh) return void (document.hidden || refreshChats());
+  if (data?.refresh) {
+    if (!document.hidden) { refreshChats(); clearNotices(); }
+    return;
+  }
   if (data?.version) return void compareVersion(data.version);
   if (!data?.chat || solo) return;
   // Wait until visible: openChat/reveal on a hidden Android tab races Chrome's focus and freezes it.

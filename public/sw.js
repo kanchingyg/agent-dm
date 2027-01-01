@@ -97,7 +97,7 @@ async function answerNotice(place, answer) {
     }
     problem = (await response.json()).error.message;
   } catch { /* shown below */ }
-  await self.registration.showNotification("Not sent · " + (place.title || "agent DM"), { body: problem + (answer.text ? "\n" + answer.text : ""), badge: "/badge.png", tag: place.chat + ":" + place.message, data: { chat: place.chat, message: place.message } });
+  await self.registration.showNotification("Not sent · " + (place.title || "agent DM"), { body: problem + (answer.text ? "\n" + answer.text : ""), badge: "/badge.png", tag: place.chat + ":" + place.message, data: { chat: place.chat, message: place.message, failed: true } });
 }
 
 self.addEventListener("push", (event) => {
