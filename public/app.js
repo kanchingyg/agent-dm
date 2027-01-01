@@ -1076,6 +1076,7 @@ let held = null;    // { id, offset }: the message kept at that height until Own
 let backs = [];     // where Owner was before each jump, newest last; null is the end
 let opening = null; // { place, count, unread, aimed }: until the open chat is where it should open
 let unreadFrom = 0;
+let reading = 0;    // timer that hides the count once Owner has stayed at the end
 const messageNode = (id) => $("thread").querySelector('[data-id="' + Number(id) + '"]');
 const offsetOf = (node) => node.getBoundingClientRect().top - $("thread").getBoundingClientRect().top;
 const marginOf = (node) => parseFloat(getComputedStyle(node).scrollMarginTop) || 0;
@@ -1164,6 +1165,8 @@ function paintJump() {
   const below = thread.scrollHeight - thread.scrollTop - thread.clientHeight >= 40;
   jump.hidden = !currentId || (!below && !backs.length);
   if (!below) jump.classList.remove("new");
+  if (below || opening) { clearTimeout(reading); reading = 0; }
+  else if (unreadFrom && !reading) reading = setTimeout(hideUnread, 2000);
   const back = backs.at(-1);
   const node = back && messageNode(back.id);
   jump.classList.toggle("up", Boolean(node) && offsetOf(node) < back.offset);
@@ -1186,6 +1189,15 @@ function showUnread(first, count) {
   mark.textContent = count === 1 ? "1 mensaje nuevo" : count + " mensajes nuevos";
   mark.hidden = false;
   $("thread").classList.add("counted"); // jumps land below the count
+}
+
+// Owner tapped the count, answered, or stayed at the end: the messages are no longer new.
+function hideUnread() {
+  clearTimeout(reading);
+  reading = 0;
+  unreadFrom = 0;
+  $("unread").firstElementChild.hidden = true;
+  $("thread").classList.remove("counted");
 }
 
 // At most two older pages: past that the chat opens at the oldest one rather than make Owner wait.
@@ -1212,7 +1224,7 @@ async function land() {
   opening = null;
   if (unread) showUnread(unread.first, count || unread.count);
   const to = unread?.first ?? place?.id;
-  if (aimed || touched || !to) return; // a link to one message, or Owner already scrolling, decides
+  if (aimed || touched || !to) return paintJump(); // a link to one message, or Owner already scrolling, decides
   await seek(to);
   if (currentId !== chat || touchedAt !== since) return;
   const node = messageNode(to) ?? (unread && $("thread").querySelector(".msg"));
@@ -1425,9 +1437,7 @@ function closeChat() {
   held = null;
   backs = [];
   opening = null;
-  unreadFrom = 0;
-  $("unread").firstElementChild.hidden = true;
-  $("thread").classList.remove("counted");
+  hideUnread();
   setReply(null);
   $("text").value = "";
   if ($("chat-title")) $("chat-title").value = "";
@@ -2185,6 +2195,7 @@ async function setReaction(id, emoji) {
   try {
     await api(chatUrl(chat, "/messages/" + id + "/reaction"), { method: "PUT", body: { emoji } });
     if (currentId !== chat) return;
+    hideUnread();
     const others = Object.entries(marks.reactions[id] || {}).map(([e, who]) => [e, who.filter((w) => w !== "Owner")]);
     const next = new Map(others.filter(([, who]) => who.length));
     if (emoji) next.set(emoji, [...(next.get(emoji) || []), "Owner"]);
@@ -2286,6 +2297,7 @@ async function answerApproval(card, id, yes) {
   for (const b of card.querySelectorAll(".approval-end button")) b.disabled = true;
   try {
     await api(chatUrl(chat, "/messages/" + id + "/approval"), { method: "PUT", body: { yes } });
+    if (currentId === chat) hideUnread();
     for (const b of card.querySelectorAll(".approval-end button")) b.disabled = false;
   } catch (err) {
     $("status").textContent = describe(err);
@@ -3001,6 +3013,7 @@ async function send(event) {
       keepDraft();
       resizeText();
       pinned = true;
+      hideUnread();
     } else {
       clearDraft(id); // left for another chat while it was being saved
       shotDrafts.delete(id);
@@ -4577,7 +4590,7 @@ document.querySelector("main").addEventListener("click", (e) => { if (!e.target.
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") setSide(false); });
 $("new-chat").addEventListener("click", startNewChat);
 $("jump").addEventListener("click", () => (backs.length ? goBack() : jumpToLatest()));
-$("unread").addEventListener("click", () => reveal(unreadFrom));
+$("unread").addEventListener("click", async () => { const first = unreadFrom; await reveal(first); if (unreadFrom === first) hideUnread(); });
 $("ctx-shade").addEventListener("click", closeCtx);
 $("chat-more").addEventListener("click", () => {
   if (headOpen()) return closeHeadMenu();

@@ -40,6 +40,7 @@ function page(ids: number[]) {
       open: async (next) => { opening = next; await land(); },
       read(top) { pinned = false; held = null; $("thread").scrollTop = top; },
       end() { pinned = true; stick(); },
+      paintJump, hideUnread,
       backs: () => backs.length,
     };
   `)(
@@ -51,7 +52,7 @@ function page(ids: number[]) {
     { setItem: (key: string, value: string) => (saved[key] = value) },
     (key: string) => JSON.parse(saved[key] || "{}"),
   ) as {
-    saveSpot(): void; showMessage(node: unknown): void; goBack(): void; stick(): void; messageNode(id: number): unknown;
+    saveSpot(): void; showMessage(node: unknown): void; goBack(): void; stick(): void; paintJump(): void; hideUnread(): void; messageNode(id: number): unknown;
     open(next: { place?: { id: number; offset: number }; count: number; unread?: { first: number; count: number } }): Promise<void>;
     read(top: number): void; end(): void; backs(): number;
   };
@@ -87,6 +88,35 @@ describe("where a chat opens", () => {
     await app.open({ place: { id: 2, offset: 0 }, count: 12, unread: { first: 9, count: 14 } });
     expect(thread.scrollTop).toBe(8 * 200 - 80);
     expect(mark).toEqual({ textContent: "12 mensajes nuevos", hidden: false });
+  });
+});
+
+describe("the count of new messages", () => {
+  it("goes away after staying at the end, not while passing it", async () => {
+    vi.useFakeTimers();
+    const { app, mark } = page(ids);
+    await app.open({ count: 12, unread: { first: 9, count: 12 } });
+    vi.advanceTimersByTime(5000);
+    expect(mark.hidden).toBe(false); // still above the end
+    app.end();
+    app.paintJump();
+    vi.advanceTimersByTime(1000);
+    app.read(1000);
+    app.paintJump();
+    vi.advanceTimersByTime(5000);
+    expect(mark.hidden).toBe(false);
+    app.end();
+    app.paintJump();
+    vi.advanceTimersByTime(2000);
+    expect(mark.hidden).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("goes away at once when Owner answers", async () => {
+    const { app, mark } = page(ids);
+    await app.open({ count: 12, unread: { first: 9, count: 12 } });
+    app.hideUnread();
+    expect(mark.hidden).toBe(true);
   });
 });
 
