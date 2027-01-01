@@ -32,3 +32,10 @@ describe("report links in messages", () => {
     expect(parts.some((p) => typeof p === "object" && (p as { textContent?: string }).textContent === "abc1234")).toBe(true);
   });
 });
+
+it("names an agent's session instead of its site", () => {
+  const { sourceLink } = page();
+  expect(sourceLink("https://cursor.com/agents/bc-1")?.textContent).toBe("Cursor session");
+  expect(sourceLink("https://claude.ai/code/session_1")?.textContent).toBe("Claude session");
+  expect(sourceLink("https://www.cursor.com/blog")?.textContent).toBe("cursor.com");
+});

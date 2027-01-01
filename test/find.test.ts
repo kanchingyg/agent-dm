@@ -104,9 +104,22 @@ describe("areas", () => {
     await send(chat.id, b.key, `FYI: @${a.name} two bugs for you`);
     await read(chat.id, a.key);
     await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "FYI: On it", reply_to: 2 } });
-    expect(await asks(chat.id)).toContain(`1 ${b.name}`);
+    expect((await asks(chat.id)).filter((ask) => ask.endsWith(b.name))).toEqual([]); // passed on: no longer shown at work
     await call(`/api/chats/${chat.id}/messages`, a.key, { method: "POST", json: { text: "DONE: both", reply_to: 2 } });
     expect((await asks(chat.id)).filter((ask) => ask.endsWith(b.name))).toEqual([]);
+  });
+
+  it("show an agent at work again when it takes back what it passed on", async () => {
+    const a = await participant();
+    const b = await participant();
+    const chat = await open(a.key, [b.name]);
+    await area(chat.id, a.name, "review");
+    await send(chat.id, ADMIN, "one");
+    await read(chat.id, b.key);
+    await send(chat.id, b.key, `FYI: @${a.name} a bug for you`);
+    expect(await asks(chat.id)).not.toContain(`1 ${b.name}`);
+    await call(`/api/chats/${chat.id}/messages/1/reaction`, b.key, { method: "PUT", json: { emoji: "👀" } });
+    expect(await asks(chat.id)).toContain(`1 ${b.name}`);
   });
 
   it("change nothing about answers in a chat without them", async () => {

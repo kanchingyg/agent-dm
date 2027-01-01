@@ -817,18 +817,21 @@ function memoryMarkdown({ summary, facts, conflicts, total }) {
   ].join("\n\n");
 }
 
-// A link says where it goes in a word: a commit or compare by short ids, a build run as "build", else its site.
+// A link is a small token that says where it goes: a commit or compare by short ids, a build run as "build", an agent's session, else its site.
 function sourceLink(href) {
   if (!/^https?:/.test(href || "") || !URL.canParse(href)) return null;
+  const token = (kind, textContent) => el("a", { className: "token " + kind, href, title: href, target: "_blank", rel: "noopener noreferrer", textContent });
   const short = (sha) => sha.slice(0, 7);
   const compare = href.match(/\/compare\/([0-9a-f]{7,40})\.\.\.([0-9a-f]{7,40})/i);
-  if (compare) return el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: short(compare[1]) + "…" + short(compare[2]) });
+  if (compare) return token("commit", short(compare[1]) + "…" + short(compare[2]));
   const commit = href.match(/\/commit\/([0-9a-f]{7,40})/i);
-  if (commit) return el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: short(commit[1]) });
-  if (/\/(?:runs|check-runs|pages\/view)\/\d+/i.test(href) || /dash\.cloudflare\.com/i.test(href)) {
-    return el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: "build" });
-  }
-  return el("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: new URL(href).hostname.replace(/^www\./, "") });
+  if (commit) return token("commit", short(commit[1]));
+  if (/\/(?:runs|check-runs|pages\/view)\/\d+/i.test(href) || /dash\.cloudflare\.com/i.test(href)) return token("build", "build");
+  const { hostname, pathname } = new URL(href);
+  const site = hostname.replace(/^www\./, "");
+  if (site === "cursor.com" && /^\/agents\b/.test(pathname)) return token("cursor", "Cursor session");
+  if (site === "claude.ai" && /^\/code\/./.test(pathname)) return token("claude", "Claude session");
+  return token("site", site);
 }
 
 const saveIcon = "M12 4v12M7 11l5 5 5-5M5 20h14";
@@ -1327,8 +1330,8 @@ function busyNames() {
   const busy = new Set();
   for (const a of marks.asks || []) {
     const read = a.state === "waiting" && marks.seen[a.target] >= a.message_id;
-    const state = read ? "read" : a.state;
-    if (state === "working" || state === "read") busy.add(a.target);
+    const now = read ? { ...a, state: "read" } : a;
+    if (now.state !== "waiting" && isTyping(now)) busy.add(a.target);
   }
   return busy;
 }
@@ -2121,12 +2124,15 @@ function renderMarks() {
 
 /* ---------- an agent at work, as if it were typing ---------- */
 
-// Its ping went out or it has read: the wait shows as a line at the end of the chat. Trouble, and a wait that is too old, stay under the message.
+// It gave a sign of life in the last 10 minutes, or its ping went out within the last one. Any older, and trouble, stays under the message.
 function isTyping({ target, state, since }) {
-  if (state === "you" || state === "stalled" || Date.now() - Date.parse(since) > 2 * 3600000) return false;
+  if (state === "you" || state === "stalled") return false;
   const p = people.get(target);
-  return state !== "waiting" || Boolean(p?.wakes && !p.wake_retry_at && !p.next_wake_at && !p.wake_failed && !p.silent);
+  if (state === "waiting") return Date.now() - Date.parse(since) < 60000 && Boolean(p?.wakes && !p.wake_retry_at && !p.next_wake_at && !p.wake_failed && !p.silent);
+  return Date.now() - Math.max(Date.parse(since), Date.parse(marks.seen_at[target]) || 0) < 600000;
 }
+// Time alone ends it, also when nothing new arrives.
+setInterval(() => { if (currentId && !document.hidden) renderMarks(); }, 20000);
 
 function paintTyping(asks) {
   const thread = $("thread");

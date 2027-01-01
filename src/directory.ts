@@ -871,7 +871,7 @@ export class Directory extends DurableObject<Env> {
 
   /** It says it is on it, which buys it time. */
   working(chatId: string, name: string): void {
-    this.sql.exec("UPDATE asks SET working = 1, stalled = 0, nudges = 0, read_at = ? WHERE chat_id = ? AND target = ?", Date.now(), chatId, name);
+    this.sql.exec("UPDATE asks SET working = 1, stalled = 0, nudges = 0, passed_to = NULL, read_at = ? WHERE chat_id = ? AND target = ?", Date.now(), chatId, name);
     this.alive(chatId, name);
     void this.schedule();
   }
@@ -1275,9 +1275,9 @@ export class Directory extends DurableObject<Env> {
       .toArray()[0] ?? null;
   }
 
-  /** Every open ask in a chat. */
+  /** Every open ask in a chat, but those an agent passed on: it is no longer at work on them. */
   asks(chatId: string): Ask[] {
-    return this.sql.exec<AskRow>(`${SELECT_ASK} WHERE chat_id = ? ORDER BY message_id`, chatId).toArray().map(toAsk);
+    return this.sql.exec<AskRow>(`${SELECT_ASK} WHERE chat_id = ? AND passed_to IS NULL ORDER BY message_id`, chatId).toArray().map(toAsk);
   }
 
   /** What a participant still owes, and is still owed, across its chats or in one. It is about to be shown both. */

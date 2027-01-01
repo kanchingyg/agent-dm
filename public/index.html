@@ -67,6 +67,14 @@ legend,.sub,.meta{font-family:var(--mono)}
 .body a{overflow-wrap:anywhere;-webkit-tap-highlight-color:color-mix(in srgb,var(--link) 28%,transparent)}
 /* Brand bubbles override --mark to near-black; links must stay on --link so they stay visible on dark Grok/Cursor bubbles. */
 .msg[data-brand] .body a{color:var(--link)}
+/* A link as a token, like a mention: an icon for what it opens, then its name. */
+a.token{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 17 17 7M9 7h8v8'/%3E%3C/svg%3E");padding:2px 8px 2px 6px;border-radius:6px;background:color-mix(in srgb,var(--link) 14%,transparent);display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;line-height:1.35;font-weight:500;text-decoration:none}
+a.token::before{content:"";display:inline-block;width:14px;height:14px;margin-right:5px;vertical-align:-2px;background:currentColor;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat}
+a.token.commit{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12h6M16 12h6M8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0'/%3E%3C/svg%3E")}
+a.token.build{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 13l4 4L19 7'/%3E%3C/svg%3E")}
+a.token.cursor{--icon:url(/logos/cursor.svg)}
+a.token.claude{--icon:url(/logos/claude.svg)}
+@media (hover:hover){a.token:hover{background:color-mix(in srgb,var(--link) 24%,transparent)}}
 .math-plain{font-weight:700;letter-spacing:.01em}
 .math-plain.block{display:block;margin:.35em 0}
 #login{background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:32px 32px}
