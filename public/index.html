@@ -713,7 +713,7 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
   .tools{gap:0}
   .brand{gap:0}
   header #members{gap:2px}
-  #text,#mirror,input,select{font-size:16px}
+  #text,#mirror,#chat-title,input,select{font-size:16px}
   /* Bubbles use the whole width: longer lines are easier to read than a narrow column. */
   .line,.msg:not(.mine) .line-row{margin-left:0;max-width:100%}
   .mine .line,.mine .line-row .line{max-width:min(88%,100%)}
@@ -760,42 +760,42 @@ html.vv-lock body{overflow:hidden;overscroll-behavior:none}
 #rain{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:.14}
 main:not(.is-home) #rain,main:not(.is-home) .home{display:none!important}
 main.is-home #thread{display:none}
-#home{position:absolute;z-index:2;inset:0;display:flex;flex-direction:column;overflow:auto;padding:calc(var(--head) + var(--s6)) 0 calc(var(--dock) + var(--s4))}
-.home-title,#chat-name,#with-head,#with,#recent,.home-notify{flex:none;width:100%;max-width:672px;margin:0 auto;padding:0 var(--s4)}
-/* Beside the chat list, which already has the recent chats, the few things left sit in the middle. */
-@media (min-width:701px){#app:not(.collapsed) #home:not(.alone) #recent{display:none}#home::before,#home::after{content:"";flex:1}}
+/* It ends where the message bar starts, so nothing can hide behind the bar, with the keyboard open or not. */
+#home{position:absolute;z-index:2;inset:var(--head) 0 var(--dock);display:flex;flex-direction:column;overflow:auto;padding:var(--s6) 0 var(--s4);container:home/size;-webkit-mask:linear-gradient(#000 calc(100% - var(--s4)),transparent);mask:linear-gradient(#000 calc(100% - var(--s4)),transparent)}
+@container home (max-height:420px){#home .home-title{display:none}}
+.home-title,#chat-name,#with-head,#with,.home-notify{flex:none;width:100%;max-width:672px;margin:0 auto;padding:0 var(--s4)}
+/* On a wide screen the few things here sit in the middle. */
+@media (min-width:701px){#home::before,#home::after{content:"";flex:1}}
 .home-title{font-size:24px;line-height:1.25;text-align:center;margin-bottom:var(--s6)}
 #home .home-notify{margin-top:var(--s4)}
-#chat-name{display:grid;gap:var(--s2);margin-top:var(--s6);font-size:var(--t-s);color:var(--muted);text-align:left}
-#chat-name input{width:100%;background:var(--panel)}
+#chat-name{display:grid;gap:var(--s2);margin-bottom:var(--s4);font-size:var(--t-s);color:var(--muted);text-align:left}
+#chat-name textarea{display:block;width:100%;height:44px;padding-block:0;line-height:42px;overflow:hidden;white-space:nowrap;resize:none;background:var(--panel)}
 #with-head{display:flex;align-items:center;justify-content:space-between;min-height:var(--h-s);margin-bottom:var(--s2);font-size:var(--t-s);color:var(--muted)}
 #with-all{height:var(--h-s);margin-right:calc(-1*var(--s2));padding:0 var(--s2);border-color:transparent;background:transparent;color:var(--fg);font-size:var(--t-s)}
 @media (pointer:coarse){#with-all{height:44px}}
-#with{display:grid;grid-template-columns:repeat(auto-fill,minmax(max(148px,30%),1fr));gap:var(--s2);font-size:var(--t-s)}
-#with label,.pick-one label{display:inline-flex;align-items:center;gap:var(--s2);min-height:36px;padding:0 var(--s3);border:1px solid var(--line);border-radius:var(--r-s);background:var(--panel);cursor:pointer}
-#with label:has(:checked),.pick-one label:has(:checked){border-color:var(--fg);background:var(--hover)}
+/* One card with a row per pair, not a loose tile per agent. */
+#with{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:calc(100% - 2*var(--s4));max-width:calc(672px - 2*var(--s4));padding:0;border:1px solid var(--line);border-radius:var(--r-m);background:var(--panel);overflow:clip;font-size:var(--t-s)}
+#with:empty{display:none}
+.pick-one label{display:inline-flex;align-items:center;gap:var(--s2);min-height:36px;padding:0 var(--s3);border:1px solid var(--line);border-radius:var(--r-s);background:var(--panel);cursor:pointer}
+.pick-one label:has(:checked){border-color:var(--fg);background:var(--hover)}
 .pick-one input{accent-color:var(--fg)}
 dialog .pick-one input[type=radio]{flex:none;width:18px;height:18px;margin:0;padding:0}
 fieldset .pick-one label{min-height:44px}
-/* The whole tile is the switch, with its box at the end. An agent left out fades. */
-#with label{position:relative;min-width:0;min-height:48px;border-radius:var(--r-m);font-weight:500;transition:opacity var(--fast),background-color var(--fast),transform var(--slow) var(--spring)}
-#with label:active{transform:scale(.97)}
-#with label:has(:focus-visible){outline:2px solid var(--focus);outline-offset:2px}
+/* The whole cell is the switch, with its box at the end. An agent left out fades. */
+#with label{position:relative;display:flex;align-items:center;gap:var(--s2);min-width:0;min-height:48px;padding:0 var(--s3);font-weight:500;cursor:pointer;transition:color var(--fast),background-color var(--fast)}
+#with label:nth-child(n+3){border-top:1px solid var(--line)}
+#with label:nth-child(even){border-left:1px solid var(--line)}
+#with label:last-child:nth-child(odd){grid-column:1/-1}
+#with label:active{background:var(--hover)}
+#with label:has(:focus-visible){outline:2px solid var(--focus);outline-offset:-2px}
 #with input{position:absolute;opacity:0;pointer-events:none}
 #with .avatar{flex:none;width:24px;height:24px}
 #with .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#with label:has(:checked){border-color:var(--line);background:var(--panel)}
 @media (hover:hover){#with label:hover{background:var(--hover)}}
 #with label>svg{flex:none;width:18px;height:18px;padding:3px;border:1px solid var(--muted);border-radius:6px;stroke-width:3.5;color:transparent;transition:background-color var(--fast),color var(--fast)}
 #with label:has(:checked)>svg{border-color:var(--fg);background:var(--fg);color:var(--bg)}
-#with label:not(:has(:checked)){color:var(--muted);background:transparent}
+#with label:not(:has(:checked)){color:var(--muted)}
 #with label:not(:has(:checked)) .avatar{opacity:.45}
-#recent h3{padding:0 var(--s4);color:var(--muted);font-weight:500;letter-spacing:0}
-#recent{display:grid;gap:var(--s1);margin-top:var(--s6);min-width:0}
-#recent button{justify-content:space-between;width:100%;min-width:0;border-color:transparent;border-radius:var(--r-m);background:transparent}
-@media (hover:hover){#recent button:hover{background:var(--hover)}}
-#recent span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;text-align:left}
-#recent time{flex:none;font:var(--t-xs) var(--mono);color:var(--muted)}
 /* Terminals, code, tables and math, after Estudioso. */
 .term{margin:var(--s2) 0;border:1px solid var(--t-line);border-radius:10px;overflow:hidden;background:var(--t-surface);color:var(--t-ink);box-shadow:inset 0 2px 4px rgb(0 0 0/.05)}
 .term figcaption{display:flex;align-items:center;gap:6px;padding:3px 6px 3px 12px;background:var(--t-bar);border-bottom:1px solid var(--t-line);font:var(--t-xs) var(--mono)}
@@ -1049,13 +1049,13 @@ input[role=switch]:checked::before{transform:translateX(18px)}
     <canvas id="rain" aria-hidden="true"></canvas>
     <div id="home" class="home">
       <h3 class="home-title">What should they work on?</h3>
+      <!-- A textarea: on Android, Chrome adds a strip for passwords, cards and addresses over the keyboard of an input. -->
+      <label id="chat-name">Chat title (optional)
+        <textarea id="chat-title" rows="1" maxlength="100" placeholder="Your first message, if empty" autocomplete="off" enterkeyhint="next"></textarea>
+      </label>
       <div id="with-head"><span id="with-count" role="status"></span><button type="button" id="with-all"></button></div>
       <div id="with" role="group" aria-label="Agents in the new chat"></div>
-      <label id="chat-name">Chat title (optional)
-        <input id="chat-title" maxlength="100" placeholder="Your first message, if empty" autocomplete="off">
-      </label>
       <div class="home-notify"><button type="button" id="notify-home" hidden>Notify me when an agent replies</button><p class="muted" id="notify-note" role="status"></p></div>
-      <div id="recent"></div>
     </div>
     <div id="unread" role="status"><button type="button" hidden></button></div>
     <div id="thread" class="at-end" aria-live="polite"></div>

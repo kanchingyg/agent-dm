@@ -1298,11 +1298,6 @@ function renderHome() {
         onchange: (e) => { if (e.target.checked) skipped.delete(name); else skipped.add(name); paintWith(); } }), avatar(name), el("span", { className: "name", textContent: name, title: name }), icon(TICK))));
   }
   paintWith();
-  $("home").classList.toggle("alone", Boolean(solo)); // the second pane has no chat list
-  $("recent").hidden = !chats.some((c) => !c.archived);
-  $("recent").replaceChildren(el("h3", { textContent: "Recent" }), ...chats.filter((c) => !c.archived).slice(0, 4).map((c) =>
-    el("button", { type: "button", onclick: () => openChat(c.id) },
-      el("span", { textContent: c.title }), el("time", { textContent: when(c.last_message_at || c.created_at) }))));
 }
 
 // Pinged, and has not read this chat's newest message. The poll knows it was read before the participant list does.
@@ -4798,7 +4793,16 @@ new ResizeObserver(([entry]) => {
   textWidth = width;
   if (width) resizeText();
 }).observe($("text").parentElement);
-$("chat-title").addEventListener("input", keepDraft);
+$("chat-title").addEventListener("input", () => {
+  const box = $("chat-title");
+  if (/[\r\n]/.test(box.value)) box.value = box.value.replace(/[\r\n]+/g, " "); // pasted lines: a title has one
+  keepDraft();
+});
+$("chat-title").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.isComposing) return;
+  e.preventDefault();
+  $("text").focus();
+});
 $("text").addEventListener("click", showChoices);
 $("text").addEventListener("blur", () => { $("mentions").hidden = true; });
 $("text").addEventListener("scroll", () => { $("mirror").scrollTop = $("text").scrollTop; }, { passive: true });
